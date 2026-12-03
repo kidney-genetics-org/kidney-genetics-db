@@ -7,6 +7,7 @@ from app.models.base import Base, TimestampMixin
 from app.models.cache import CacheEntry
 from app.models.curation_report import CurationReport, UserNotificationPref
 from app.models.data_release import DataRelease
+from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene import Gene, GeneCuration, GeneEvidence, PipelineRun
 from app.models.gene_annotation import AnnotationHistory, AnnotationSource, GeneAnnotation
 from app.models.gene_disease_association import (
@@ -36,6 +37,7 @@ __all__ = [
     "VolunteerApplication",
     "DataRelease",
     "DataSourceProgress",
+    "GdaReview",
     "Gene",
     "GeneAnnotation",
     "GeneCuration",
@@ -47,6 +49,7 @@ __all__ = [
     "GeneNormalizationStaging",
     "PipelineRun",
     "RefreshToken",
+    "ReviewAssignment",
     "SchemaVersion",
     "SourceStatus",
     "StaticSource",

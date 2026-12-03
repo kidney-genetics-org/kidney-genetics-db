@@ -41,6 +41,7 @@ SUSCEPTIBILITY_STRENGTHS = (
 )
 EVIDENCE_STRENGTHS = MENDELIAN_STRENGTHS + SUSCEPTIBILITY_STRENGTHS
 STATUSES = ("draft", "in_review", "published")
+REVIEW_STATES = ("in_review", "changes_requested", "under_discussion")
 # KGDB kidney clinical groups, in HPO tie-break order (pipeline/sources/annotations/hpo.py)
 CLINICAL_GROUPS = (
     "complement",
@@ -175,6 +176,11 @@ class GeneDiseaseAssociation(Base, TimestampMixin):
         ),
         CheckConstraint(PUBLISHED_REVIEWED, name="ck_gda_published_reviewed"),
         CheckConstraint(APPROVAL_CHECK, name="ck_gda_approval"),
+        CheckConstraint(
+            "review_state IS NULL OR (approval_kind = 'ai' AND human_reviewed_at IS NULL "
+            f"AND {_in('review_state', REVIEW_STATES)})",
+            name="ck_gda_review_state",
+        ),
     )
 
     id = Column(BigInteger, primary_key=True)
@@ -222,6 +228,7 @@ class GeneDiseaseAssociation(Base, TimestampMixin):
     approval_model = Column(String(100), nullable=True)
     human_reviewed_at = Column(DateTime(timezone=True), nullable=True)
     human_reviewer_id = Column(BigInteger, ForeignKey("users.id"), nullable=True)
+    review_state = Column(String(24), nullable=True)
 
     gene = relationship("Gene")
     curator = relationship("User", foreign_keys=[curator_id])

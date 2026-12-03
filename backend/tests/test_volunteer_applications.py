@@ -40,7 +40,7 @@ def _body(**kw) -> dict:
         "gene_symbol": "volfake",
         "name": "Ada Expert",
         "email": "ada@example.org",
-        "orcid": "0000-0002-1825-009X",
+        "orcid": "0000-0002-1825-0097",
         "motivation": "I study this gene.",
         **kw,
     }

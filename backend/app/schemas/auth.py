@@ -3,8 +3,21 @@ Authentication schemas for request/response validation
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.core.orcid import validate_orcid
+
+ClinicalGroupKey = Literal[
+    "complement",
+    "cakut",
+    "glomerulopathy",
+    "cyst_cilio",
+    "tubulopathy",
+    "nephrolithiasis",
+    "neoplasia",
+]
 
 
 class Token(BaseModel):
@@ -41,7 +54,7 @@ class UserRegister(BaseModel):
     username: str = Field(..., min_length=3, max_length=50, pattern="^[a-zA-Z0-9_-]+$")
     password: str = Field(..., min_length=8)
     full_name: str | None = Field(None, max_length=255)
-    role: str = Field("viewer", pattern="^(admin|curator|viewer)$")
+    role: str = Field("viewer", pattern="^(admin|curator|reviewer|viewer)$")
 
     @field_validator("username")
     @classmethod
@@ -58,6 +71,10 @@ class UserResponse(BaseModel):
     email: str
     username: str
     full_name: str | None = None
+    orcid: str | None = None
+    affiliation: str | None = None
+    display_consent: bool = False
+    clinical_groups: list[str] | None = None
     role: str
     permissions: list[str]
     is_active: bool
@@ -74,9 +91,33 @@ class UserUpdate(BaseModel):
 
     email: EmailStr | None = None
     full_name: str | None = Field(None, max_length=255)
-    role: str | None = Field(None, pattern="^(admin|curator|viewer)$")
+    orcid: str | None = Field(None, max_length=19)
+    affiliation: str | None = Field(None, max_length=300)
+    display_consent: bool | None = None
+    clinical_groups: list[ClinicalGroupKey] | None = None
+    role: str | None = Field(None, pattern="^(admin|curator|reviewer|viewer)$")
     is_active: bool | None = None
     is_verified: bool | None = None
+
+    @field_validator("orcid")
+    @classmethod
+    def _check_orcid(cls, v: str | None) -> str | None:
+        return validate_orcid(v)
+
+
+class UserProfileUpdate(BaseModel):
+    """Self-service profile credit fields (never role, email, or account status)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    orcid: str | None = Field(None, max_length=19)
+    affiliation: str | None = Field(None, max_length=300)
+    display_consent: bool | None = None
+
+    @field_validator("orcid")
+    @classmethod
+    def _check_orcid(cls, v: str | None) -> str | None:
+        return validate_orcid(v)
 
 
 class PasswordReset(BaseModel):

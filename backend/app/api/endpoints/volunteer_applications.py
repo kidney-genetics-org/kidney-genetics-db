@@ -178,6 +178,8 @@ def decide_application(
                 username=_unique_username(db, application.email),
                 hashed_password=get_password_hash(secrets.token_urlsafe(32)),
                 full_name=application.name,
+                orcid=application.orcid,
+                affiliation=application.affiliation,
                 role=body.role,
                 is_active=True,
                 is_verified=True,
@@ -188,8 +190,13 @@ def decide_application(
             )
             db.add(user)
             db.flush()
-        elif user.role == "viewer" and body.role == "curator":
-            user.role = "curator"
+        else:
+            if user.role == "viewer" and body.role in ("curator", "reviewer"):
+                user.role = body.role
+            if application.orcid and not user.orcid:
+                user.orcid = application.orcid
+            if application.affiliation and not user.affiliation:
+                user.affiliation = application.affiliation
         application.user_id = user.id
     application.status = body.decision
     application.decided_by = admin.id

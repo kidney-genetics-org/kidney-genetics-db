@@ -28,6 +28,7 @@ from app.core.security import (
     verify_password,
     verify_token,
 )
+from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene_disease_association import (
     GeneDiseaseAssociation,
     GeneDiseaseAssociationEvent,
@@ -38,6 +39,7 @@ from app.schemas.auth import (
     PasswordReset,
     PasswordResetConfirm,
     Token,
+    UserProfileUpdate,
     UserRegister,
     UserResponse,
     UserUpdate,
@@ -391,6 +393,26 @@ async def reset_password(
 # PROTECTED ENDPOINTS (Require authentication)
 
 
+def _user_response(user: User) -> UserResponse:
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        username=user.username,
+        full_name=user.full_name,
+        orcid=user.orcid,
+        affiliation=user.affiliation,
+        display_consent=bool(user.display_consent),
+        clinical_groups=user.clinical_groups,
+        role=user.role,
+        permissions=user.get_permissions(),
+        is_active=user.is_active,
+        is_verified=user.is_verified,
+        last_login=user.last_login,
+        created_at=user.created_at,
+        updated_at=user.updated_at,
+    )
+
+
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_info(
     current_user: User = Depends(get_current_user),
@@ -398,19 +420,22 @@ async def get_current_user_info(
     """
     Get current user information.
     """
-    return UserResponse(
-        id=current_user.id,
-        email=current_user.email,
-        username=current_user.username,
-        full_name=current_user.full_name,
-        role=current_user.role,
-        permissions=current_user.get_permissions(),
-        is_active=current_user.is_active,
-        is_verified=current_user.is_verified,
-        last_login=current_user.last_login,
-        created_at=current_user.created_at,
-        updated_at=current_user.updated_at,
-    )
+    return _user_response(current_user)
+
+
+@router.patch("/me", response_model=UserResponse)
+async def update_current_user_profile(
+    profile: UserProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Update the signed-in user's public credit preferences (ORCID, affiliation, consent)."""
+    updates = profile.model_dump(exclude_unset=True)
+    for field, value in updates.items():
+        setattr(current_user, field, value)
+    db.commit()
+    db.refresh(current_user)
+    return _user_response(current_user)
 
 
 @router.post("/change-password")
@@ -518,19 +543,7 @@ async def register_user(
         registered_by=current_user.username,
     )
 
-    return UserResponse(
-        id=new_user.id,
-        email=new_user.email,
-        username=new_user.username,
-        full_name=new_user.full_name,
-        role=new_user.role,
-        permissions=new_user.get_permissions(),
-        is_active=new_user.is_active,
-        is_verified=new_user.is_verified,
-        last_login=new_user.last_login,
-        created_at=new_user.created_at,
-        updated_at=new_user.updated_at,
-    )
+    return _user_response(new_user)
 
 
 @router.get("/users", response_model=list[UserResponse])
@@ -548,22 +561,7 @@ async def list_users(
     result = db.execute(select(User))
     users = result.scalars().all()
 
-    return [
-        UserResponse(
-            id=user.id,
-            email=user.email,
-            username=user.username,
-            full_name=user.full_name,
-            role=user.role,
-            permissions=user.get_permissions(),
-            is_active=user.is_active,
-            is_verified=user.is_verified,
-            last_login=user.last_login,
-            created_at=user.created_at,
-            updated_at=user.updated_at,
-        )
-        for user in users
-    ]
+    return [_user_response(user) for user in users]
 
 
 @router.put("/users/{user_id}", response_model=UserResponse)
@@ -616,6 +614,15 @@ async def update_user(
     if user_update.full_name is not None:
         user.full_name = user_update.full_name
 
+    for field in ("orcid", "affiliation", "display_consent", "clinical_groups"):
+        if field in user_update.model_fields_set:
+            val = getattr(user_update, field)
+            setattr(
+                user,
+                field,
+                sorted(set(val)) if field == "clinical_groups" and val is not None else val,
+            )
+
     if user_update.role is not None:
         user.role = user_update.role
         user.is_admin = user_update.role == "admin"
@@ -631,19 +638,7 @@ async def update_user(
 
     await logger.info("User updated", username=user.username, updated_by=current_user.username)
 
-    return UserResponse(
-        id=user.id,
-        email=user.email,
-        username=user.username,
-        full_name=user.full_name,
-        role=user.role,
-        permissions=user.get_permissions(),
-        is_active=user.is_active,
-        is_verified=user.is_verified,
-        last_login=user.last_login,
-        created_at=user.created_at,
-        updated_at=user.updated_at,
-    )
+    return _user_response(user)
 
 
 @router.delete("/users/{user_id}")
@@ -678,6 +673,7 @@ async def delete_user(
             or_(
                 GeneDiseaseAssociation.curator_id == user.id,
                 GeneDiseaseAssociation.reviewer_id == user.id,
+                GeneDiseaseAssociation.human_reviewer_id == user.id,
             )
         )
         .union(
@@ -685,6 +681,8 @@ async def delete_user(
                 GeneDiseaseAssociationEvent.user_id == user.id
             )
         )
+        .union(select(GdaReview.association_id).where(GdaReview.reviewer_id == user.id))
+        .union(select(ReviewAssignment.id).where(ReviewAssignment.reviewer_id == user.id))
         .limit(1)
     ).first()
     if authored:

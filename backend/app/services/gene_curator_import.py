@@ -720,6 +720,7 @@ def _replace(record: GDA, values: dict[str, Any], approval: dict[str, Any], auth
     record.curator_id = author.id
     record.reviewer_id = record.submitted_at = record.reviewed_at = None
     record.human_reviewed_at = record.human_reviewer_id = None
+    record.review_state = None
 
 
 def _refresh(
