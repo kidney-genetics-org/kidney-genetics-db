@@ -35,6 +35,7 @@ def update_all_curations(db: Session) -> dict[str, Any]:
     genes_processed = 0
     curations_created = 0
     curations_updated = 0
+    curations_deleted = 0
     started_at = datetime.now(timezone.utc)
 
     # Three queries in total instead of two per gene
@@ -67,6 +68,12 @@ def update_all_curations(db: Session) -> dict[str, Any]:
             db.add(curation)
             curations_created += 1
 
+    # Remove orphan curation rows whose gene no longer has any evidence
+    for gene_id, curation in curations.items():
+        if gene_id not in evidence_by_gene:
+            db.delete(curation)
+            curations_deleted += 1
+
     db.commit()
 
     completed_at = datetime.now(timezone.utc)
@@ -76,6 +83,7 @@ def update_all_curations(db: Session) -> dict[str, Any]:
         "Curation update complete",
         curations_created=curations_created,
         curations_updated=curations_updated,
+        curations_deleted=curations_deleted,
         duration_seconds=duration,
     )
 
@@ -83,6 +91,7 @@ def update_all_curations(db: Session) -> dict[str, Any]:
         "genes_processed": genes_processed,
         "curations_created": curations_created,
         "curations_updated": curations_updated,
+        "curations_deleted": curations_deleted,
         "started_at": started_at,
         "completed_at": completed_at,
         "duration": duration,
@@ -107,8 +116,9 @@ def _aggregate_evidence_metadata(evidence_records: list[GeneEvidence]) -> dict[s
 
     # Aggregate arrays from each source
     panelapp_panels: list[Any] = []
-    literature_refs: list[Any] = []
-    hpo_terms: list[Any] = []
+    diagnostic_panels: list[str] = []
+    literature_refs: list[str] = []
+    hpo_terms: list[str] = []
     pubtator_pmids: list[Any] = []
     omim_data: dict[str, Any] = {}
     clinvar_data: dict[str, Any] = {}
@@ -119,8 +129,25 @@ def _aggregate_evidence_metadata(evidence_records: list[GeneEvidence]) -> dict[s
         if evidence.source_name == "PanelApp":
             panelapp_panels.extend(evidence_data.get("panels", []))
 
+        elif evidence.source_name == "DiagnosticPanels":
+            for panel in evidence_data.get("panels", []):
+                if panel:
+                    diagnostic_panels.append(str(panel))
+
+        elif evidence.source_name == "Literature":
+            for ref in evidence_data.get("publications") or evidence_data.get("references") or []:
+                if ref:
+                    literature_refs.append(str(ref))
+
         elif evidence.source_name == "HPO":
-            hpo_terms.extend(evidence_data.get("phenotypes", []))
+            raw_terms = evidence_data.get("hpo_terms") or evidence_data.get("phenotypes") or []
+            for term in raw_terms:
+                if isinstance(term, dict):
+                    term_id = term.get("id")
+                    if term_id:
+                        hpo_terms.append(str(term_id))
+                elif term:
+                    hpo_terms.append(str(term))
 
         elif evidence.source_name == "PubTator":
             pubtator_pmids.extend(evidence_data.get("pmids", []))
@@ -129,8 +156,9 @@ def _aggregate_evidence_metadata(evidence_records: list[GeneEvidence]) -> dict[s
             clinvar_data.update(evidence_data)
 
     # Remove duplicates for simple lists
-    unique_literature_refs = list(set(literature_refs)) if literature_refs else []
-    unique_hpo_terms = list(set(hpo_terms)) if hpo_terms else []
+    unique_diagnostic_panels = sorted(set(diagnostic_panels)) if diagnostic_panels else []
+    unique_literature_refs = sorted(set(literature_refs)) if literature_refs else []
+    unique_hpo_terms = sorted(set(hpo_terms)) if hpo_terms else []
     unique_pubtator_pmids = list(set(pubtator_pmids)) if pubtator_pmids else []
 
     # For panels (list of dicts), convert to strings for storage
@@ -150,6 +178,7 @@ def _aggregate_evidence_metadata(evidence_records: list[GeneEvidence]) -> dict[s
         "evidence_count": evidence_count,
         "source_count": source_count,
         "panelapp_panels": unique_panels,
+        "diagnostic_panels": unique_diagnostic_panels,
         "literature_refs": unique_literature_refs,
         "hpo_terms": unique_hpo_terms,
         "pubtator_pmids": unique_pubtator_pmids,

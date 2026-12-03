@@ -9,8 +9,8 @@ Identifies genes with kidney phenotypes in mouse models using:
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
-import httpx
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -221,29 +221,31 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
             # Use the first mouse ortholog symbol to query genotype/phenotype data
             mouse_symbol = mouse_symbols[0]
 
-            async with httpx.AsyncClient() as client:
-                # Query the _Genotype_Phenotype template for zygosity-specific phenotypes
-                logger.sync_debug(f"Querying MouseMine for zygosity phenotypes of {mouse_symbol}")
-                url = f"{self.mousemine_url}/template/results"
-                params = {
-                    "name": "_Genotype_Phenotype",
-                    "constraint1": "OntologyAnnotation.subject.symbol",
-                    "op1": "CONTAINS",
-                    "value1": mouse_symbol,
-                    "format": "json",
-                    "size": "10000",  # Get all genotype phenotypes
-                }
+            await self.apply_rate_limit()
+            client = await self.get_http_client()
 
-                response = await client.get(url, params=params, timeout=30.0)
+            # Query the _Genotype_Phenotype template for zygosity-specific phenotypes
+            logger.sync_debug(f"Querying MouseMine for zygosity phenotypes of {mouse_symbol}")
+            url = f"{self.mousemine_url}/template/results"
+            params = {
+                "name": "_Genotype_Phenotype",
+                "constraint1": "OntologyAnnotation.subject.symbol",
+                "op1": "CONTAINS",
+                "value1": mouse_symbol,
+                "format": "json",
+                "size": "10000",  # Get all genotype phenotypes
+            }
 
-                if response.status_code != 200:
-                    logger.sync_warning(
-                        f"Genotype phenotype query failed for {mouse_symbol}: {response.status_code}"
-                    )
-                    return None
+            response = await client.get(url, params=params, timeout=30.0)
 
-                data = response.json()
-                results = data.get("results", [])
+            if response.status_code != 200:
+                logger.sync_warning(
+                    f"Genotype phenotype query failed for {mouse_symbol}: {response.status_code}"
+                )
+                return None
+
+            data = response.json()
+            results = data.get("results", [])
 
             if not results:
                 return self._create_empty_zygosity_result(human_gene_symbol, mpo_terms)
@@ -474,9 +476,10 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
         mpo_terms: set[str],
     ) -> dict[str, dict[str, Any]]:
         """
-        Bulk query MouseMine _Genotype_Phenotype for zygosity data.
+        Bulk query MouseMine XML PathQuery for zygosity-specific phenotype data.
 
-        Sends comma-separated *mouse* gene symbols in the CONTAINS value1 parameter.
+        Sends chunked ``ONE OF`` queries against ``OntologyAnnotation`` with
+        ``Genotype`` subjects and ``MPTerm`` annotations.
 
         Args:
             gene_mouse_map: Mapping of human_symbol → list of mouse orthologs
@@ -500,26 +503,34 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
 
         for chunk_start in range(0, len(all_mouse_symbols), self.BULK_CHUNK_SIZE):
             chunk = all_mouse_symbols[chunk_start : chunk_start + self.BULK_CHUNK_SIZE]
-            csv_value = ",".join(chunk)
+            values_xml = "".join(f"<value>{xml_escape(sym)}</value>" for sym in chunk)
+            query_xml = (
+                '<query model="genomic" '
+                'view="OntologyAnnotation.subject.alleles.feature.symbol '
+                "OntologyAnnotation.subject.zygosity "
+                "OntologyAnnotation.ontologyTerm.identifier "
+                'OntologyAnnotation.ontologyTerm.name">'
+                '<constraint path="OntologyAnnotation.subject" type="Genotype"/>'
+                '<constraint path="OntologyAnnotation.ontologyTerm" type="MPTerm"/>'
+                '<constraint path="OntologyAnnotation.subject.alleles.feature.symbol" op="ONE OF">'
+                f"{values_xml}"
+                "</constraint>"
+                "</query>"
+            )
 
             try:
                 await self.apply_rate_limit()
                 client = await self.get_http_client()
 
-                url = f"{self.mousemine_url}/template/results"
-                params = {
-                    "name": "_Genotype_Phenotype",
-                    "constraint1": "OntologyAnnotation.subject.symbol",
-                    "op1": "CONTAINS",
-                    "value1": csv_value,
-                    "format": "json",
-                    # Note: omit "size" param — InterMine treats size=0 as "return 0 rows"
-                }
-
-                response = await client.get(url, params=params, timeout=120.0)
+                url = f"{self.mousemine_url}/query/results"
+                response = await client.post(
+                    url,
+                    data={"query": query_xml, "format": "json"},
+                    timeout=120.0,
+                )
                 if response.status_code != 200:
                     logger.sync_warning(
-                        f"Bulk _Genotype_Phenotype failed (chunk {chunk_start}): "
+                        f"Bulk zygosity PathQuery failed (chunk {chunk_start}): "
                         f"{response.status_code}"
                     )
                     failed.update(chunk)
@@ -528,14 +539,11 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
                 data = response.json()
                 results = data.get("results", [])
 
-                # Columns: [primaryId, symbol, background, zygosity, mpo_id, mpo_name]
+                # Columns: [mouse_symbol, zygosity, mpo_id, mpo_name]
                 for row in results:
-                    if len(row) < 6:
+                    if len(row) < 4:
                         continue
-                    mouse_sym = row[1]
-                    zygosity = row[3]
-                    mpo_id = row[4]
-                    mpo_name = row[5]
+                    mouse_sym, zygosity, mpo_id, mpo_name = row[0], row[1], row[2], row[3]
 
                     humans = mouse_to_human.get(mouse_sym)
                     if not humans or not mpo_id or not mpo_name:
@@ -547,7 +555,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
                         gene_zyg[human_sym][key].append(entry)
 
             except Exception as e:
-                logger.sync_error(f"Bulk _Genotype_Phenotype error (chunk {chunk_start}): {e}")
+                logger.sync_error(f"Bulk zygosity PathQuery error (chunk {chunk_start}): {e}")
                 failed.update(chunk)
                 continue
 

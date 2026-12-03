@@ -73,6 +73,7 @@ class DescartesAnnotationSource(BaseAnnotationSource):
     _tpm_data: dict[str, float] | None = None
     _percentage_data: dict[str, float] | None = None
     _last_fetch: datetime | None = None
+    _load_error: Exception | None = None
 
     async def fetch_annotation(self, gene: Gene) -> dict[str, Any] | None:
         """
@@ -115,9 +116,13 @@ class DescartesAnnotationSource(BaseAnnotationSource):
         This method checks if data needs to be refreshed and loads it
         either from database cache or by downloading fresh data.
         """
+        if self._load_error is not None:
+            raise self._load_error
         # Check if data needs refresh
         if self._needs_refresh():
             await self._load_data()
+            if self._load_error is not None:
+                raise self._load_error
 
     def _needs_refresh(self) -> bool:
         """Check if cached data needs to be refreshed."""
@@ -144,11 +149,13 @@ class DescartesAnnotationSource(BaseAnnotationSource):
             self._tpm_data = cached_data.get("tpm_data", {})
             self._percentage_data = cached_data.get("percentage_data", {})
             self._last_fetch = cached_data.get("timestamp")
+            self._load_error = None
             logger.sync_info("Loaded Descartes data from cache", gene_count=len(self._tpm_data))
             return
 
         # Try to load from local files first (for CloudFront-protected data)
         if await self._load_from_local_files():
+            self._load_error = None
             return
 
         # Download fresh data (may fail due to CloudFront protection)
@@ -169,6 +176,9 @@ class DescartesAnnotationSource(BaseAnnotationSource):
                     "Please download manually and place in .cache/descartes/",
                     status=tpm_response.status_code,
                 )
+                self._load_error = RuntimeError(
+                    f"Descartes TPM download failed with HTTP {tpm_response.status_code}"
+                )
                 return
 
             # Download percentage data
@@ -184,6 +194,9 @@ class DescartesAnnotationSource(BaseAnnotationSource):
                     "Failed to download Descartes percentage data",
                     status=percentage_response.status_code,
                 )
+                self._load_error = RuntimeError(
+                    f"Descartes percentage download failed with HTTP {percentage_response.status_code}"
+                )
                 return
 
             # Parse CSV data (httpx handles decompression automatically)
@@ -196,8 +209,10 @@ class DescartesAnnotationSource(BaseAnnotationSource):
                     tpm_genes=len(self._tpm_data),
                     percentage_genes=len(self._percentage_data),
                 )
+                self._load_error = RuntimeError("Descartes download parsed to 0 genes")
                 return
             self._last_fetch = datetime.utcnow()
+            self._load_error = None
 
             logger.sync_info(
                 "Downloaded and parsed Descartes data",
@@ -214,10 +229,12 @@ class DescartesAnnotationSource(BaseAnnotationSource):
                 }
             )
 
-        except httpx.TimeoutException:
+        except httpx.TimeoutException as e:
             logger.sync_error("Timeout downloading Descartes data")
+            self._load_error = RuntimeError(f"Timeout downloading Descartes data: {e}")
         except Exception as e:
             logger.sync_error("Error downloading Descartes data", error_detail=str(e))
+            self._load_error = RuntimeError(f"Error downloading Descartes data: {e}")
 
     def _parse_csv(self, csv_text: str) -> dict[str, float]:
         """
@@ -394,4 +411,5 @@ class DescartesAnnotationSource(BaseAnnotationSource):
         self._tpm_data = None
         self._percentage_data = None
         self._last_fetch = None
+        self._load_error = None
         logger.sync_info("Cleared Descartes cache")

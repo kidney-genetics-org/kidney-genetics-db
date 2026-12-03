@@ -166,6 +166,9 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         publications, then extracts gene mentions from results.
         """
         stats = self._initialize_stats()
+        prev_db_session = self.db_session
+        if self.db_session is None:
+            self.db_session = db
 
         try:
             if tracker:
@@ -238,6 +241,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             stats["error"] = str(e)
             stats["completed_at"] = datetime.now(timezone.utc).isoformat()
             raise
+        finally:
+            self.db_session = prev_db_session
 
     @retry_with_backoff(
         config=RetryConfig(
@@ -293,8 +298,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             # For non-retryable status codes, return None
             if response.status_code not in (429, 500, 502, 503, 504):
                 return None
-            # For retryable status codes, raise an exception to trigger retry
-            raise Exception(f"HTTP {response.status_code} error on page {page}")
+            # For retryable status codes, raise HTTPStatusError so retry_with_backoff retries
+            response.raise_for_status()
 
         result: dict[Any, Any] = response.json()
         return result
@@ -1096,8 +1101,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         genes = []
         seen = set()
 
-        # Pattern: @GENE_symbol @GENE_id @@@display@@@
-        pattern = r"@GENE_(\w+)\s+@GENE_(\d+)\s+@@@([^@]+)@@@"
+        # Pattern: @GENE_symbol @GENE_id @@@display@@@ (allow hyphens/dots e.g. NKX2-1, HLA-DRB1)
+        pattern = r"@GENE_([\w.-]+)\s+@GENE_(\d+)\s+@@@([^@]+)@@@"
 
         for match in re.finditer(pattern, text_hl):
             symbol = match.group(1)

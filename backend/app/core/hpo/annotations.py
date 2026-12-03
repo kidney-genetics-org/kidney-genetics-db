@@ -5,6 +5,8 @@ HPO phenotype annotation operations for genes and diseases.
 import asyncio
 from typing import Any
 
+import httpx
+
 from app.core.hpo.base import HPOAPIBase
 from app.core.hpo.models import (
     Disease,
@@ -43,10 +45,15 @@ class HPOAnnotations(HPOAPIBase):
             if response:
                 return TermAnnotations(**response)
 
+            return None
+        except httpx.HTTPStatusError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return None
+            logger.sync_error("Failed to get annotations for HPO term", hpo_id=hpo_id, error=str(e))
+            raise
         except Exception as e:
             logger.sync_error("Failed to get annotations for HPO term", hpo_id=hpo_id, error=str(e))
-
-        return None
+            raise
 
     async def get_disease_annotations(self, disease_id: str) -> DiseaseAnnotations | None:
         """
@@ -109,6 +116,7 @@ class HPOAnnotations(HPOAPIBase):
             Dictionary mapping HPO IDs to their annotations
         """
         results: dict[str, TermAnnotations] = {}
+        failures: list[tuple[str, BaseException]] = []
         total = len(hpo_ids)
 
         for i in range(0, total, batch_size):
@@ -135,12 +143,20 @@ class HPOAnnotations(HPOAPIBase):
                     logger.sync_warning(
                         "Failed to get annotations for HPO term", hpo_id=hpo_id, error=str(result)
                     )
+                    failures.append((hpo_id, result))
                 elif result is not None:
                     results[hpo_id] = result
 
             # Add delay between batches to be respectful to the API
             if i + batch_size < total:
                 await asyncio.sleep(delay)
+
+        if failures:
+            failed_ids = [hpo_id for hpo_id, _ in failures]
+            raise RuntimeError(
+                f"Failed to fetch HPO annotations for {len(failures)}/{total} terms: "
+                f"{failed_ids[:5]}"
+            )
 
         logger.sync_info(
             "Successfully fetched annotations for terms",

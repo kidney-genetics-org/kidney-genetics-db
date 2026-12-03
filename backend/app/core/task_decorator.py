@@ -186,23 +186,6 @@ class TaskMixin:
         result: dict[str, Any] = await source.update_data(db, tracker, mode=mode)
         return result
 
-    @executor_task("HGNC_Normalization")
-    def _run_hgnc_normalization(
-        self, db: Any, tracker: Any, resume: bool = False
-    ) -> dict[str, Any]:
-        """Run HGNC normalization with managed lifecycle."""
-        from app.pipeline.normalize import normalize_all_genes
-
-        with tracker.track_operation("Normalizing gene symbols"):
-            result: dict[str, Any] = normalize_all_genes(db)
-
-            tracker.update(
-                items_added=result.get("normalized", 0),
-                items_updated=result.get("updated", 0),
-                items_failed=result.get("failed", 0),
-            )
-            return result
-
     @managed_task("Evidence_Aggregation", refresh_scores=False)
     async def _run_evidence_aggregation(
         self, db: Any, tracker: Any, resume: bool = False

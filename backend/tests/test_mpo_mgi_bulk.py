@@ -157,14 +157,13 @@ async def test_bulk_phenotypes_chunks_large_lists(source):
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_bulk_zygosity_parses_results(source):
-    """Zygosity query groups phenotypes by zygosity bucket per gene."""
-    # _Genotype_Phenotype rows:
-    # [primaryId, symbol, background, zygosity, mpo_id, mpo_name]
+    """Zygosity PathQuery groups phenotypes by zygosity bucket per gene."""
+    # PathQuery 4-col rows: [mouse_symbol, zygosity, mpo_id, mpo_name]
     mock_rows = [
-        ["MGI:1", "Pkd1", "C57BL/6J", "hm", "MP:0000519", "hydroureter"],
-        ["MGI:1", "Pkd1", "C57BL/6J", "hm", "MP:0099999", "non-kidney"],
-        ["MGI:1", "Pkd1", "C57BL/6J", "ht", "MP:0000520", "kidney hemorrhage"],
-        ["MGI:2", "Pkd2", "C57BL/6J", "cn", "MP:0002135", "abnormal kidney morphology"],
+        ["Pkd1", "hm", "MP:0000519", "hydroureter"],
+        ["Pkd1", "hm", "MP:0099999", "non-kidney"],
+        ["Pkd1", "ht", "MP:0000520", "kidney hemorrhage"],
+        ["Pkd2", "cn", "MP:0002135", "abnormal kidney morphology"],
     ]
 
     mock_response = MagicMock()
@@ -172,13 +171,23 @@ async def test_bulk_zygosity_parses_results(source):
     mock_response.json.return_value = {"results": mock_rows}
 
     mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
+    mock_client.post = AsyncMock(return_value=mock_response)
 
     gene_mouse_map = {"PKD1": ["Pkd1"], "PKD2": ["Pkd2"]}
 
     with patch.object(source, "get_http_client", return_value=mock_client):
         with patch.object(source, "apply_rate_limit", new_callable=AsyncMock):
             result = await source._bulk_query_zygosity(gene_mouse_map, source._mpo_terms_cache)
+
+    # Verify PathQuery POST endpoint and XML constraints
+    post_url = mock_client.post.call_args.args[0]
+    post_data = mock_client.post.call_args.kwargs["data"]
+    assert post_url.endswith("/query/results")
+    assert post_data["format"] == "json"
+    assert 'type="Genotype"' in post_data["query"]
+    assert 'type="MPTerm"' in post_data["query"]
+    assert 'op="ONE OF"' in post_data["query"]
+    assert "<value>Pkd1</value>" in post_data["query"]
 
     # PKD1 hm: MP:0000519 is kidney, MP:0099999 is not
     assert result["PKD1"]["homozygous"]["phenotype_count"] == 1
@@ -201,7 +210,7 @@ async def test_bulk_zygosity_handles_api_error(source):
     mock_response.status_code = 500
 
     mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
+    mock_client.post = AsyncMock(return_value=mock_response)
 
     with patch.object(source, "get_http_client", return_value=mock_client):
         with patch.object(source, "apply_rate_limit", new_callable=AsyncMock):
@@ -214,18 +223,18 @@ async def test_bulk_zygosity_handles_api_error(source):
 @pytest.mark.asyncio
 async def test_bulk_zygosity_shared_mouse_ortholog_reaches_every_human_gene(source):
     """AMY1A/B/C share mouse Amy1: all three get its rows, and a failure drops all three."""
-    rows = [["MGI:3", "Amy1", "C57BL/6J", "hm", "MP:0000519", "hydroureter"]]
+    rows = [["Amy1", "hm", "MP:0000519", "hydroureter"]]
     ok = MagicMock(status_code=200)
     ok.json.return_value = {"results": rows}
     gene_mouse_map = {"AMY1A": ["Amy1"], "AMY1B": ["Amy1"], "AMY1C": ["Amy1"]}
 
     for response, expect_present in ((ok, True), (MagicMock(status_code=500), False)):
         client = AsyncMock()
-        client.get = AsyncMock(return_value=response)
+        client.post = AsyncMock(return_value=response)
         with patch.object(source, "get_http_client", return_value=client):
             with patch.object(source, "apply_rate_limit", new_callable=AsyncMock):
                 result = await source._bulk_query_zygosity(gene_mouse_map, source._mpo_terms_cache)
-        assert client.get.await_count == 1  # Amy1 is queried once, not three times
+        assert client.post.await_count == 1  # Amy1 is queried once, not three times
         for human in gene_mouse_map:
             if expect_present:
                 assert result[human]["homozygous"]["has_kidney_phenotype"] is True
@@ -395,7 +404,7 @@ def test_bulk_chunk_size_default():
 async def test_zygosity_summary_format(source):
     """Zygosity summary follows 'hm (true/false); ht (true/false)' format."""
     mock_rows = [
-        ["MGI:1", "Pkd1", "C57BL/6J", "hm", "MP:0000519", "hydroureter"],
+        ["Pkd1", "hm", "MP:0000519", "hydroureter"],
     ]
 
     mock_response = MagicMock()
@@ -403,7 +412,7 @@ async def test_zygosity_summary_format(source):
     mock_response.json.return_value = {"results": mock_rows}
 
     mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
+    mock_client.post = AsyncMock(return_value=mock_response)
 
     with patch.object(source, "get_http_client", return_value=mock_client):
         with patch.object(source, "apply_rate_limit", new_callable=AsyncMock):

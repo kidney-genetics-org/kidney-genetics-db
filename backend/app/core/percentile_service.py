@@ -9,7 +9,6 @@ to prevent regressions and ensure graceful degradation.
 import asyncio
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from sqlalchemy import text
@@ -17,6 +16,15 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import get_cache_service
 from app.core.logging import get_logger
+
+_PERCENTILE_QUERIES = {
+    "string_ppi": text("""
+        SELECT gene_id, percentile_rank
+        FROM string_ppi_percentiles
+        WHERE ppi_score IS NOT NULL
+        AND ppi_score > 0
+    """),
+}
 
 
 class PercentileService:
@@ -35,12 +43,6 @@ class PercentileService:
         """Initialize the percentile service."""
         self.session = session
         self.logger = get_logger(__name__)
-
-        # Use separate thread pool to avoid blocking main executor
-        self._percentile_executor = ThreadPoolExecutor(
-            max_workers=1,  # Only 1 to prevent resource exhaustion
-            thread_name_prefix="percentile",
-        )
 
         self.cache_service = get_cache_service(session)
 
@@ -85,30 +87,32 @@ class PercentileService:
         # Try with timeout (5 second max)
         try:
             return await asyncio.wait_for(
-                self._calculate_with_fallback(source, score_field), timeout=5.0
+                self._calculate_with_fallback(source, score_field, force=force), timeout=5.0
             )
         except asyncio.TimeoutError:
             await self.logger.error(f"Percentile calculation timed out for {source}")
             return await self.get_cached_percentiles_only(source) or {}
 
-    async def _calculate_with_fallback(self, source: str, score_field: str) -> dict[int, float]:
+    async def _calculate_with_fallback(
+        self, source: str, score_field: str, force: bool = False
+    ) -> dict[int, float]:
         """Calculate with multiple fallback levels."""
         start_time = time.time()
 
-        # Check cache first
+        # Check cache first unless force=True
         cache_key = f"percentiles:{source}:global"
-        cached = await self.get_cached_percentiles_only(source)
+        if not force:
+            cached = await self.get_cached_percentiles_only(source)
 
-        if cached:
-            await self.logger.info(f"Using cached percentiles for {source}", gene_count=len(cached))
-            return cached
+            if cached:
+                await self.logger.info(
+                    f"Using cached percentiles for {source}", gene_count=len(cached)
+                )
+                return cached
 
         # Calculate from database view
         try:
-            loop = asyncio.get_event_loop()
-            percentiles = await loop.run_in_executor(
-                self._percentile_executor, self._calculate_sync, source, score_field
-            )
+            percentiles = await asyncio.to_thread(self._calculate_sync, source, score_field)
 
             if percentiles:
                 # Cache for 1 hour
@@ -155,16 +159,14 @@ class PercentileService:
         Returns:
             Dictionary mapping gene_id to percentile
         """
+        query = _PERCENTILE_QUERIES.get(source)
+        if query is None:
+            self.logger.sync_warning("Unsupported source for percentile calculation", source=source)
+            return {}
+
         try:
-            # Use the view to get percentiles
-            result = self.session.execute(
-                text(f"""
-                    SELECT gene_id, percentile_rank
-                    FROM {source}_percentiles
-                    WHERE ppi_score IS NOT NULL
-                    AND ppi_score > 0
-                """)
-            )
+            # Use the allowlisted view query to get percentiles
+            result = self.session.execute(query)
 
             rows = result.fetchall()
 
@@ -310,5 +312,5 @@ class PercentileService:
         }
 
     async def cleanup(self) -> None:
-        """Cleanup resources."""
-        self._percentile_executor.shutdown(wait=False)
+        """Cleanup resources (no-op; calculations run via asyncio.to_thread)."""
+        return None

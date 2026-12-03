@@ -141,17 +141,21 @@ class PanelAppUnifiedSource(UnifiedDataSource):
             # Search for panels with each keyword. Errors propagate: a partial panel list
             # must not be cached or let a full refresh prune evidence (#366).
             for keyword in self.kidney_keywords:
-                url = f"{base_url}/panels/"
-                params = {"name": keyword, "format": "json"}
+                url: str | None = f"{base_url}/panels/"
+                params: dict[str, Any] | None = {"name": keyword, "format": "json"}
 
-                response = await self.http_client.get(url, params=params, timeout=30)
-                response.raise_for_status()
-                data = response.json()
+                while url:
+                    response = await self.http_client.get(url, params=params, timeout=30)
+                    response.raise_for_status()
+                    data = response.json()
 
-                if "results" in data:
-                    for panel in data["results"]:
-                        if self._is_kidney_related_panel(panel):
-                            all_panels.append(panel)
+                    if "results" in data:
+                        for panel in data["results"]:
+                            if self._is_kidney_related_panel(panel):
+                                all_panels.append(panel)
+
+                    url = data.get("next")
+                    params = None  # next URL already carries query parameters
 
             # Deduplicate panels by ID
             seen_ids: set[Any] = set()
@@ -300,11 +304,8 @@ class PanelAppUnifiedSource(UnifiedDataSource):
         description = (panel.get("description") or "").lower()
         combined_text = f"{name} {description}"
 
-        # Simple check: does it contain any core kidney terms?
-        # If we found it via kidney keyword search, it's likely relevant
-        return matches_kidney_keyword(
-            combined_text, ["kidney", "renal", "nephro", "cakut", "tubulopathy", "glomerul"]
-        )
+        # Match against configured kidney keywords using word-boundary rules
+        return matches_kidney_keyword(combined_text, self.kidney_keywords)
 
     def _get_source_detail(self, evidence_data: dict[str, Any]) -> str:
         """

@@ -467,6 +467,18 @@ class TestGeneAccumulator:
         assert stats["conflicting_count"] == 1
         assert stats["total_count"] == 6
 
+    def test_pathogenic_slash_likely_pathogenic_counts_as_pathogenic(self) -> None:
+        """'Pathogenic/Likely pathogenic' matches map_classification() -> pathogenic."""
+        acc = GeneAccumulator(CONFIDENCE_LEVELS)
+        acc.add_variant(self._make_variant("Pathogenic/Likely pathogenic"))
+        stats = acc.finalize()
+        assert map_classification("Pathogenic/Likely pathogenic") == "pathogenic"
+        assert stats["pathogenic_count"] == 1
+        assert stats["likely_pathogenic_count"] == 0
+        assert stats["protein_variants"][0]["category"] == "pathogenic"
+        assert "pathogenic" in stats["missense_residues"][0]["counts"]
+        assert "likely_pathogenic" not in stats["missense_residues"][0]["counts"]
+
     def test_high_confidence_counting(self) -> None:
         acc = GeneAccumulator(CONFIDENCE_LEVELS)
         acc.add_variant(

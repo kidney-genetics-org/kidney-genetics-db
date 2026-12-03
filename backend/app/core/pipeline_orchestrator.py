@@ -142,6 +142,8 @@ class PipelineOrchestrator:
         if skip_evidence:
             asyncio.create_task(self._seed_and_annotate())
         else:
+            # Seed DiagnosticPanels/Literature before Stage 1 so panel genes exist for ClinGen/GenCC
+            await self._ensure_initial_seeding()
             logger.sync_info("Pipeline started — Stage 1: Evidence collection")
             await self.task_manager.start_auto_updates()
 
@@ -206,27 +208,31 @@ class PipelineOrchestrator:
         # Run seeding (DiagnosticPanels/Literature) + annotations in background
         asyncio.create_task(self._seed_and_annotate())
 
-    async def _seed_and_annotate(self) -> None:
-        """Seed static evidence, re-run PubTator, then run annotation pipeline."""
+    async def _ensure_initial_seeding(self) -> None:
+        """Seed static evidence (DiagnosticPanels/Literature) when needed."""
         from app.core.database import SessionLocal
         from app.core.initial_seeder import needs_initial_seeding, run_initial_seeding
 
-        # Step 1: Seed DiagnosticPanels/Literature (creates missing genes too)
         db = SessionLocal()
         try:
             if needs_initial_seeding(db):
-                logger.sync_info("Seeding DiagnosticPanels/Literature after evidence sources")
+                logger.sync_info("Seeding DiagnosticPanels/Literature")
                 seed_results = await run_initial_seeding(db)
                 logger.sync_info("Seeding complete", results=seed_results)
             else:
                 logger.sync_debug("Seeding not needed — evidence data already exists")
         except Exception as e:
             logger.sync_warning(
-                "Initial seeding failed — continuing to annotations",
+                "Initial seeding failed — continuing",
                 error=str(e),
             )
         finally:
             db.close()
+
+    async def _seed_and_annotate(self) -> None:
+        """Seed static evidence (if not already seeded), aggregate, then run annotations."""
+        # Step 1: Ensure DiagnosticPanels/Literature are seeded (idempotent)
+        await self._ensure_initial_seeding()
 
         # Step 2: Run initial aggregation + refresh views so frontend works immediately
         try:
