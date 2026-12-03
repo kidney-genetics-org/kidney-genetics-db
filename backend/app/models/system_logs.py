@@ -1,6 +1,6 @@
 """System logging models for database persistence."""
 
-from sqlalchemy import BigInteger, Column, DateTime, Float, ForeignKey, Integer, Text, text
+from sqlalchemy import BigInteger, Column, DateTime, Float, ForeignKey, Index, Integer, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -12,6 +12,15 @@ class SystemLog(Base):
     """System log entry for audit and debugging."""
 
     __tablename__ = "system_logs"
+    __table_args__ = (
+        Index("ix_system_logs_timestamp_desc", text("timestamp DESC")),
+        Index("ix_system_logs_level_timestamp_desc", "level", text("timestamp DESC")),
+        Index(
+            "ix_system_logs_request_id",
+            "request_id",
+            postgresql_where=text("request_id IS NOT NULL"),
+        ),
+    )
 
     id = Column(BigInteger, primary_key=True, index=True)
     timestamp = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

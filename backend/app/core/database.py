@@ -259,7 +259,7 @@ def increment_invalidate(
     """Track invalidated connections"""
     connection_stats["connections_invalidated"] += 1
     if exception:
-        logger.sync_warning("Connection invalidated", exception=str(exception))
+        _pool_logger.warning("Connection invalidated: %s", exception)
 
 
 def get_pool_status() -> dict:

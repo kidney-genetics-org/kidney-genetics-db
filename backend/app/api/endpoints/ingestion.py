@@ -8,9 +8,10 @@ Handles file uploads for DiagnosticPanels source.
 import contextlib
 import json
 import time
+from datetime import datetime, timezone
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -531,8 +532,17 @@ async def soft_delete_upload(
             source_name, "delete", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
         )
 
-    # Find upload record
-    stmt = select(StaticEvidenceUpload).where(StaticEvidenceUpload.id == upload_id)
+    # Look up source first so upload_id is strictly scoped to this source
+    from app.models.static_sources import StaticSource
+
+    static_source = db.query(StaticSource).filter(StaticSource.source_name == source_name).first()
+    if not static_source:
+        raise DataSourceError(source_name, "delete", "Source configuration not found")
+
+    stmt = select(StaticEvidenceUpload).where(
+        StaticEvidenceUpload.id == upload_id,
+        StaticEvidenceUpload.source_id == static_source.id,
+    )
     upload = db.execute(stmt).scalar_one_or_none()
 
     if not upload:
@@ -550,26 +560,18 @@ async def soft_delete_upload(
     upload.updated_at = func.now()
 
     # Create audit record
-    from app.models.static_sources import StaticSource
+    user_result = db.execute(
+        select(User.id).where(User.username == current_user.username)
+    ).scalar_one_or_none()
 
-    static_source = db.query(StaticSource).filter(StaticSource.source_name == source_name).first()
-
-    if static_source:
-        from datetime import datetime
-
-        # Get user ID for audit
-        user_result = db.execute(
-            select(User.id).where(User.username == current_user.username)
-        ).scalar_one_or_none()
-
-        audit = StaticSourceAudit(
-            source_id=static_source.id,
-            action="soft_delete_upload",
-            changes={"upload_id": upload_id, "evidence_name": upload.evidence_name},
-            user_id=user_result,
-            performed_at=datetime.utcnow(),
-        )
-        db.add(audit)
+    audit = StaticSourceAudit(
+        source_id=static_source.id,
+        action="soft_delete_upload",
+        changes={"upload_id": upload_id, "evidence_name": upload.evidence_name},
+        user_id=user_result,
+        performed_at=datetime.now(timezone.utc),
+    )
+    db.add(audit)
 
     db.commit()
 
@@ -592,8 +594,8 @@ async def soft_delete_upload(
 @router.get("/{source_name}/uploads", dependencies=[Depends(require_curator)])
 async def list_uploads(
     source_name: str,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """
@@ -670,8 +672,8 @@ async def list_uploads(
 @router.get("/{source_name}/audit", dependencies=[Depends(require_curator)])
 async def get_audit_trail(
     source_name: str,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """
@@ -699,16 +701,17 @@ async def get_audit_trail(
     if not static_source:
         raise DataSourceError(source_name, "audit", "Source configuration not found")
 
-    # Query audit records
+    # Query audit records with outerjoin to User (avoids N+1 username lookups)
     stmt = (
-        select(StaticSourceAudit)
+        select(StaticSourceAudit, User.username)
+        .outerjoin(User, StaticSourceAudit.user_id == User.id)
         .where(StaticSourceAudit.source_id == static_source.id)
         .order_by(StaticSourceAudit.performed_at.desc())
         .limit(limit)
         .offset(offset)
     )
 
-    audits = db.execute(stmt).scalars().all()
+    audit_rows = db.execute(stmt).all()
 
     # Count total
     count_stmt = select(func.count(StaticSourceAudit.id)).where(
@@ -717,25 +720,18 @@ async def get_audit_trail(
     total = db.execute(count_stmt).scalar()
 
     # Convert to dict
-    audit_list = []
-    for audit in audits:
-        # Get username from user_id
-        username = None
-        if audit.user_id:
-            user = db.execute(
-                select(User.username).where(User.id == audit.user_id)
-            ).scalar_one_or_none()
-            username = user if user else f"user_{audit.user_id}"
-
-        audit_list.append(
-            {
-                "id": audit.id,
-                "action": audit.action,
-                "performed_by": username,
-                "performed_at": audit.performed_at.isoformat() if audit.performed_at else None,
-                "details": audit.changes,
-            }
-        )
+    audit_list = [
+        {
+            "id": audit.id,
+            "action": audit.action,
+            "performed_by": username
+            if username
+            else (f"user_{audit.user_id}" if audit.user_id else None),
+            "performed_at": audit.performed_at.isoformat() if audit.performed_at else None,
+            "details": audit.changes,
+        }
+        for audit, username in audit_rows
+    ]
 
     return cast(
         dict[str, Any],

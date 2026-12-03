@@ -137,7 +137,11 @@ async def reject_staging_record(
 
 
 @router.get("/staging/stats", response_model=StagingStatsResponse)
-async def get_staging_stats(*, db: Session = Depends(get_db)) -> StagingStatsResponse:
+async def get_staging_stats(
+    *,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_curator),
+) -> StagingStatsResponse:
     """
     Get statistics about staging records
     """
@@ -152,7 +156,11 @@ async def get_staging_stats(*, db: Session = Depends(get_db)) -> StagingStatsRes
 
 
 @router.get("/normalization/stats", response_model=NormalizationStatsResponse)
-async def get_normalization_stats(*, db: Session = Depends(get_db)) -> NormalizationStatsResponse:
+async def get_normalization_stats(
+    *,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_curator),
+) -> NormalizationStatsResponse:
     """
     Get statistics about gene normalization success rates
     """
@@ -171,7 +179,7 @@ async def get_normalization_logs(
     *,
     db: Session = Depends(get_db),
     _: User = Depends(require_curator),  # raw gene texts and source context (#374)
-    limit: int = Query(default=100, le=500, description="Maximum number of logs to return"),
+    limit: int = Query(default=100, ge=1, le=500, description="Maximum number of logs to return"),
     source_filter: str = Query(default=None, description="Filter by data source"),
     success_filter: bool = Query(default=None, description="Filter by success status"),
 ) -> list[GeneNormalizationLogResponse]:

@@ -71,7 +71,7 @@ class SettingsService:
                 "value_type": s.value_type.value,
                 "category": s.category.value,
                 "description": s.description,
-                "default_value": s.default_value,
+                "default_value": "***MASKED***" if s.is_sensitive else s.default_value,
                 "requires_restart": s.requires_restart,
                 "is_sensitive": s.is_sensitive,
                 "is_readonly": s.is_readonly,
@@ -251,6 +251,9 @@ class SettingsService:
             return str(value)
 
         elif value_type == SettingType.NUMBER:
+            # Reject booleans explicitly because isinstance(True, int) is True in Python
+            if isinstance(value, bool):
+                raise ValueError(f"Cannot convert boolean '{value}' to number")
             # ✅ FIX: Corrected type conversion logic
             try:
                 # If already correct numeric type, return as-is

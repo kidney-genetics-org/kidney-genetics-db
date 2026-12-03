@@ -2,7 +2,7 @@
 CRUD operations for statistics and data analysis
 """
 
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ class IntersectionDict(TypedDict):
 
     sets: list[str]
     size: int
-    genes: list[str]
+    genes: NotRequired[list[str]]
 
 
 logger = get_logger(__name__)
@@ -34,6 +34,7 @@ class CRUDStatistics:
         selected_sources: list[str] | None = None,
         hide_zero_scores: bool = True,
         filter_tiers: list[str] | None = None,
+        include_genes: bool = True,
     ) -> dict[str, Any]:
         """
         Calculate gene intersections between data sources for UpSet plot visualization
@@ -43,6 +44,7 @@ class CRUDStatistics:
             selected_sources: Optional list of source names to include. If None, uses all sources.
             hide_zero_scores: Hide genes with percentage_score = 0 (default: True)
             filter_tiers: Optional list of evidence tiers for filtering (comma-separated)
+            include_genes: Include gene symbol lists per intersection (skip join when False)
 
         Returns:
             Dictionary with sets and intersections data for UpSet.js
@@ -53,27 +55,26 @@ class CRUDStatistics:
                 filter_tiers=filter_tiers,
                 hide_zero_scores=hide_zero_scores,
                 selected_sources=selected_sources,
+                include_genes=include_genes,
             )
 
             # Build WHERE clause
             join_clause, filter_clause = get_gene_evidence_filter_join(hide_zero_scores)
             where_clauses = [filter_clause]
+            params: dict[str, Any] = {}
 
-            # Add tier filtering if specified
-            if filter_tiers and len(filter_tiers) > 0:
+            # Add tier filtering if specified (parameterized)
+            if filter_tiers:
                 # Ensure gene_scores JOIN exists (needed for gs.evidence_tier)
                 if not join_clause:
                     join_clause = "INNER JOIN gene_scores gs ON gs.gene_id = gene_evidence.gene_id"
-                tier_list_str = ", ".join([f"'{tier}'" for tier in filter_tiers])
-                where_clauses.append(f"gs.evidence_tier IN ({tier_list_str})")
-                logger.sync_debug("Added tier filtering", tier_list=tier_list_str)
+                where_clauses.append("gs.evidence_tier = ANY(:filter_tiers)")
+                params["filter_tiers"] = filter_tiers
+                logger.sync_debug("Added tier filtering", filter_tiers=filter_tiers)
 
             filter_clause = (
                 " AND ".join(where_clauses) if len(where_clauses) > 1 else where_clauses[0]
             )
-
-            # Build params dict for source filtering only
-            params = {}
 
             # Add source filtering
             where_parts = [filter_clause]
@@ -125,36 +126,56 @@ class CRUDStatistics:
             all_params = {**params, **source_params}
 
             # Step 2: Single query -- bitmask per gene, grouped
-            bitmask_query = f"""
-                WITH gene_bitmasks AS (
+            if include_genes:
+                bitmask_query = f"""
+                    WITH gene_bitmasks AS (
+                        SELECT
+                            gene_evidence.gene_id,
+                            SUM(DISTINCT CASE {case_expr} ELSE 0 END)::bigint
+                                AS source_bitmask
+                        FROM gene_evidence
+                        {join_clause}
+                        {where_clause}
+                        GROUP BY gene_evidence.gene_id
+                    ),
+                    bitmask_groups AS (
+                        SELECT
+                            source_bitmask,
+                            COUNT(*) AS gene_count,
+                            array_agg(gene_id ORDER BY gene_id) AS gene_ids
+                        FROM gene_bitmasks
+                        GROUP BY source_bitmask
+                    )
                     SELECT
-                        gene_evidence.gene_id,
-                        SUM(DISTINCT CASE {case_expr} ELSE 0 END)::bigint
-                            AS source_bitmask
-                    FROM gene_evidence
-                    {join_clause}
-                    {where_clause}
-                    GROUP BY gene_evidence.gene_id
-                ),
-                bitmask_groups AS (
+                        bg.source_bitmask,
+                        bg.gene_count,
+                        array_agg(g.approved_symbol ORDER BY g.approved_symbol)
+                            AS gene_symbols
+                    FROM bitmask_groups bg
+                    JOIN LATERAL unnest(bg.gene_ids) AS gid ON true
+                    JOIN genes g ON g.id = gid
+                    GROUP BY bg.source_bitmask, bg.gene_count
+                    ORDER BY bg.gene_count DESC
+                """
+            else:
+                bitmask_query = f"""
+                    WITH gene_bitmasks AS (
+                        SELECT
+                            gene_evidence.gene_id,
+                            SUM(DISTINCT CASE {case_expr} ELSE 0 END)::bigint
+                                AS source_bitmask
+                        FROM gene_evidence
+                        {join_clause}
+                        {where_clause}
+                        GROUP BY gene_evidence.gene_id
+                    )
                     SELECT
                         source_bitmask,
-                        COUNT(*) AS gene_count,
-                        array_agg(gene_id ORDER BY gene_id) AS gene_ids
+                        COUNT(*) AS gene_count
                     FROM gene_bitmasks
                     GROUP BY source_bitmask
-                )
-                SELECT
-                    bg.source_bitmask,
-                    bg.gene_count,
-                    array_agg(g.approved_symbol ORDER BY g.approved_symbol)
-                        AS gene_symbols
-                FROM bitmask_groups bg
-                JOIN LATERAL unnest(bg.gene_ids) AS gid ON true
-                JOIN genes g ON g.id = gid
-                GROUP BY bg.source_bitmask, bg.gene_count
-                ORDER BY bg.gene_count DESC
-            """
+                    ORDER BY gene_count DESC
+                """
 
             bitmask_results = db.execute(text(bitmask_query), all_params).fetchall()
 
@@ -165,7 +186,6 @@ class CRUDStatistics:
             for row in bitmask_results:
                 bitmask = int(row[0])
                 gene_count = row[1]
-                gene_symbols = list(row[2]) if row[2] else []
 
                 # Decode which sources this bitmask represents
                 combo_sources = [
@@ -176,13 +196,13 @@ class CRUDStatistics:
                 for src in combo_sources:
                     source_gene_counts[src] += gene_count
 
-                intersections.append(
-                    {
-                        "sets": combo_sources,
-                        "size": gene_count,
-                        "genes": gene_symbols,
-                    }
-                )
+                entry: IntersectionDict = {
+                    "sets": combo_sources,
+                    "size": gene_count,
+                }
+                if include_genes:
+                    entry["genes"] = list(row[2]) if row[2] else []
+                intersections.append(entry)
 
             # Build sets list
             sets = [{"name": name, "size": source_gene_counts[name]} for name in source_names]
@@ -191,29 +211,13 @@ class CRUDStatistics:
             intersections.sort(key=lambda x: x["size"], reverse=True)
 
             # Summary statistics - count unique genes
-            if selected_sources:
-                total_genes_query = f"""
-                    SELECT COUNT(DISTINCT gene_evidence.gene_id)
-                    FROM gene_evidence
-                    {join_clause}
-                    WHERE {filter_clause}
-                    AND gene_evidence.source_name = ANY(:selected_sources)
-                """
-                total_unique_genes = (
-                    db.execute(
-                        text(total_genes_query),
-                        {"selected_sources": selected_sources},
-                    ).scalar()
-                    or 0
-                )
-            else:
-                total_genes_query = f"""
-                    SELECT COUNT(DISTINCT gene_evidence.gene_id)
-                    FROM gene_evidence
-                    {join_clause}
-                    WHERE {filter_clause}
-                """
-                total_unique_genes = db.execute(text(total_genes_query)).scalar() or 0
+            total_genes_query = f"""
+                SELECT COUNT(DISTINCT gene_evidence.gene_id)
+                FROM gene_evidence
+                {join_clause}
+                {where_clause}
+            """
+            total_unique_genes = db.execute(text(total_genes_query), params).scalar() or 0
 
             # Find genes in all sources from bitmask results
             genes_in_all_sources = 0
@@ -298,13 +302,14 @@ class CRUDStatistics:
             # Build WHERE clause
             join_clause, filter_clause = get_gene_evidence_filter_join(hide_zero_scores)
             where_clauses = [filter_clause]
+            params: dict[str, Any] = {}
 
-            # Add tier filtering if specified
+            # Add tier filtering if specified (parameterized)
             if filter_tiers:
                 if not join_clause:
                     join_clause = "INNER JOIN gene_scores gs ON gs.gene_id = gene_evidence.gene_id"
-                tier_list_str = ", ".join([f"'{tier}'" for tier in filter_tiers])
-                where_clauses.append(f"gs.evidence_tier IN ({tier_list_str})")
+                where_clauses.append("gs.evidence_tier = ANY(:filter_tiers)")
+                params["filter_tiers"] = filter_tiers
 
             filter_clause = (
                 " AND ".join(where_clauses) if len(where_clauses) > 1 else where_clauses[0]
@@ -325,7 +330,7 @@ class CRUDStatistics:
                 GROUP BY gene_evidence.source_name
                 ORDER BY gene_evidence.source_name
             """
-            sources = db.execute(text(sources_query)).fetchall()
+            sources = db.execute(text(sources_query), params).fetchall()
 
             source_distributions = {}
 
@@ -335,7 +340,7 @@ class CRUDStatistics:
 
                 # Get distribution data using handler
                 distribution_data, metadata = handler.get_distribution(
-                    db, join_clause, filter_clause
+                    db, join_clause, filter_clause, params=params
                 )
                 # Distinct genes, as in /datasources and the UpSet sets: a gene with two
                 # classifications counts once, so category sums may exceed this total.
@@ -410,13 +415,14 @@ class CRUDStatistics:
 
             # Build WHERE clause - filter out zero scores by default (matches /genes endpoint behavior)
             where_clauses = []
+            params: dict[str, Any] = {}
             if hide_zero_scores:
                 where_clauses.append("gs.percentage_score > 0")
 
-            # Add tier filter if specified (multi-select with OR logic)
+            # Add tier filter if specified (parameterized)
             if filter_tiers:
-                tier_list_str = ", ".join(f"'{tier}'" for tier in filter_tiers)
-                where_clauses.append(f"gs.evidence_tier IN ({tier_list_str})")
+                where_clauses.append("gs.evidence_tier = ANY(:filter_tiers)")
+                params["filter_tiers"] = filter_tiers
 
             where_clause = "WHERE " + " AND ".join(where_clauses) if where_clauses else ""
 
@@ -440,7 +446,8 @@ class CRUDStatistics:
                             WHEN 'no_evidence' THEN 6
                             ELSE 7
                         END
-                """)
+                """),
+                params,
             ).fetchall()
 
             # Build tier distribution with proper labels
@@ -468,7 +475,8 @@ class CRUDStatistics:
                     {where_clause}
                     GROUP BY ge.source_name
                     ORDER BY gene_count DESC
-                """)
+                """),
+                params,
             ).fetchall()
 
             total_evidence = sum(row[2] for row in source_stats)
@@ -491,7 +499,8 @@ class CRUDStatistics:
                     {where_clause}
                     GROUP BY gs.source_count
                     ORDER BY gs.source_count DESC
-                """)
+                """),
+                params,
             ).fetchall()
 
             source_coverage_distribution = [

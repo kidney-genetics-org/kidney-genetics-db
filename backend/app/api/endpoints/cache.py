@@ -29,7 +29,7 @@ from app.models.user import User
 
 logger = get_logger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 # Pydantic models for API responses
 
@@ -641,7 +641,7 @@ async def get_database_pool_health() -> dict[str, Any]:
 
         # Calculate health indicators
         total_connections = pool_status["total"]
-        checked_out = pool_status["checked_in"]
+        checked_out = pool_status["checked_out"]
 
         # Determine health status
         if checked_out > total_connections * 0.9:  # >90% connections in use

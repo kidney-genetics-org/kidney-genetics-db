@@ -6,21 +6,13 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
 from app.core.logging import get_logger
-from app.core.rate_limit import LIMIT_CLIENT_LOGS, limiter
+from app.core.rate_limit import LIMIT_CLIENT_LOGS, get_client_ip, limiter
 from app.models.system_logs import SystemLog
 from app.schemas.client_log import ClientLogCreate, ClientLogResponse
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/client-logs", tags=["client-logs"])
-
-
-def _get_client_ip(request: Request) -> str:
-    """Get real client IP, respecting X-Forwarded-For behind reverse proxy."""
-    forwarded: str | None = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return str(forwarded.split(",")[0].strip())
-    return str(request.client.host) if request.client else "unknown"
 
 
 @router.post("", response_model=ClientLogResponse, status_code=201)
@@ -32,7 +24,7 @@ async def report_client_log(
     db: Session = Depends(get_db),
 ) -> ClientLogResponse:
     """Accept a client-side log entry and store in system_logs."""
-    client_ip = _get_client_ip(request)
+    client_ip = get_client_ip(request)
 
     system_log = SystemLog(
         level=log_entry.level,

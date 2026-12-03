@@ -64,6 +64,14 @@ def split_enrichr_term(term: str) -> tuple[str, str]:
     return (match["id"], match["name"]) if match else (term, term)
 
 
+class EnrichrError(RuntimeError):
+    """Raised when the upstream Enrichr API fails."""
+
+
+class EnrichrTimeoutError(EnrichrError, TimeoutError):
+    """Raised when the upstream Enrichr API times out."""
+
+
 class EnrichmentService:
     """
     Service for functional enrichment analysis of gene clusters.
@@ -278,9 +286,11 @@ class EnrichmentService:
             # Fisher's exact test (one-tailed, testing for over-representation)
             odds_ratio, p_value = fisher_exact([[a, b], [c, d]], alternative="greater")
 
-            # Cap infinite odds ratios to a large finite value for JSON serialization
+            # Cap infinite / sanitize NaN odds ratios for JSON serialization
             # Infinity occurs with perfect enrichment (all cluster genes have term)
-            if np.isinf(odds_ratio):
+            if np.isnan(odds_ratio):
+                odds_ratio = 0.0
+            elif np.isinf(odds_ratio):
                 odds_ratio = 1000.0
 
             results.append(
@@ -364,7 +374,7 @@ class EnrichmentService:
         """
         if not GSEAPY_AVAILABLE:
             await logger.error("GSEApy not installed - cannot perform GO enrichment")
-            return []
+            raise EnrichrError("GSEApy is not installed - GO enrichment unavailable")
 
         # Get gene symbols
         genes = session.query(Gene).filter(Gene.id.in_(cluster_genes)).all()
@@ -381,7 +391,7 @@ class EnrichmentService:
             return []
 
         # Run GSEApy with timeout and rate limiting
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         try:
             enr_result = await asyncio.wait_for(
@@ -398,18 +408,22 @@ class EnrichmentService:
 
             if enr_result is None:
                 await logger.warning("GSEApy enrichment returned None (API failure)")
-                return []
+                raise EnrichrError("Enrichr API returned no result")
 
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as e:
             await logger.error(
                 f"GSEApy enrichment timed out after {timeout_seconds}s",
                 gene_count=len(gene_symbols),
                 gene_set=gene_set,
             )
-            return []
+            raise EnrichrTimeoutError(
+                f"Enrichr enrichment timed out after {timeout_seconds}s"
+            ) from e
+        except EnrichrError:
+            raise
         except Exception as e:
             await logger.error(f"GSEApy enrichment failed: {e}", gene_set=gene_set)
-            return []
+            raise EnrichrError(f"Enrichr enrichment failed: {e}") from e
 
         # Convert GSEApy results to our format
         results = []
@@ -426,13 +440,17 @@ class EnrichmentService:
             gene_list = row["Genes"].split(";") if isinstance(row["Genes"], str) else []
             term_id, term_name = split_enrichr_term(row["Term"])
 
-            # Cap infinite values for JSON serialization
+            # Sanitize NaN/infinite values for JSON serialization
             odds_ratio = float(row.get("Odds Ratio", 0))
-            if np.isinf(odds_ratio):
+            if np.isnan(odds_ratio):
+                odds_ratio = 0.0
+            elif np.isinf(odds_ratio):
                 odds_ratio = 1000.0
 
             combined_score = float(row["Combined Score"])
-            if np.isinf(combined_score):
+            if np.isnan(combined_score):
+                combined_score = 0.0
+            elif np.isinf(combined_score):
                 combined_score = 1000.0
 
             results.append(
@@ -511,7 +529,7 @@ class EnrichmentService:
 
         except Exception as e:
             logger.sync_error(f"GSEApy API error: {e}")
-            return None
+            raise EnrichrError(f"Enrichr API error: {e}") from e
 
     async def _kidney_ontology(self) -> tuple[ClinicalGroupClassifier, frozenset[str]]:
         """Pinned HPO is_a graph and the configured kidney subtree (loaded once)."""
@@ -543,6 +561,13 @@ class EnrichmentService:
         cache = get_cache_service(session)
         cached = await cache.get(HPO_TERM_GENES_CACHE_KEY, namespace="network_analysis")
         if cached is not None:
+            if not self._term_names:
+                try:
+                    await self._kidney_ontology()
+                except Exception as e:
+                    await logger.warning(
+                        "Failed to load HPO ontology for cached term names", error=str(e)
+                    )
             return {term: set(genes) for term, genes in cached.items()}
 
         result = session.execute(

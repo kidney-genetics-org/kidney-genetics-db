@@ -3,6 +3,7 @@ Centralized validation for SQL-safe parameters.
 Implements DRY principle for input validation across the application.
 """
 
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -124,6 +125,9 @@ class SQLSafeValidator:
     # Safe operators for filtering
     SAFE_OPERATORS = {"=", "!=", ">", "<", ">=", "<=", "LIKE", "ILIKE", "IN", "NOT IN"}
 
+    # Strict SQL identifier pattern for optional table alias/prefix
+    _SAFE_PREFIX_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
     @classmethod
     def validate_column(cls, column: str, table: str) -> str:
         """
@@ -141,9 +145,28 @@ class SQLSafeValidator:
         """
         safe_columns = cls.SAFE_COLUMNS.get(table, set())
 
-        # Handle column with table prefix (e.g., "g.gene_symbol")
+        if column.count(".") > 1:
+            logger.sync_warning(
+                f"Rejected unsafe column: {column}", table=table, attempted_column=column
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid column '{column}'. Allowed columns: {', '.join(sorted(safe_columns))}",
+            )
+
+        prefix: str | None = None
         if "." in column:
-            _, column_name = column.split(".", 1)
+            prefix, column_name = column.split(".", 1)
+            if not cls._SAFE_PREFIX_RE.fullmatch(prefix):
+                logger.sync_warning(
+                    f"Rejected unsafe column prefix: {column}",
+                    table=table,
+                    attempted_column=column,
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid column prefix '{prefix}'.",
+                )
         else:
             column_name = column
 
@@ -156,7 +179,7 @@ class SQLSafeValidator:
                 detail=f"Invalid column '{column_name}'. Allowed columns: {', '.join(sorted(safe_columns))}",
             )
 
-        return column
+        return f"{prefix}.{column_name}" if prefix is not None else column_name
 
     @classmethod
     def validate_columns(cls, columns: list[str], table: str) -> list[str]:

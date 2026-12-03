@@ -185,6 +185,24 @@ class HPOEnrichmentRequest(BaseModel):
         description="FDR significance threshold",
     )
 
+    @field_validator("cluster_genes")
+    @classmethod
+    def validate_cluster_genes(cls, v: list[int]) -> list[int]:
+        """Validate gene IDs are positive integers and normalize for cache consistency"""
+        if not all(gid > 0 for gid in v):
+            raise ValueError("All gene IDs must be positive integers")
+        return sorted(set(v))
+
+    @field_validator("background_genes")
+    @classmethod
+    def validate_background_genes(cls, v: list[int] | None) -> list[int] | None:
+        """Validate and dedupe background gene IDs (sorted for cache consistency)"""
+        if v is None:
+            return v
+        if not all(gid > 0 for gid in v):
+            raise ValueError("All gene IDs must be positive integers")
+        return sorted(set(v))
+
 
 class HPOBatchEnrichmentRequest(BaseModel):
     """Request for HPO enrichment of several communities with pooled FDR (#332)"""
@@ -271,6 +289,14 @@ class GOEnrichmentRequest(BaseModel):
         description="Background gene IDs (default: all genes in the Enrichr gene-set library)",
         max_length=_network_config.get("max_nodes", 2000),
     )
+
+    @field_validator("cluster_genes")
+    @classmethod
+    def validate_cluster_genes(cls, v: list[int]) -> list[int]:
+        """Validate gene IDs are positive integers and normalize for cache consistency"""
+        if not all(gid > 0 for gid in v):
+            raise ValueError("All gene IDs must be positive integers")
+        return sorted(set(v))
 
     @field_validator("background_genes")
     @classmethod
@@ -388,10 +414,10 @@ class HPOClassificationRequest(BaseModel):
     @field_validator("gene_ids")
     @classmethod
     def validate_gene_ids(cls, v: list[int]) -> list[int]:
-        """Validate gene IDs are positive integers"""
+        """Validate gene IDs are positive integers and normalize for cache consistency"""
         if not all(gid > 0 for gid in v):
             raise ValueError("All gene IDs must be positive integers")
-        return v
+        return sorted(set(v))
 
 
 class HPOClassificationData(BaseModel):

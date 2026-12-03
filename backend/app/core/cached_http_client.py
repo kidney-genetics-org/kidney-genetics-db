@@ -9,6 +9,7 @@ This module provides an HTTP client that combines:
 """
 
 import asyncio
+import base64
 from typing import Any
 from urllib.parse import urlparse
 
@@ -262,9 +263,15 @@ class CachedHttpClient:
                 raw_cached = await self.cache_service.get(cache_key, namespace)
                 if isinstance(raw_cached, bytes):
                     cached_data = raw_cached
+                elif (
+                    isinstance(raw_cached, dict)
+                    and raw_cached.get("_type") == "bytes"
+                    and isinstance(raw_cached.get("b64"), str)
+                ):
+                    cached_data = base64.b64decode(raw_cached["b64"])
 
         # Prepare conditional request headers
-        headers = kwargs.get("headers", {})
+        headers = dict(kwargs.get("headers") or {})
         if cached_etag:
             headers["If-None-Match"] = cached_etag
 
@@ -273,7 +280,7 @@ class CachedHttpClient:
             response = await self.get(url, namespace=namespace, **kwargs)
 
             # If content not modified, return cached data
-            if response.status_code == 304 and cached_data:
+            if response.status_code == 304 and cached_data is not None:
                 logger.sync_info(
                     "File not modified, using cached version", url=url, status_code=304
                 )
@@ -283,10 +290,13 @@ class CachedHttpClient:
             if response.status_code == 200:
                 content: bytes = response.content
 
-                # Cache the file content
+                # Cache the file content as base64-wrapped JSON so L2 JSONB round-trips cleanly
                 await self.cache_service.set(
                     cache_key,
-                    content,
+                    {
+                        "_type": "bytes",
+                        "b64": base64.b64encode(content).decode("ascii"),
+                    },
                     namespace,
                     self.cache_service._get_ttl_for_namespace(namespace),
                 )
@@ -319,7 +329,7 @@ class CachedHttpClient:
             logger.sync_error("Error downloading file", url=url, error=str(e))
 
             # Try to return cached data if available
-            if cached_data:
+            if cached_data is not None:
                 logger.sync_warning("Using stale cached file", url=url)
                 return cached_data
 
@@ -492,6 +502,15 @@ def get_cached_http_client(
         _cached_http_client = CachedHttpClient(cache_service, db_session)
 
     return _cached_http_client
+
+
+async def close_cached_http_client() -> None:
+    """Close and reset the global cached HTTP client instance."""
+    global _cached_http_client
+
+    if _cached_http_client is not None:
+        await _cached_http_client.close()
+        _cached_http_client = None
 
 
 # Convenience functions

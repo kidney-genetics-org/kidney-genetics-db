@@ -52,10 +52,13 @@ class NetworkAnalysisService:
         self._executor = get_thread_pool_executor()  # Singleton from database.py
 
         # LRU cache with TTL - prevents memory leaks
-        # Max 50 graphs @ ~50MB each = ~2.5GB max memory
+        # Max 50 graphs @ ~50MB each = ~2.5GB max memory (configurable)
         from app.core.constants import CACHE_TTL_LONG
 
-        self._graph_cache = TTLCache(maxsize=50, ttl=CACHE_TTL_LONG)
+        self._graph_cache = TTLCache(
+            maxsize=self.config.get("max_cached_graphs", 50),
+            ttl=self.config.get("cache_ttl_seconds", CACHE_TTL_LONG),
+        )
         self._cache_lock = threading.Lock()
 
     async def build_network_from_string_data(
@@ -81,11 +84,12 @@ class NetworkAnalysisService:
         cache_key = (tuple(gene_ids), min_string_score)
 
         with self._cache_lock:
-            if cache_key in self._graph_cache:
-                await logger.debug(
-                    "Using cached network graph", min_score=min_string_score, nodes=len(gene_ids)
-                )
-                return self._graph_cache[cache_key]
+            cached = self._graph_cache.get(cache_key)
+        if cached is not None:
+            await logger.debug(
+                "Using cached network graph", min_score=min_string_score, nodes=len(gene_ids)
+            )
+            return cached
 
         # Build graph in thread pool (non-blocking for event loop)
         loop = asyncio.get_event_loop()

@@ -11,6 +11,8 @@ Implements automated database backup and restore with:
 
 import asyncio
 import hashlib
+import os
+import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.constants import BACKUP_TIMEOUT_EXTENDED, BACKUP_TIMEOUT_STANDARD
-from app.core.database import get_thread_pool_executor
+from app.core.database import SessionLocal, get_thread_pool_executor
 from app.core.logging import get_logger
 from app.models.backup_job import BackupJob, BackupStatus, BackupTrigger
 
@@ -37,6 +39,21 @@ class BackupService:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         # Use singleton thread pool to prevent resource exhaustion
         self._executor = get_thread_pool_executor()
+
+    @staticmethod
+    def _require_tool(tool: str) -> str:
+        """Return full path to a required PostgreSQL client binary or raise RuntimeError."""
+        path = shutil.which(tool)
+        if not path:
+            raise RuntimeError(
+                f"PostgreSQL client tool '{tool}' is not installed or not found in PATH"
+            )
+        return path
+
+    @staticmethod
+    def _pg_env() -> dict[str, str]:
+        """Subprocess environment carrying PGPASSWORD out of argv."""
+        return {**os.environ, "PGPASSWORD": settings.POSTGRES_PASSWORD.get_secret_value()}
 
     async def create_backup(
         self,
@@ -63,8 +80,12 @@ class BackupService:
         Returns:
             BackupJob object with metadata
         """
-        compression_level = compression_level or settings.BACKUP_COMPRESSION_LEVEL
-        parallel_jobs = parallel_jobs or settings.BACKUP_PARALLEL_JOBS
+        self._require_tool("pg_dump")
+
+        compression_level = (
+            settings.BACKUP_COMPRESSION_LEVEL if compression_level is None else compression_level
+        )
+        parallel_jobs = settings.BACKUP_PARALLEL_JOBS if parallel_jobs is None else parallel_jobs
 
         # Create backup job record
         timestamp = datetime.now(timezone.utc)
@@ -89,135 +110,135 @@ class BackupService:
         self.db.commit()
         self.db.refresh(backup_job)
 
+        # Copy plain primitives before closing session / entering worker threads
+        backup_id = backup_job.id
+        file_path_str = str(file_path)
+        started_at = datetime.now(timezone.utc)
+
         try:
-            # Update status to running
+            # Update status to running and close session before pg_dump to release locks
             backup_job.status = BackupStatus.RUNNING
-            backup_job.started_at = datetime.now(timezone.utc)
+            backup_job.started_at = started_at
             self.db.commit()
+            self.db.close()
 
             await logger.info(
-                "Starting backup", backup_id=backup_job.id, filename=filename, user_id=user_id
+                "Starting backup", backup_id=backup_id, filename=filename, user_id=user_id
             )
 
-            # Execute pg_dump in thread pool (blocking operation)
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(self._executor, self._execute_pg_dump, backup_job)
-
-            # Update job with results
-            backup_job.status = BackupStatus.COMPLETED
-            backup_job.completed_at = datetime.now(timezone.utc)
-            backup_job.duration_seconds = int(
-                (backup_job.completed_at - backup_job.started_at).total_seconds()
+            # Execute pg_dump in thread pool (blocking operation, plain primitives only)
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                self._executor,
+                self._execute_pg_dump,
+                file_path_str,
+                compression_level,
+                include_logs,
+                include_cache,
             )
-            backup_job.file_size = file_path.stat().st_size
-            backup_job.checksum_sha256 = await loop.run_in_executor(
+
+            completed_at = datetime.now(timezone.utc)
+            duration_seconds = int((completed_at - started_at).total_seconds())
+            file_size = file_path.stat().st_size
+            checksum_sha256 = await loop.run_in_executor(
                 self._executor, self._calculate_checksum, file_path
             )
             # Run database queries in thread pool (non-blocking)
-            backup_job.database_size_bytes = await loop.run_in_executor(
+            database_size_bytes = await loop.run_in_executor(
                 self._executor, self._get_database_size
             )
-            backup_job.tables_count = await loop.run_in_executor(
-                self._executor, self._get_table_count
-            )
+            tables_count = await loop.run_in_executor(self._executor, self._get_table_count)
 
-            self.db.commit()
+            # Persist completion in a fresh session and detach refreshed job for caller
+            with SessionLocal() as db:
+                updated_job = db.get(BackupJob, backup_id)
+                if updated_job is None:
+                    raise RuntimeError(f"Backup {backup_id} not found after dump")
+                updated_job.status = BackupStatus.COMPLETED
+                updated_job.completed_at = completed_at
+                updated_job.duration_seconds = duration_seconds
+                updated_job.file_size = file_size
+                updated_job.checksum_sha256 = checksum_sha256
+                updated_job.database_size_bytes = database_size_bytes
+                updated_job.tables_count = tables_count
+                db.commit()
+                db.refresh(updated_job)
+                db.expunge(updated_job)
 
             await logger.info(
                 "Backup completed successfully",
-                backup_id=backup_job.id,
-                file_size_mb=round(backup_job.file_size / (1024 * 1024), 2),
-                duration_seconds=backup_job.duration_seconds,
+                backup_id=backup_id,
+                file_size_mb=round(file_size / (1024 * 1024), 2),
+                duration_seconds=duration_seconds,
             )
 
-            return backup_job
+            return updated_job
 
         except Exception as e:
-            # Mark as failed
-            backup_job.status = BackupStatus.FAILED
-            backup_job.completed_at = datetime.now(timezone.utc)
-            backup_job.error_message = str(e)
-            backup_job.error_details = {"exception_type": type(e).__name__}
-            self.db.commit()
+            # Mark as failed in a fresh session (self.db was closed or may be in error state)
+            self.db.close()
+            completed_at = datetime.now(timezone.utc)
+            with SessionLocal() as db:
+                failed_job = db.get(BackupJob, backup_id)
+                if failed_job is not None:
+                    failed_job.status = BackupStatus.FAILED
+                    failed_job.completed_at = completed_at
+                    failed_job.error_message = str(e)
+                    failed_job.error_details = {"exception_type": type(e).__name__}
+                    db.commit()
 
             await logger.error(
                 "Backup failed",
                 error=e,
-                backup_id=backup_job.id,
+                backup_id=backup_id,
             )
             raise
 
-    def _execute_pg_dump(self, backup_job: BackupJob) -> subprocess.CompletedProcess:
-        """Execute pg_dump command (sync, runs in thread pool)"""
+    def _execute_pg_dump(
+        self,
+        file_path: str,
+        compression_level: int,
+        include_logs: bool,
+        include_cache: bool,
+    ) -> subprocess.CompletedProcess:
+        """Execute pg_dump command directly against PostgreSQL (sync, runs in thread pool)"""
+        pg_dump_bin = self._require_tool("pg_dump")
 
-        # Build pg_dump command - output to stdout for hybrid mode compatibility
-        pg_dump_args = [
-            "pg_dump",
-            "--host=localhost",  # Connect to local postgres in container
-            "--port=5432",  # Internal container port
+        cmd = [
+            pg_dump_bin,
+            f"--host={settings.POSTGRES_HOST}",
+            f"--port={settings.POSTGRES_PORT}",
             f"--username={settings.POSTGRES_USER}",
             f"--dbname={settings.POSTGRES_DB}",
-            "--format=custom",  # Best for restore flexibility
-            f"--compress={backup_job.compression_level}",
+            "--format=custom",
+            f"--compress={compression_level}",
+            f"--file={file_path}",
             "--verbose",
-            "--no-owner",  # Don't dump ownership
-            "--no-acl",  # Don't dump access privileges
+            "--no-owner",
+            "--no-acl",
         ]
 
-        # Note: --jobs (parallel backup) only works with directory format
-        # Custom format doesn't support parallel backup, so we don't add --jobs here
-
         # Exclude tables based on options
-        if not backup_job.include_logs:
-            pg_dump_args.extend(
-                [
-                    "--exclude-table=system_logs",
-                ]
-            )
-        if not backup_job.include_cache:
-            pg_dump_args.extend(
-                [
-                    "--exclude-table=cache_entries",
-                ]
-            )
+        if not include_logs:
+            cmd.append("--exclude-table=system_logs")
+        if not include_cache:
+            cmd.append("--exclude-table=cache_entries")
 
-        # Use docker exec to run pg_dump inside the container (hybrid mode)
-        # Find container name dynamically
-        find_container = subprocess.run(
-            ["docker", "ps", "--filter", "ancestor=postgres:14-alpine", "--format", "{{.Names}}"],
-            capture_output=True,
-            text=True,
-        )
-
-        container_name = find_container.stdout.strip() or "kidney_genetics_postgres"
-
-        # Build full docker exec command with PGPASSWORD environment variable
-        # Use -e flag to set environment inside container
-        cmd = [
-            "docker",
-            "exec",
-            "-i",
-            "-e",
-            f"PGPASSWORD={settings.POSTGRES_PASSWORD.get_secret_value()}",
-            container_name,
-        ] + pg_dump_args
-
-        # Execute command and capture output
         result = subprocess.run(
             cmd,
-            capture_output=True,
+            env=self._pg_env(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=BACKUP_TIMEOUT_STANDARD,
         )
 
         if result.returncode != 0:
             error_msg = (
-                result.stderr.decode() if isinstance(result.stderr, bytes) else result.stderr
+                result.stderr.decode(errors="replace")
+                if isinstance(result.stderr, bytes)
+                else (result.stderr or "")
             )
             raise RuntimeError(f"pg_dump failed: {error_msg}")
-
-        # Write the binary output to file
-        with open(backup_job.file_path, "wb") as f:
-            f.write(result.stdout)
 
         return result
 
@@ -238,29 +259,43 @@ class BackupService:
             backup_id: ID of backup to restore
             user_id: ID of user performing restore
             create_safety_backup: Create safety backup before restore (recommended)
-            drop_existing: Drop existing database before restore
+            drop_existing: Drop existing objects before restore (--clean --if-exists)
             run_analyze: Run ANALYZE after restore (recommended)
 
         Returns:
             Dictionary with restore results
         """
-        backup_job = self.db.query(BackupJob).get(backup_id)
+        self._require_tool("pg_restore")
+        if create_safety_backup:
+            self._require_tool("pg_dump")
+        if run_analyze:
+            self._require_tool("psql")
+
+        backup_job = self.db.get(BackupJob, backup_id)
         if not backup_job:
             raise ValueError(f"Backup {backup_id} not found")
 
         if backup_job.status != BackupStatus.COMPLETED:
             raise ValueError("Can only restore completed backups")
 
-        backup_path = Path(backup_job.file_path)
+        file_path_str = str(backup_job.file_path)
+        expected_checksum = backup_job.checksum_sha256
+        parallel_jobs = backup_job.parallel_jobs
+
+        backup_path = Path(file_path_str)
         if not backup_path.exists():
             raise FileNotFoundError(f"Backup file not found: {backup_path}")
 
+        # Release transaction/locks on self.db before I/O, safety backup, or pg_restore
+        self.db.commit()
+        self.db.close()
+
         # Verify checksum
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         actual_checksum = await loop.run_in_executor(
             self._executor, self._calculate_checksum, backup_path
         )
-        if actual_checksum != backup_job.checksum_sha256:
+        if actual_checksum != expected_checksum:
             raise ValueError("Backup file checksum mismatch - file may be corrupted")
 
         await logger.warning(
@@ -270,7 +305,7 @@ class BackupService:
             create_safety_backup=create_safety_backup,
         )
 
-        safety_backup_job = None
+        safety_backup_id: int | None = None
         try:
             # Create safety backup
             if create_safety_backup:
@@ -280,12 +315,20 @@ class BackupService:
                     description=f"Safety backup before restoring backup {backup_id}",
                     trigger_source=BackupTrigger.PRE_RESTORE_SAFETY,
                 )
+                safety_backup_id = safety_backup_job.id
 
-            # Execute restore in thread pool
+            # Ensure self.db holds no transaction/locks before pg_restore --clean --if-exists
+            self.db.close()
+
+            # Execute restore in thread pool (plain primitives only)
             start_time = datetime.now(timezone.utc)
 
             await loop.run_in_executor(
-                self._executor, self._execute_pg_restore, backup_job, drop_existing
+                self._executor,
+                self._execute_pg_restore,
+                file_path_str,
+                parallel_jobs,
+                drop_existing,
             )
 
             # Run ANALYZE for query optimizer (BEST PRACTICE)
@@ -293,9 +336,12 @@ class BackupService:
                 await logger.info("Running ANALYZE on restored database")
                 await loop.run_in_executor(self._executor, self._run_analyze)
 
-            # Mark backup as restored
-            backup_job.status = BackupStatus.RESTORED
-            self.db.commit()
+            # Mark backup as restored in a fresh session
+            with SessionLocal() as db:
+                restored_job = db.get(BackupJob, backup_id)
+                if restored_job is not None:
+                    restored_job.status = BackupStatus.RESTORED
+                    db.commit()
 
             duration = (datetime.now(timezone.utc) - start_time).total_seconds()
 
@@ -303,14 +349,14 @@ class BackupService:
                 "Database restore completed",
                 backup_id=backup_id,
                 duration_seconds=duration,
-                safety_backup_id=safety_backup_job.id if safety_backup_job else None,
+                safety_backup_id=safety_backup_id,
             )
 
             return {
                 "success": True,
                 "backup_id": backup_id,
                 "duration_seconds": duration,
-                "safety_backup_id": safety_backup_job.id if safety_backup_job else None,
+                "safety_backup_id": safety_backup_id,
                 "analyzed": run_analyze,
             }
 
@@ -319,24 +365,23 @@ class BackupService:
                 "Database restore failed",
                 error=e,
                 backup_id=backup_id,
-                safety_backup_id=safety_backup_job.id if safety_backup_job else None,
+                safety_backup_id=safety_backup_id,
             )
             raise
 
     def _execute_pg_restore(
-        self, backup_job: BackupJob, drop_existing: bool
+        self,
+        file_path: str,
+        parallel_jobs: int | None,
+        drop_existing: bool,
     ) -> subprocess.CompletedProcess:
-        """Execute pg_restore command (sync, runs in thread pool)"""
+        """Execute pg_restore command directly against PostgreSQL (sync, runs in thread pool)"""
+        pg_restore_bin = self._require_tool("pg_restore")
 
-        if drop_existing:
-            # Drop and recreate database
-            self._recreate_database()
-
-        # Build pg_restore command - read from stdin for hybrid mode compatibility
-        pg_restore_args = [
-            "pg_restore",
-            "--host=localhost",  # Connect to local postgres in container
-            "--port=5432",  # Internal container port
+        cmd = [
+            pg_restore_bin,
+            f"--host={settings.POSTGRES_HOST}",
+            f"--port={settings.POSTGRES_PORT}",
             f"--username={settings.POSTGRES_USER}",
             f"--dbname={settings.POSTGRES_DB}",
             "--verbose",
@@ -344,127 +389,42 @@ class BackupService:
             "--no-acl",
         ]
 
-        # Add parallel jobs for faster restore
-        if backup_job.parallel_jobs > 1:
-            pg_restore_args.append(f"--jobs={backup_job.parallel_jobs}")
+        if drop_existing:
+            cmd.extend(["--clean", "--if-exists"])
 
-        # Find container dynamically
-        find_container = subprocess.run(
-            ["docker", "ps", "--filter", "ancestor=postgres:14-alpine", "--format", "{{.Names}}"],
+        # Add parallel jobs for faster restore (requires file path positional arg, not stdin)
+        if parallel_jobs and parallel_jobs > 1:
+            cmd.append(f"--jobs={parallel_jobs}")
+
+        cmd.append(file_path)
+
+        result = subprocess.run(
+            cmd,
+            env=self._pg_env(),
             capture_output=True,
             text=True,
+            timeout=BACKUP_TIMEOUT_EXTENDED,
         )
-        container_name = find_container.stdout.strip() or "kidney_genetics_postgres"
-
-        # Use docker exec to run pg_restore inside the container with PGPASSWORD
-        cmd = [
-            "docker",
-            "exec",
-            "-i",
-            "-e",
-            f"PGPASSWORD={settings.POSTGRES_PASSWORD.get_secret_value()}",
-            container_name,
-        ] + pg_restore_args
-
-        # Read backup file and pipe to pg_restore via stdin
-        with open(backup_job.file_path, "rb") as backup_file:
-            result = subprocess.run(
-                cmd,
-                stdin=backup_file,
-                capture_output=True,
-                text=True,
-                timeout=BACKUP_TIMEOUT_EXTENDED,
-            )
 
         if result.returncode != 0:
             raise RuntimeError(f"pg_restore failed: {result.stderr}")
 
         return result
 
-    def _recreate_database(self) -> None:
-        """Drop and recreate database (for hybrid mode via docker exec)"""
-        # Find container dynamically
-        find_container = subprocess.run(
-            ["docker", "ps", "--filter", "ancestor=postgres:14-alpine", "--format", "{{.Names}}"],
-            capture_output=True,
-            text=True,
-        )
-        container_name = find_container.stdout.strip() or "kidney_genetics_postgres"
-
-        # Build psql commands for internal container connection
-        psql_drop_args = [
-            "psql",
-            "--host=localhost",
-            "--port=5432",
-            f"--username={settings.POSTGRES_USER}",
-            "--dbname=postgres",
-            "-c",
-            f"DROP DATABASE IF EXISTS {settings.POSTGRES_DB};",
-        ]
-
-        psql_create_args = [
-            "psql",
-            "--host=localhost",
-            "--port=5432",
-            f"--username={settings.POSTGRES_USER}",
-            "--dbname=postgres",
-            "-c",
-            f"CREATE DATABASE {settings.POSTGRES_DB};",
-        ]
-
-        # Execute via docker exec with PGPASSWORD
-        cmd_drop = [
-            "docker",
-            "exec",
-            "-i",
-            "-e",
-            f"PGPASSWORD={settings.POSTGRES_PASSWORD.get_secret_value()}",
-            container_name,
-        ] + psql_drop_args
-
-        cmd_create = [
-            "docker",
-            "exec",
-            "-i",
-            "-e",
-            f"PGPASSWORD={settings.POSTGRES_PASSWORD.get_secret_value()}",
-            container_name,
-        ] + psql_create_args
-
-        subprocess.run(cmd_drop, check=True, capture_output=True)
-        subprocess.run(cmd_create, check=True, capture_output=True)
-
     def _run_analyze(self) -> None:
         """Run ANALYZE on all tables (BEST PRACTICE after restore)"""
-        # Find container dynamically
-        find_container = subprocess.run(
-            ["docker", "ps", "--filter", "ancestor=postgres:14-alpine", "--format", "{{.Names}}"],
-            capture_output=True,
-            text=True,
-        )
-        container_name = find_container.stdout.strip() or "kidney_genetics_postgres"
+        psql_bin = self._require_tool("psql")
 
-        # Build psql command for internal container connection
-        psql_args = [
-            "psql",
-            "--host=localhost",
-            "--port=5432",
+        cmd = [
+            psql_bin,
+            f"--host={settings.POSTGRES_HOST}",
+            f"--port={settings.POSTGRES_PORT}",
             f"--username={settings.POSTGRES_USER}",
             f"--dbname={settings.POSTGRES_DB}",
             "-c",
             "ANALYZE;",
         ]
-
-        # Execute via docker exec with PGPASSWORD
-        cmd = [
-            "docker",
-            "exec",
-            "-i",
-            "-e",
-            f"PGPASSWORD={settings.POSTGRES_PASSWORD.get_secret_value()}",
-            container_name,
-        ] + psql_args
-        subprocess.run(cmd, check=True, capture_output=True)
+        subprocess.run(cmd, env=self._pg_env(), check=True, capture_output=True, text=True)
 
     def _calculate_checksum(self, file_path: Path) -> str:
         """Calculate SHA256 checksum of file"""
@@ -475,143 +435,151 @@ class BackupService:
         return sha256.hexdigest()
 
     def _get_database_size(self) -> int:
-        """Get current database size in bytes"""
-        result = self.db.execute(
-            text("SELECT pg_database_size(:dbname)"), {"dbname": settings.POSTGRES_DB}
-        )
-        return result.scalar() or 0
+        """Get current database size in bytes (sync, runs in thread pool)"""
+        with SessionLocal() as db:
+            result = db.execute(
+                text("SELECT pg_database_size(:dbname)"), {"dbname": settings.POSTGRES_DB}
+            )
+            return result.scalar() or 0
 
     def _get_table_count(self) -> int:
-        """Get count of tables in database"""
-        result = self.db.execute(
-            text("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'")
-        )
-        return result.scalar() or 0
+        """Get count of tables in database (sync, runs in thread pool)"""
+        with SessionLocal() as db:
+            result = db.execute(
+                text("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'")
+            )
+            return result.scalar() or 0
 
     def _cleanup_old_backups_sync(self) -> int:
-        """Delete backups older than retention period (sync for thread pool)"""
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=settings.BACKUP_RETENTION_DAYS)
+        """Delete expired backups (sync for thread pool)"""
+        now = datetime.now(timezone.utc)
 
-        old_backups = (
-            self.db.query(BackupJob)
-            .filter(BackupJob.status == BackupStatus.COMPLETED, BackupJob.expires_at < cutoff_date)
-            .all()
-        )
+        with SessionLocal() as db:
+            old_backups = (
+                db.query(BackupJob)
+                .filter(BackupJob.status == BackupStatus.COMPLETED, BackupJob.expires_at < now)
+                .all()
+            )
 
-        deleted_count = 0
-        for backup in old_backups:
-            try:
-                # Delete file
-                file_path = Path(backup.file_path)
-                if file_path.exists():
-                    file_path.unlink()
+            deleted_count = 0
+            for backup in old_backups:
+                try:
+                    # Delete file
+                    file_path = Path(backup.file_path)
+                    if file_path.exists():
+                        file_path.unlink()
 
-                # Delete database record
-                self.db.delete(backup)
-                deleted_count += 1
+                    # Delete database record
+                    db.delete(backup)
+                    deleted_count += 1
 
-                logger.sync_info(
-                    "Deleted expired backup", backup_id=backup.id, filename=backup.filename
-                )
-            except Exception as e:
-                logger.sync_error(
-                    "Failed to delete backup",
-                    error=e,
-                    backup_id=backup.id,
-                )
+                    logger.sync_info(
+                        "Deleted expired backup", backup_id=backup.id, filename=backup.filename
+                    )
+                except Exception as e:
+                    logger.sync_error(
+                        "Failed to delete backup",
+                        error=e,
+                        backup_id=backup.id,
+                    )
 
-        self.db.commit()
-        return deleted_count
+            db.commit()
+            return deleted_count
 
     async def cleanup_old_backups(self) -> int:
-        """Delete backups older than retention period (non-blocking)"""
-        loop = asyncio.get_event_loop()
+        """Delete expired backups (non-blocking)"""
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, self._cleanup_old_backups_sync)
 
     def _list_backups_sync(
         self, limit: int = 50, status: BackupStatus | None = None
     ) -> list[BackupJob]:
         """List backups with optional filtering (sync for thread pool)"""
-        query = self.db.query(BackupJob).order_by(BackupJob.created_at.desc())
+        with SessionLocal() as db:
+            query = db.query(BackupJob).order_by(BackupJob.created_at.desc())
 
-        if status:
-            query = query.filter(BackupJob.status == status)
+            if status:
+                query = query.filter(BackupJob.status == status)
 
-        return cast(list[BackupJob], query.limit(limit).all())
+            backups = cast(list[BackupJob], query.limit(limit).all())
+            db.expunge_all()
+            return backups
 
     async def list_backups(
         self, limit: int = 50, status: BackupStatus | None = None
     ) -> list[BackupJob]:
         """List backups with optional filtering (non-blocking)"""
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, self._list_backups_sync, limit, status)
 
     def _get_backup_stats_sync(self) -> dict[str, Any]:
         """Get backup statistics (sync method for thread pool)"""
-        total_backups = self.db.query(BackupJob).count()
-        completed_backups = (
-            self.db.query(BackupJob).filter(BackupJob.status == BackupStatus.COMPLETED).count()
-        )
+        with SessionLocal() as db:
+            total_backups = db.query(BackupJob).count()
+            completed_backups = (
+                db.query(BackupJob).filter(BackupJob.status == BackupStatus.COMPLETED).count()
+            )
 
-        # Total backup storage used
-        total_size = (
-            self.db.execute(
-                text(
-                    "SELECT COALESCE(SUM(file_size), 0) FROM backup_jobs WHERE status = 'completed'"
-                )
-            ).scalar()
-            or 0
-        )
+            # Total backup storage used
+            total_size = (
+                db.execute(
+                    text(
+                        "SELECT COALESCE(SUM(file_size), 0) FROM backup_jobs WHERE status = 'completed'"
+                    )
+                ).scalar()
+                or 0
+            )
 
-        # Latest successful backup
-        latest_backup = (
-            self.db.query(BackupJob)
-            .filter(BackupJob.status == BackupStatus.COMPLETED)
-            .order_by(BackupJob.completed_at.desc())
-            .first()
-        )
+            # Latest successful backup
+            latest_backup = (
+                db.query(BackupJob)
+                .filter(BackupJob.status == BackupStatus.COMPLETED)
+                .order_by(BackupJob.completed_at.desc())
+                .first()
+            )
 
-        return {
-            "total_backups": total_backups,
-            "completed_backups": completed_backups,
-            "total_size_gb": round(total_size / (1024**3), 2),
-            "latest_backup_date": latest_backup.completed_at if latest_backup else None,
-            "retention_days": settings.BACKUP_RETENTION_DAYS,
-            "backup_directory": str(self.backup_dir),
-        }
+            return {
+                "total_backups": total_backups,
+                "completed_backups": completed_backups,
+                "total_size_gb": round(total_size / (1024**3), 2),
+                "latest_backup_date": latest_backup.completed_at if latest_backup else None,
+                "retention_days": settings.BACKUP_RETENTION_DAYS,
+                "backup_directory": str(self.backup_dir),
+            }
 
     async def get_backup_stats(self) -> dict[str, Any]:
         """Get backup statistics (non-blocking)"""
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, self._get_backup_stats_sync)
 
     def _delete_backup_sync(self, backup_id: int, filename: str) -> None:
         """Delete backup file and record (sync for thread pool)"""
-        backup_job = self.db.query(BackupJob).get(backup_id)
-        if not backup_job:
-            raise ValueError(f"Backup {backup_id} not found")
+        with SessionLocal() as db:
+            backup_job = db.get(BackupJob, backup_id)
+            if not backup_job:
+                raise ValueError(f"Backup {backup_id} not found")
 
-        # Delete file
-        file_path = Path(backup_job.file_path)
-        if file_path.exists():
-            file_path.unlink()
+            # Delete file
+            file_path = Path(backup_job.file_path)
+            if file_path.exists():
+                file_path.unlink()
 
-        # Delete record
-        self.db.delete(backup_job)
-        self.db.commit()
+            # Delete record
+            db.delete(backup_job)
+            db.commit()
 
-        logger.sync_info("Deleted backup", backup_id=backup_id, filename=filename)
+            logger.sync_info("Deleted backup", backup_id=backup_id, filename=filename)
 
     async def delete_backup(self, backup_id: int) -> bool:
         """Delete a specific backup by ID (non-blocking)"""
         # Get filename before deletion
-        backup_job = self.db.query(BackupJob).get(backup_id)
+        backup_job = self.db.get(BackupJob, backup_id)
         if not backup_job:
             raise ValueError(f"Backup {backup_id} not found")
 
         filename = backup_job.filename
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         await loop.run_in_executor(self._executor, self._delete_backup_sync, backup_id, filename)
 
         return True

@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -128,7 +128,8 @@ def list_applications(
     if status:
         query = query.filter(VolunteerApplication.status == status)
     rows = (
-        query.order_by(VolunteerApplication.created_at.desc(), VolunteerApplication.id.desc())
+        query.options(joinedload(VolunteerApplication.gene))
+        .order_by(VolunteerApplication.created_at.desc(), VolunteerApplication.id.desc())
         .limit(limit)
         .offset(offset)
         .all()
@@ -153,7 +154,12 @@ def decide_application(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> dict[str, Any]:
-    application = db.get(VolunteerApplication, application_id)
+    application = (
+        db.query(VolunteerApplication)
+        .filter(VolunteerApplication.id == application_id)
+        .with_for_update()
+        .first()
+    )
     if application is None:
         raise HTTPException(status_code=404, detail="Application not found")
     if application.status != "pending":

@@ -30,6 +30,22 @@ logger = get_logger(__name__)
 
 T = TypeVar("T")
 
+_MISS = object()
+
+_ANNOTATION_SOURCES = (
+    "hgnc",
+    "gnomad",
+    "gtex",
+    "hpo",
+    "clinvar",
+    "string_ppi",
+    "descartes",
+    "ensembl",
+    "uniprot",
+    "mpo_mgi",
+    "mondo",
+)
+
 
 class CacheEntry:
     """Represents a cache entry with metadata."""
@@ -250,6 +266,9 @@ class CacheService:
                     try:
                         import pandas as pd
 
+                        columns = serialized.get("columns")
+                        if columns is not None:
+                            return pd.DataFrame(serialized["data"], columns=columns)
                         return pd.DataFrame(serialized["data"])
                     except ImportError:
                         # pandas not available, return as dict
@@ -261,11 +280,8 @@ class CacheService:
 
             # Handle string serialization
             if isinstance(serialized, str):
-                if not serialized or serialized.strip() == "":
-                    logger.sync_warning(
-                        "Attempted to deserialize empty string value, returning None"
-                    )
-                    return None
+                if serialized == "":
+                    return ""
 
                 data = json.loads(serialized)
                 # Check if it's a serialized DataFrame
@@ -273,6 +289,9 @@ class CacheService:
                     try:
                         import pandas as pd
 
+                        columns = data.get("columns")
+                        if columns is not None:
+                            return pd.DataFrame(data["data"], columns=columns)
                         return pd.DataFrame(data["data"])
                     except ImportError:
                         # pandas not available, return as dict
@@ -331,7 +350,7 @@ class CacheService:
             # L2 Cache: Check database (no lock held during I/O)
             if self.db_session:
                 db_entry, expires_at = await self._get_from_db(cache_key)
-                if db_entry:
+                if db_entry is not _MISS:
                     # Store in memory cache, keeping the DB expiry (not a fresh namespace TTL)
                     memory_entry = CacheEntry(key, db_entry, namespace)
                     memory_entry.expires_at = expires_at
@@ -617,10 +636,10 @@ class CacheService:
         """``_execute`` in a worker thread so the event loop never blocks on the DB."""
         return await asyncio.to_thread(self._execute, query, params)
 
-    async def _get_from_db(self, cache_key: str) -> tuple[Any | None, datetime | None]:
-        """Get (value, absolute expires_at) from database cache; (None, None) on miss."""
+    async def _get_from_db(self, cache_key: str) -> tuple[Any, datetime | None]:
+        """Get (value, absolute expires_at) from database cache; (_MISS, None) on miss."""
         if not self.db_session:
-            return None, None
+            return _MISS, None
 
         try:
             # One statement reads the entry and records the access
@@ -639,23 +658,25 @@ class CacheService:
             row = rows[0] if rows else None
 
             if row:
-                # JSONB columns are automatically deserialized by PostgreSQL
-                # Check if it's already a dict (JSONB) or a string (TEXT)
-                if isinstance(row.data, dict):
+                # PostgreSQL JSONB already decodes primitives (including str like "" or "foo")
+                # into Python values. Still run dict/bytes values through _deserialize_value
+                # so tagged payloads (e.g. DataFrames) are reconstructed.
+                if isinstance(row.data, str):
                     return row.data, row.expires_at
-                else:
-                    # Deserialize and handle corrupted entries
-                    deserialized = self._deserialize_value(row.data)
-                    if deserialized is None:
-                        # Remove corrupted entry from database
-                        logger.sync_warning("Removing corrupted cache entry", cache_key=cache_key)
-                        await self._delete_from_db(cache_key)
-                    return deserialized, row.expires_at
-            return None, None
+                if row.data is None:
+                    return None, row.expires_at
+                deserialized = self._deserialize_value(row.data)
+                if deserialized is None:
+                    # Remove corrupted entry from database
+                    logger.sync_warning("Removing corrupted cache entry", cache_key=cache_key)
+                    await self._delete_from_db(cache_key)
+                    return _MISS, None
+                return deserialized, row.expires_at
+            return _MISS, None
 
         except Exception as e:
             logger.sync_error("Database cache get error", error=str(e))
-            return None, None
+            return _MISS, None
 
     async def _set_in_db(self, cache_key: str, entry: CacheEntry) -> bool:
         """Set entry in database cache."""
@@ -670,16 +691,14 @@ class CacheService:
 
                 if isinstance(entry.value, pd.DataFrame):
                     # Serialize DataFrame using _serialize_value
-                    serialized_data = self._serialize_value(entry.value)
-                    data_value = json.loads(serialized_data)  # Convert back to dict for JSONB
-                    data_size = len(serialized_data.encode("utf-8"))
+                    serialized_json = self._serialize_value(entry.value)
                 else:
                     raise ImportError  # Skip to normal handling
             except ImportError:
                 # pandas not available or not a DataFrame - use normal handling
                 # Handle Pydantic BaseModel (v2)
                 if hasattr(entry.value, "model_dump"):
-                    data_value = entry.value.model_dump()
+                    data_value = entry.value.model_dump(mode="json")
                 # Handle Pydantic BaseModel (v1)
                 elif hasattr(entry.value, "dict"):
                     data_value = entry.value.dict()
@@ -691,7 +710,9 @@ class CacheService:
                     serialized_data = self._serialize_value(entry.value)
                     data_value = json.loads(serialized_data)
 
-                data_size = len(json.dumps(data_value).encode("utf-8"))
+                serialized_json = json.dumps(data_value, default=str)
+
+            data_size = len(serialized_json.encode("utf-8"))
 
             query = text(
                 """
@@ -714,10 +735,10 @@ class CacheService:
                 {
                     "cache_key": cache_key,
                     "namespace": entry.namespace,
-                    "data": json.dumps(data_value),  # Pass as JSON string for JSONB casting
+                    "data": serialized_json,  # Pass as JSON string for JSONB casting
                     "expires_at": entry.expires_at,
                     "data_size": data_size,
-                    "metadata": json.dumps(entry.metadata),
+                    "metadata": json.dumps(entry.metadata, default=str),
                 },
             )
             return True
@@ -953,19 +974,16 @@ async def invalidate_gene(gene_id: int, db_session: Session | AsyncSession | Non
     cache = get_cache_service(db_session)
     count = 0
 
-    # Clear from all namespaces
-    for namespace in [
-        "annotations",
-        "summary",
-        "hgnc",
-        "gnomad",
-        "gtex",
-        "hpo",
-        "clinvar",
-        "string_ppi",
-    ]:
-        pattern_key = f"{gene_id}:*"
-        if await cache.delete(pattern_key, namespace):
+    keys_to_delete: list[tuple[str, str]] = [
+        (f"{gene_id}:all", "annotations"),
+        (f"summary:{gene_id}", "annotations"),
+    ]
+    for src in _ANNOTATION_SOURCES:
+        keys_to_delete.append((f"{gene_id}:{src}", "annotations"))
+        keys_to_delete.append((f"{gene_id}:{src}", src))
+
+    for key, namespace in keys_to_delete:
+        if await cache.delete(key, namespace):
             count += 1
 
     return count

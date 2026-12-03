@@ -118,12 +118,10 @@ class DatabaseLogger:
                 if hasattr(request, "method"):
                     method = request.method
 
-                # Extract IP address
-                forwarded_for = request.headers.get("X-Forwarded-For")
-                if forwarded_for:
-                    ip_address = forwarded_for.split(",")[0].strip()
-                elif hasattr(request, "client") and request.client:
-                    ip_address = request.client.host
+                # Extract IP address via shared trusted-proxy helper
+                from app.core.rate_limit import get_client_ip
+
+                ip_address = get_client_ip(request)
 
                 user_agent = request.headers.get("User-Agent")
 
@@ -154,7 +152,7 @@ class DatabaseLogger:
                 error_traceback = "".join(tb_lines)
 
             # Prepare extra data as JSONB - serialize to JSON string for PostgreSQL
-            jsonb_data = json.dumps(extra_data or {})
+            jsonb_data = json.dumps(extra_data or {}, default=str)
 
             # Insert log entry
             insert_query = text("""

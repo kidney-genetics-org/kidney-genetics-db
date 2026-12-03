@@ -7,6 +7,8 @@ Integrates with the Zenodo REST API to:
 - Publish depositions to mint DOIs
 """
 
+import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,25 @@ ZENODO_RETRY_CONFIG = RetryConfig(
     max_delay=30.0,
     retry_on_status_codes=(429, 500, 502, 503, 504),
 )
+
+
+async def _iter_file(file_path: Path, chunk_size: int = 65536) -> AsyncIterator[bytes]:
+    """Stream a file in chunks off the event loop."""
+    with open(file_path, "rb") as f:
+        while chunk := await asyncio.to_thread(f.read, chunk_size):
+            yield chunk
+
+
+class _AsyncFileStream:
+    """Re-iterable async file stream so RetryableHTTPClient retries read from byte 0."""
+
+    def __init__(self, file_path: Path, chunk_size: int = 65536):
+        self._file_path = file_path
+        self._chunk_size = chunk_size
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in _iter_file(self._file_path, self._chunk_size):
+            yield chunk
 
 
 class ZenodoService:
@@ -56,16 +77,38 @@ class ZenodoService:
         """Return authorization headers."""
         return {"Authorization": f"Bearer {self._token}"}
 
+    @staticmethod
+    def _error_detail(response: httpx.Response) -> str:
+        """Safely extract an error message from JSON or non-JSON responses."""
+        if not response.content:
+            return "Unknown error"
+        try:
+            body = response.json()
+            if isinstance(body, dict) and body.get("message"):
+                return str(body["message"])
+            return str(body)[:200]
+        except ValueError:
+            return response.text[:200] or "Unknown error"
+
     async def _post(self, url: str, **kwargs: Any) -> httpx.Response:
         """POST request with auth headers and retry."""
         headers = {**self._auth_headers(), **kwargs.pop("headers", {})}
-        return await self._client.client.post(url, headers=headers, **kwargs)
+        try:
+            return await self._client.post(url, headers=headers, **kwargs)
+        except httpx.HTTPStatusError as e:
+            return e.response
 
     async def _put_file(self, url: str, file_path: Path) -> httpx.Response:
-        """PUT file upload with auth headers."""
-        headers = {**self._auth_headers(), "Content-Type": "application/octet-stream"}
-        with open(file_path, "rb") as f:
-            return await self._client.client.put(url, headers=headers, content=f.read())
+        """PUT file upload with auth headers, retry, and streaming."""
+        headers = {
+            **self._auth_headers(),
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(file_path.stat().st_size),
+        }
+        try:
+            return await self._client.put(url, headers=headers, content=_AsyncFileStream(file_path))
+        except httpx.HTTPStatusError as e:
+            return e.response
 
     async def create_deposition(
         self,
@@ -118,9 +161,8 @@ class ZenodoService:
         )
 
         if response.status_code != 201:
-            body = response.json() if response.content else {}
             raise ValueError(
-                f"Zenodo API error {response.status_code}: {body.get('message', 'Unknown error')}"
+                f"Zenodo API error {response.status_code}: {self._error_detail(response)}"
             )
 
         data = response.json()
@@ -197,10 +239,8 @@ class ZenodoService:
         )
 
         if response.status_code not in (200, 202):
-            body = response.json() if response.content else {}
             raise ValueError(
-                f"Zenodo publish error {response.status_code}: "
-                f"{body.get('message', 'Unknown error')}"
+                f"Zenodo publish error {response.status_code}: {self._error_detail(response)}"
             )
 
         data = response.json()

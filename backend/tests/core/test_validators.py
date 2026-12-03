@@ -306,3 +306,47 @@ class TestFuzzingInputs:
             assert isinstance(cleaned, str)
         except Exception as e:
             pytest.fail(f"Failed on SQL-like input: {malicious_input!r} with {e}")
+
+
+@pytest.mark.unit
+class TestSQLSafeValidatorColumnValidation:
+    """Regression tests for SQLSafeValidator.validate_column SQLi prevention."""
+
+    @pytest.mark.parametrize(
+        ("column", "table", "expected"),
+        [
+            ("gene_symbol", "genes", "gene_symbol"),
+            ("g.gene_symbol", "genes", "g.gene_symbol"),
+            ("_alias_1.id", "genes", "_alias_1.id"),
+            ("sl.timestamp", "system_logs", "sl.timestamp"),
+        ],
+    )
+    def test_accepts_valid_columns_and_prefixes(self, column: str, table: str, expected: str):
+        from app.core.validators import SQLSafeValidator
+
+        assert SQLSafeValidator.validate_column(column, table) == expected
+
+    @pytest.mark.parametrize(
+        "malicious_column",
+        [
+            "1; DROP TABLE genes; --.id",
+            "g; SELECT 1 --.gene_symbol",
+            "a.b.id",
+            "g..id",
+            ".id",
+            "1bad.id",
+            "g-1.id",
+            "g .id",
+            "g\n.id",
+            "nonexistent_col",
+            "g.nonexistent_col",
+        ],
+    )
+    def test_rejects_unsafe_prefixes_multiple_dots_and_unknown_columns(self, malicious_column: str):
+        from fastapi import HTTPException
+
+        from app.core.validators import SQLSafeValidator
+
+        with pytest.raises(HTTPException) as exc_info:
+            SQLSafeValidator.validate_column(malicious_column, "genes")
+        assert exc_info.value.status_code == 400

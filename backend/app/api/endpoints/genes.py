@@ -2,8 +2,8 @@
 Gene API endpoints - JSON:API compliant using reusable components
 """
 
+import hashlib
 import time
-from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -73,42 +73,44 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
     if cached is not None:
         return cached
 
-    # Fetch fresh data
-    max_count_result = db.execute(text("SELECT MAX(evidence_count) FROM gene_scores")).scalar()
-    sources_result = db.execute(
-        text("SELECT DISTINCT source_name FROM gene_evidence ORDER BY source_name")
-    ).fetchall()
+    def _fetch_metadata() -> dict[str, Any]:
+        max_count_result = db.execute(text("SELECT MAX(evidence_count) FROM gene_scores")).scalar()
+        sources_result = db.execute(
+            text("SELECT DISTINCT source_name FROM gene_evidence ORDER BY source_name")
+        ).fetchall()
 
-    tier_distribution_query = text("""
-        SELECT evidence_group, evidence_tier, COUNT(*) as gene_count
-        FROM gene_scores WHERE percentage_score > 0
-        GROUP BY evidence_group, evidence_tier
-        ORDER BY
-            CASE evidence_group
-                WHEN 'well_supported' THEN 1
-                WHEN 'emerging_evidence' THEN 2
-                ELSE 3
-            END,
-            MIN(percentage_score) DESC
-    """)
-    tier_results = db.execute(tier_distribution_query).fetchall()
+        tier_distribution_query = text("""
+            SELECT evidence_group, evidence_tier, COUNT(*) as gene_count
+            FROM gene_scores WHERE percentage_score > 0
+            GROUP BY evidence_group, evidence_tier
+            ORDER BY
+                CASE evidence_group
+                    WHEN 'well_supported' THEN 1
+                    WHEN 'emerging_evidence' THEN 2
+                    ELSE 3
+                END,
+                MIN(percentage_score) DESC
+        """)
+        tier_results = db.execute(tier_distribution_query).fetchall()
 
-    tier_meta: dict[str, dict[str, int]] = {"well_supported": {}, "emerging_evidence": {}}
-    for row in tier_results:
-        group = row.evidence_group
-        tier = row.evidence_tier
-        count = row.gene_count
-        if group in tier_meta:
-            tier_meta[group][tier] = count
+        tier_meta: dict[str, dict[str, int]] = {"well_supported": {}, "emerging_evidence": {}}
+        for row in tier_results:
+            group = row.evidence_group
+            tier = row.evidence_tier
+            count = row.gene_count
+            if group in tier_meta:
+                tier_meta[group][tier] = count
 
-    tier_meta["well_supported"]["total"] = sum(tier_meta["well_supported"].values())
-    tier_meta["emerging_evidence"]["total"] = sum(tier_meta["emerging_evidence"].values())
+        tier_meta["well_supported"]["total"] = sum(tier_meta["well_supported"].values())
+        tier_meta["emerging_evidence"]["total"] = sum(tier_meta["emerging_evidence"].values())
 
-    metadata = {
-        "max_count": max_count_result or 0,
-        "sources": [row[0] for row in sources_result],
-        "tier_distribution": tier_meta,
-    }
+        return {
+            "max_count": max_count_result or 0,
+            "sources": [row[0] for row in sources_result],
+            "tier_distribution": tier_meta,
+        }
+
+    metadata = await run_in_threadpool(_fetch_metadata)
 
     await cache.set(
         METADATA_CACHE_KEY,
@@ -145,30 +147,6 @@ def clear_gene_ids_cache_sync() -> None:
     cache = get_cache_service(None)
     cache.clear_namespace_sync(GENE_IDS_CACHE_NAMESPACE)
     logger.sync_info("Gene IDs cache cleared (sync)")
-
-
-@lru_cache(maxsize=1)
-def get_total_gene_count(db_session_id: int) -> int:
-    """
-    Get total gene count with caching.
-
-    Count changes rarely (only when genes added). Uses session ID to
-    invalidate cache on new sessions. FastAPI recommended pattern.
-
-    Args:
-        db_session_id: Database session ID (use id(db) to get unique ID)
-
-    Returns:
-        int: Total number of genes in database
-    """
-    from app.core.database import SessionLocal
-
-    db = SessionLocal()
-    try:
-        result = db.execute(text("SELECT COUNT(*) FROM genes")).scalar()
-        return result or 0
-    finally:
-        db.close()
 
 
 def log_slow_query(
@@ -307,13 +285,13 @@ async def get_genes(
     # If caching is needed in future, cache key MUST include page number:
     # cache_key = f"genes_ids_{filter_ids}_page{page_number}"
 
-    # Build WHERE clauses first
-    where_clauses: list[str] = ["1=1"]
+    # Build WHERE clauses without hide_zero_scores first so we can count filtered totals & hidden zeros in one query
+    base_where_clauses: list[str] = ["1=1"]
     query_params: dict[str, Any] = {}
 
     # Apply filters
     if search:
-        where_clauses.append(
+        base_where_clauses.append(
             "(g.approved_symbol ILIKE :search OR g.hgnc_id ILIKE :search OR "
             "gs.evidence_tier ILIKE :search OR gs.evidence_group ILIKE :search)"
         )
@@ -321,31 +299,27 @@ async def get_genes(
 
     min_score, max_score = score_range
     if min_score is not None:
-        where_clauses.append("gs.percentage_score >= :min_score")
+        base_where_clauses.append("gs.percentage_score >= :min_score")
         query_params["min_score"] = min_score
 
     if max_score is not None:
-        where_clauses.append("gs.percentage_score <= :max_score")
+        base_where_clauses.append("gs.percentage_score <= :max_score")
         query_params["max_score"] = max_score
 
     min_count, max_count = count_range
     if min_count is not None:
-        where_clauses.append("gs.evidence_count >= :min_count")
+        base_where_clauses.append("gs.evidence_count >= :min_count")
         query_params["min_count"] = min_count
 
     if max_count is not None:
-        where_clauses.append("gs.evidence_count <= :max_count")
+        base_where_clauses.append("gs.evidence_count <= :max_count")
         query_params["max_count"] = max_count
 
     if filter_source:
-        where_clauses.append(
+        base_where_clauses.append(
             "EXISTS (SELECT 1 FROM gene_evidence ge2 WHERE ge2.gene_id = g.id AND ge2.source_name = :source)"
         )
         query_params["source"] = filter_source
-
-    # Hide genes with evidence_score=0 if enabled
-    if hide_zero_scores:
-        where_clauses.append("gs.percentage_score > 0")
 
     # Filter by evidence tier (supports multiple tiers with OR logic)
     if filter_tier:
@@ -368,11 +342,8 @@ async def get_genes(
             )
 
         if requested_tiers:
-            # Use IN clause for OR logic
-            placeholders = ",".join([f":tier_{i}" for i in range(len(requested_tiers))])
-            where_clauses.append(f"gs.evidence_tier IN ({placeholders})")
-            for i, tier in enumerate(requested_tiers):
-                query_params[f"tier_{i}"] = tier
+            base_where_clauses.append("gs.evidence_tier = ANY(:filter_tiers)")
+            query_params["filter_tiers"] = requested_tiers
 
     # Filter by evidence group
     if filter_group:
@@ -382,11 +353,11 @@ async def get_genes(
                 field="filter[group]",
                 reason=f"Invalid group. Must be one of: {', '.join(valid_groups)}",
             )
-        where_clauses.append("gs.evidence_group = :group")
+        base_where_clauses.append("gs.evidence_group = :group")
         query_params["group"] = filter_group
 
     if filter_renal_neoplasia is not None:
-        where_clauses.append(
+        base_where_clauses.append(
             RENAL_NEOPLASIA_SQL if filter_renal_neoplasia else f"NOT {RENAL_NEOPLASIA_SQL}"
         )
 
@@ -409,30 +380,28 @@ async def get_genes(
                 field="filter[ids]", reason=f"Maximum {max_gene_ids} gene IDs allowed per request"
             )
 
-        # Build IN clause
-        placeholders = ",".join([f":id_{i}" for i in range(len(requested_ids))])
-        where_clauses.append(f"g.id IN ({placeholders})")
-        for i, gene_id in enumerate(requested_ids):
-            query_params[f"id_{i}"] = gene_id
+        base_where_clauses.append("g.id = ANY(:gene_ids)")
+        query_params["gene_ids"] = requested_ids
 
         logger.sync_debug(
             "Filtering by gene IDs", count=len(requested_ids), first_five=requested_ids[:5]
         )
 
+    base_where_clause = " AND ".join(base_where_clauses)
+    where_clauses = (
+        [*base_where_clauses, "gs.percentage_score > 0"] if hide_zero_scores else base_where_clauses
+    )
     where_clause = " AND ".join(where_clauses)
 
-    # Simple count query without complex aggregations
-    # Note: gene_evidence not joined here as source filtering uses EXISTS subquery
+    # Compute filtered total and zero-score count in one query under active filters
     count_query = f"""
-        SELECT COUNT(DISTINCT g.id)
+        SELECT
+            COUNT(DISTINCT g.id) AS total_unfiltered,
+            COUNT(DISTINCT g.id) FILTER (WHERE gs.percentage_score > 0) AS total_nonzero
         FROM genes g
         LEFT JOIN gene_scores gs ON gs.gene_id = g.id
-        WHERE {where_clause}
+        WHERE {base_where_clause}
     """
-    start_time = time.time()
-    total = db.execute(text(count_query), query_params).scalar() or 0
-    count_time_ms = (time.time() - start_time) * 1000
-    log_slow_query("count_query", count_time_ms, query_preview=count_query)
 
     # Build sort clause
     sort_fields: list[str] = []
@@ -517,16 +486,33 @@ async def get_genes(
     page_size = params["page_size"]
     offset = (page_number - 1) * page_size
 
-    # Add pagination to data query
     final_query = f"{data_query} LIMIT :limit OFFSET :offset"
-    query_params["limit"] = page_size
-    query_params["offset"] = offset
+    data_params = {**query_params, "limit": page_size, "offset": offset}
 
-    # Execute query
-    start_time = time.time()
-    results = db.execute(text(final_query), query_params).fetchall()
-    data_query_time_ms = (time.time() - start_time) * 1000
-    log_slow_query("data_query", data_query_time_ms, query_preview=final_query)
+    def _run_list_queries() -> tuple[int, int, list[Any], int]:
+        t0 = time.time()
+        count_row = db.execute(text(count_query), query_params).one()
+        log_slow_query("count_query", (time.time() - t0) * 1000, query_preview=count_query)
+        total_unfiltered = int(count_row.total_unfiltered or 0)
+        total_nonzero = int(count_row.total_nonzero or 0)
+
+        t1 = time.time()
+        rows = db.execute(text(final_query), data_params).fetchall()
+        log_slow_query("data_query", (time.time() - t1) * 1000, query_preview=final_query)
+
+        # Genes with no evidence rows at all (independent of filters); see docstring (#337)
+        no_evidence = db.execute(
+            text(
+                "SELECT COUNT(*) FROM genes g WHERE NOT EXISTS "
+                "(SELECT 1 FROM gene_evidence ge WHERE ge.gene_id = g.id)"
+            )
+        ).scalar_one()
+        return total_unfiltered, total_nonzero, rows, int(no_evidence)
+
+    total_unfiltered, total_nonzero, results, genes_without_evidence = await run_in_threadpool(
+        _run_list_queries
+    )
+    total = total_nonzero if hide_zero_scores else total_unfiltered
 
     # Transform to JSON:API format
     data = transform_gene_to_jsonapi(results)
@@ -561,23 +547,15 @@ async def get_genes(
     ]
     response["meta"]["valid_groups"] = ["well_supported", "emerging_evidence"]
 
-    # Add zero-score filtering metadata
+    # Add zero-score filtering metadata (scoped to active filters)
     if hide_zero_scores:
-        # Use cached total gene count (session ID invalidates cache on new sessions)
-        total_all_genes = get_total_gene_count(id(db))
-        response["meta"]["total_genes"] = total_all_genes
-        response["meta"]["hidden_zero_scores"] = total_all_genes - total
+        response["meta"]["total_genes"] = total_unfiltered
+        response["meta"]["hidden_zero_scores"] = total_unfiltered - total_nonzero
     else:
-        response["meta"]["total_genes"] = total
+        response["meta"]["total_genes"] = total_unfiltered
         response["meta"]["hidden_zero_scores"] = 0
 
-    # Genes with no evidence rows at all (independent of filters); see docstring (#337)
-    response["meta"]["genes_without_evidence"] = db.execute(
-        text(
-            "SELECT COUNT(*) FROM genes g WHERE NOT EXISTS "
-            "(SELECT 1 FROM gene_evidence ge WHERE ge.gene_id = g.id)"
-        )
-    ).scalar_one()
+    response["meta"]["genes_without_evidence"] = genes_without_evidence
 
     # NOTE: We do NOT cache filter[ids] queries (see comment above for explanation)
     # This prevents the pagination bug where all pages return the same cached result
@@ -688,77 +666,78 @@ async def get_gene(
     """
     Get single gene by symbol with JSON:API format.
     """
-    # Get gene (case-insensitive)
-    gene = db.query(Gene).filter(func.upper(Gene.approved_symbol) == gene_symbol.upper()).first()
 
-    if not gene:
-        raise GeneNotFoundError(gene_symbol)
+    def _fetch_gene_detail() -> dict[str, Any]:
+        gene = (
+            db.query(Gene).filter(func.upper(Gene.approved_symbol) == gene_symbol.upper()).first()
+        )
+        if not gene:
+            raise GeneNotFoundError(gene_symbol)
 
-    # Get score data from view
-    score_result = db.execute(
-        text("""
-            SELECT
-                evidence_count,
-                percentage_score,
-                source_scores,
-                evidence_tier,
-                evidence_group
-            FROM gene_scores
-            WHERE gene_id = :gene_id
-        """),
-        {"gene_id": gene.id},
-    ).first()
+        score_result = db.execute(
+            text("""
+                SELECT
+                    evidence_count,
+                    percentage_score,
+                    source_scores,
+                    evidence_tier,
+                    evidence_group
+                FROM gene_scores
+                WHERE gene_id = :gene_id
+            """),
+            {"gene_id": gene.id},
+        ).first()
 
-    # Get sources
-    sources_result = db.execute(
-        text("""
-            SELECT DISTINCT source_name
-            FROM gene_evidence
-            WHERE gene_id = :gene_id
-            ORDER BY source_name
-        """),
-        {"gene_id": gene.id},
-    ).fetchall()
+        sources_result = db.execute(
+            text("""
+                SELECT DISTINCT source_name
+                FROM gene_evidence
+                WHERE gene_id = :gene_id
+                ORDER BY source_name
+            """),
+            {"gene_id": gene.id},
+        ).fetchall()
 
-    sources = [row[0] for row in sources_result]
+        sources = [row[0] for row in sources_result]
 
-    renal_neoplasia = db.execute(
-        text(f"SELECT {RENAL_NEOPLASIA_SQL} FROM genes g WHERE g.id = :gene_id"),
-        {"gene_id": gene.id},
-    ).scalar_one()
+        renal_neoplasia = db.execute(
+            text(f"SELECT {RENAL_NEOPLASIA_SQL} FROM genes g WHERE g.id = :gene_id"),
+            {"gene_id": gene.id},
+        ).scalar_one()
 
-    # Score breakdown from the materialized view, not a live rescoring of all evidence (#363)
-    source_scores = (score_result[2] if score_result else None) or {}
-    score_breakdown = {
-        name: float(score) if score is not None else 0.0
-        for name, score in sorted(source_scores.items())
-    }
-
-    # Format as JSON:API
-    return {
-        "data": {
-            "type": "genes",
-            "id": str(gene.id),
-            "attributes": {
-                "hgnc_id": gene.hgnc_id,
-                "approved_symbol": gene.approved_symbol,
-                "aliases": gene.aliases or [],
-                "created_at": gene.created_at.isoformat() if gene.created_at else None,
-                "updated_at": gene.updated_at.isoformat() if gene.updated_at else None,
-                # Use actual count from gene_evidence (sources already fetched from there)
-                "evidence_count": len(sources),
-                "evidence_score": float(score_result[1])
-                if score_result and score_result[1]
-                else None,
-                "evidence_tier": score_result[3] if score_result else None,
-                "evidence_group": score_result[4] if score_result else None,
-                "sources": sources,
-                "score_breakdown": score_breakdown,
-                "source_scores": score_result[2] if score_result else {},
-                "renal_neoplasia": renal_neoplasia,
-            },
+        # Score breakdown from the materialized view, not a live rescoring of all evidence (#363)
+        source_scores = (score_result[2] if score_result else None) or {}
+        score_breakdown = {
+            name: float(score) if score is not None else 0.0
+            for name, score in sorted(source_scores.items())
         }
-    }
+
+        return {
+            "data": {
+                "type": "genes",
+                "id": str(gene.id),
+                "attributes": {
+                    "hgnc_id": gene.hgnc_id,
+                    "approved_symbol": gene.approved_symbol,
+                    "aliases": gene.aliases or [],
+                    "created_at": gene.created_at.isoformat() if gene.created_at else None,
+                    "updated_at": gene.updated_at.isoformat() if gene.updated_at else None,
+                    # Use actual count from gene_evidence (sources already fetched from there)
+                    "evidence_count": len(sources),
+                    "evidence_score": float(score_result[1])
+                    if score_result and score_result[1] is not None
+                    else None,
+                    "evidence_tier": score_result[3] if score_result else None,
+                    "evidence_group": score_result[4] if score_result else None,
+                    "sources": sources,
+                    "score_breakdown": score_breakdown,
+                    "source_scores": score_result[2] if score_result else {},
+                    "renal_neoplasia": renal_neoplasia,
+                },
+            }
+        }
+
+    return await run_in_threadpool(_fetch_gene_detail)
 
 
 @router.get("/{gene_symbol}/evidence", response_model=dict)
@@ -770,42 +749,42 @@ async def get_gene_evidence(
     """
     Get all evidence for a gene in JSON:API format.
     """
-    # Get gene
-    gene = db.query(Gene).filter(func.upper(Gene.approved_symbol) == gene_symbol.upper()).first()
-
-    if not gene:
-        raise GeneNotFoundError(gene_symbol)
-
-    # Get evidence
-    evidence = db.query(GeneEvidence).filter(GeneEvidence.gene_id == gene.id).all()
-
-    # Get normalized scores
-    normalized_scores: dict[int, float | None] = {}
-    if gene.id:
-        result = db.execute(
-            text("""
-                SELECT evidence_id, normalized_score
-                FROM combined_evidence_scores
-                WHERE gene_id = :gene_id
-            """),
-            {"gene_id": gene.id},
-        )
-        for row in result:
-            normalized_scores[row[0]] = round(float(row[1]), 4) if row[1] is not None else None
-
-    # Format evidence as JSON:API
     from app.crud.evidence_transform import transform_evidence_to_jsonapi
 
-    evidence_data = transform_evidence_to_jsonapi(evidence, gene.id, normalized_scores)
+    def _fetch_gene_evidence() -> dict[str, Any]:
+        gene = (
+            db.query(Gene).filter(func.upper(Gene.approved_symbol) == gene_symbol.upper()).first()
+        )
+        if not gene:
+            raise GeneNotFoundError(gene_symbol)
 
-    return {
-        "data": evidence_data,
-        "meta": {
-            "gene_symbol": gene.approved_symbol,
-            "gene_id": gene.id,
-            "evidence_count": len(evidence_data),
-        },
-    }
+        evidence = db.query(GeneEvidence).filter(GeneEvidence.gene_id == gene.id).all()
+
+        normalized_scores: dict[int, float | None] = {}
+        if gene.id:
+            result = db.execute(
+                text("""
+                    SELECT evidence_id, normalized_score
+                    FROM combined_evidence_scores
+                    WHERE gene_id = :gene_id
+                """),
+                {"gene_id": gene.id},
+            )
+            for row in result:
+                normalized_scores[row[0]] = round(float(row[1]), 4) if row[1] is not None else None
+
+        evidence_data = transform_evidence_to_jsonapi(evidence, gene.id, normalized_scores)
+
+        return {
+            "data": evidence_data,
+            "meta": {
+                "gene_symbol": gene.approved_symbol,
+                "gene_id": gene.id,
+                "evidence_count": len(evidence_data),
+            },
+        }
+
+    return await run_in_threadpool(_fetch_gene_evidence)
 
 
 @router.get("/{gene_symbol}/position-statistics", response_model=dict)
@@ -903,7 +882,10 @@ async def get_hpo_classifications(
     start_time = time.time()
     # v2: is_syndromic is null for unassessed genes; skip entries cached as false (#253)
     # v3: clinical groups by frequency x IC (#338); skip entries cached under v1 groups
-    cache_key = f"hpo_classifications_v3_{hash(tuple(sorted(request.gene_ids)))}"
+    ids_digest = hashlib.sha256(",".join(map(str, sorted(request.gene_ids))).encode()).hexdigest()[
+        :16
+    ]
+    cache_key = f"hpo_classifications_v3_{ids_digest}"
 
     await logger.info(
         "Fetching HPO classifications",
@@ -949,7 +931,9 @@ async def get_hpo_classifications(
             WHERE gene_id = ANY(:gene_ids)
         """)
 
-        result = db.execute(query, {"gene_ids": request.gene_ids}).fetchall()
+        result = await run_in_threadpool(
+            lambda: db.execute(query, {"gene_ids": request.gene_ids}).fetchall()
+        )
 
         # Convert to response format
         classifications = [

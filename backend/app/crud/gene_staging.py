@@ -5,7 +5,7 @@ CRUD operations for gene normalization staging
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, desc
+from sqlalchemy import case, desc, func
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ResourceConflictError, ValidationError
@@ -168,41 +168,31 @@ class GeneNormalizationStagingCRUD:
         return staging_record
 
     def get_staging_stats(self, db: Session) -> dict[str, Any]:
-        """Get statistics about staging records"""
-
-        total_pending = (
-            db.query(GeneNormalizationStaging)
-            .filter(GeneNormalizationStaging.status == "pending_review")
-            .count()
-        )
-
-        total_approved = (
-            db.query(GeneNormalizationStaging)
-            .filter(GeneNormalizationStaging.status == "approved")
-            .count()
-        )
-
-        total_rejected = (
-            db.query(GeneNormalizationStaging)
-            .filter(GeneNormalizationStaging.status == "rejected")
-            .count()
-        )
-
-        # By source breakdown
-        source_stats = {}
-        sources = db.query(GeneNormalizationStaging.source_name).distinct().limit(10000).all()
-        for (source,) in sources:
-            source_pending = (
-                db.query(GeneNormalizationStaging)
-                .filter(
-                    and_(
-                        GeneNormalizationStaging.source_name == source,
-                        GeneNormalizationStaging.status == "pending_review",
-                    )
-                )
-                .count()
+        """Get statistics about staging records in a single GROUP BY query"""
+        rows = (
+            db.query(
+                GeneNormalizationStaging.source_name,
+                GeneNormalizationStaging.status,
+                func.count(GeneNormalizationStaging.id),
             )
-            source_stats[source] = source_pending
+            .group_by(GeneNormalizationStaging.source_name, GeneNormalizationStaging.status)
+            .all()
+        )
+
+        total_pending = 0
+        total_approved = 0
+        total_rejected = 0
+        source_stats: dict[str, int] = {}
+
+        for source_name, status, count in rows:
+            source_stats.setdefault(source_name, 0)
+            if status == "pending_review":
+                total_pending += count
+                source_stats[source_name] += count
+            elif status == "approved":
+                total_approved += count
+            elif status == "rejected":
+                total_rejected += count
 
         return {
             "total_pending": total_pending,
@@ -318,38 +308,34 @@ class GeneNormalizationLogCRUD:
         return log_entry
 
     def get_normalization_stats(self, db: Session) -> dict[str, Any]:
-        """Get normalization success statistics"""
-
-        total_attempts = db.query(GeneNormalizationLog).count()
-        successful_attempts = (
-            db.query(GeneNormalizationLog).filter(GeneNormalizationLog.success).count()
+        """Get normalization success statistics in a single GROUP BY query"""
+        rows = (
+            db.query(
+                GeneNormalizationLog.source_name,
+                func.count(GeneNormalizationLog.id),
+                func.sum(case((GeneNormalizationLog.success.is_(True), 1), else_=0)),
+            )
+            .group_by(GeneNormalizationLog.source_name)
+            .all()
         )
 
-        success_rate = (successful_attempts / total_attempts * 100) if total_attempts > 0 else 0
+        total_attempts = 0
+        successful_attempts = 0
+        source_stats: dict[str, dict[str, Any]] = {}
 
-        # By source stats
-        source_stats = {}
-        sources = db.query(GeneNormalizationLog.source_name).distinct().limit(10000).all()
-        for (source,) in sources:
-            source_total = (
-                db.query(GeneNormalizationLog)
-                .filter(GeneNormalizationLog.source_name == source)
-                .count()
-            )
-            source_success = (
-                db.query(GeneNormalizationLog)
-                .filter(
-                    and_(GeneNormalizationLog.source_name == source, GeneNormalizationLog.success)
-                )
-                .count()
-            )
-
+        for source_name, source_total_raw, source_success_raw in rows:
+            source_total = int(source_total_raw or 0)
+            source_success = int(source_success_raw or 0)
+            total_attempts += source_total
+            successful_attempts += source_success
             source_rate = (source_success / source_total * 100) if source_total > 0 else 0
-            source_stats[source] = {
+            source_stats[source_name] = {
                 "total": source_total,
                 "successful": source_success,
                 "success_rate": round(source_rate, 1),
             }
+
+        success_rate = (successful_attempts / total_attempts * 100) if total_attempts > 0 else 0
 
         return {
             "total_attempts": total_attempts,

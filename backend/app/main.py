@@ -3,6 +3,7 @@ Kidney Genetics Database API
 Main FastAPI application
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -13,7 +14,7 @@ from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from sqlalchemy.orm import Session
+from sqlalchemy import text
 
 from app.api.endpoints import (
     admin_backups,
@@ -37,14 +38,14 @@ from app.api.endpoints import (
     progress,
     releases,
     seo,
-    shadow_tests,
     statistics,
     version,
     volunteer_applications,
 )
 from app.core.background_tasks import task_manager
+from app.core.cached_http_client import close_cached_http_client
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.events import event_bus
 from app.core.exceptions import (
     AuthenticationError,
@@ -56,6 +57,7 @@ from app.core.exceptions import (
 )
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.core.logging import configure_logging, get_logger
+from app.core.logging.maintenance import setup_log_maintenance, shutdown_log_maintenance
 from app.core.rate_limit import limiter
 from app.core.startup import run_startup_tasks
 from app.middleware.error_handling import register_error_handlers
@@ -111,6 +113,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     annotation_scheduler.start()
 
+    # Start automated log retention & volume maintenance
+    await setup_log_maintenance()
+
     # Start pipeline orchestrator (evidence -> annotations -> aggregation)
     if settings.AUTO_UPDATE_ENABLED:
         try:
@@ -128,6 +133,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     # Shutdown
+    logger.sync_info("Shutting down log maintenance...")
+    await shutdown_log_maintenance()
+
     logger.sync_info("Shutting down annotation scheduler...")
     annotation_scheduler.stop()
 
@@ -136,6 +144,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.sync_info("Shutting down background task manager...")
     await task_manager.shutdown()
+
+    logger.sync_info("Closing cached HTTP client...")
+    await close_cached_http_client()
 
 
 # Create FastAPI app
@@ -148,25 +159,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Configure CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.BACKEND_CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", "X-Request-ID", "X-Requested-With"],
-    max_age=600,  # Cache preflight for 10 minutes
-)
+# Middleware stack (Starlette applies LIFO: last added is outermost):
+# Outermost -> Innermost:
+#   CORSMiddleware -> SecurityHeadersMiddleware -> LoggingMiddleware -> SlowAPIMiddleware
+# This ensures CORS + security headers appear on 429/500 responses and OPTIONS bypasses SlowAPI.
 
-# Security headers
-app.add_middleware(SecurityHeadersMiddleware)
-
-# Rate limiting
+# 1. Rate limiting (innermost)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-# Add unified logging middleware (replaces basic error handling)
+# 2. Unified logging middleware
 app.add_middleware(
     LoggingMiddleware,
     log_request_body=False,  # Bodies can carry passwords and secret settings (#285)
@@ -183,7 +186,20 @@ app.add_middleware(
     ],
 )
 
-# Register standardized error handlers (enhanced by logging middleware)
+# 3. Security headers
+app.add_middleware(SecurityHeadersMiddleware)
+
+# 4. CORS (outermost)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.BACKEND_CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Request-ID", "X-Requested-With"],
+    max_age=600,  # Cache preflight for 10 minutes
+)
+
+# Register standardized exception handlers
 register_error_handlers(app)
 
 
@@ -362,9 +378,6 @@ app.include_router(
     prefix="/api/admin/gene-curator",
     tags=["Administration - Gene Curator Import"],
 )
-app.include_router(
-    shadow_tests.router, prefix="/api/admin/shadow-tests", tags=["Administration - Shadow Testing"]
-)
 
 
 @app.get("/", tags=["System"])
@@ -377,25 +390,36 @@ async def root() -> dict[str, str]:
     }
 
 
-@app.get("/health", tags=["System"])
-async def health_check() -> dict[str, str]:
-    """Health check endpoint for monitoring and load balancers"""
-    # Test database connection
-    try:
-        from sqlalchemy import text
-
-        db: Session = next(get_db())
+def _check_db() -> None:
+    """Execute a lightweight connectivity probe on a short-lived session."""
+    with SessionLocal() as db:
         db.execute(text("SELECT 1"))
-        db_status = "healthy"
-    except Exception as e:
-        db_status = f"error: {e!s}"
-    finally:
-        if "db" in locals():
-            db.close()
 
-    return {
-        "status": "healthy",
-        "service": "kidney-genetics-api",
-        "version": settings.APP_VERSION,
-        "database": db_status,
-    }
+
+@app.get("/health", tags=["System"])
+@limiter.exempt
+async def health_check(request: Request) -> JSONResponse:
+    """Health check endpoint for monitoring and load balancers"""
+    try:
+        await asyncio.to_thread(_check_db)
+    except Exception as e:
+        logger.sync_error("Health check database query failed", error=e)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "service": "kidney-genetics-api",
+                "version": settings.APP_VERSION,
+                "database": "unhealthy",
+            },
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "healthy",
+            "service": "kidney-genetics-api",
+            "version": settings.APP_VERSION,
+            "database": "healthy",
+        },
+    )

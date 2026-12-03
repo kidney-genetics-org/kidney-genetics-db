@@ -84,6 +84,9 @@ class UnifiedLogger:
         background_tasks: BackgroundTasks | None = None,
     ) -> None:
         """Log to database using the database logger."""
+        if not self._console_logger.isEnabledFor(getattr(logging, level.upper(), logging.INFO)):
+            return
+
         # Get current context and merge with extra data
         context = self._get_current_context()
         combined_extra = {**context, **(extra_data or {})}
@@ -252,7 +255,10 @@ class UnifiedLogger:
         # Log to console synchronously
         self._log_to_console(level, message, extra_data)
 
-        # Schedule database logging in background
+        # Schedule database logging in background only when level is enabled
+        if not self._console_logger.isEnabledFor(getattr(logging, level.upper(), logging.INFO)):
+            return
+
         try:
             # Check if we have an event loop running
             loop = asyncio.get_running_loop()
