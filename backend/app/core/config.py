@@ -115,6 +115,20 @@ class Settings(BaseSettings):
     ZENODO_SANDBOX: bool = True  # True = sandbox.zenodo.org, False = zenodo.org
     ZENODO_COMMUNITY: str | None = None  # Optional community identifier
 
+    # Gene Curator Federation & Comment Bridge (all optional; degrades gracefully when unset)
+    GENE_CURATOR_BASE_URL: str | None = None  # Backend-to-backend API base URL
+    GENE_CURATOR_PUBLIC_URL: str | None = None  # Browser-facing URL (defaults to BASE_URL)
+    GENE_CURATOR_SCOPE_ID: str | None = None  # kidney-genetics scope UUID in Gene Curator
+    GENE_CURATOR_SERVICE_TOKEN: SecretStr | None = None  # Optional PAT (comments & provisioning)
+    GENE_CURATOR_ADMIN_EMAIL: str | None = None  # Optional admin login for session-gated scopes
+    GENE_CURATOR_ADMIN_PASSWORD: SecretStr | None = None
+    GENE_CURATOR_OAUTH_CLIENT_ID: str | None = None  # OAuth 2.1 + PKCE client id for SSO
+    GENE_CURATOR_OAUTH_CLIENT_SECRET: SecretStr | None = None
+    GENE_CURATOR_OAUTH_REDIRECT_URI: str | None = (
+        None  # Defaults to {SITE_URL}/api/auth/oauth/gene-curator/callback
+    )
+    GENE_CURATOR_OAUTH_SCOPES: str = "openid profile email"
+
     # Backup Configuration
     BACKUP_DIR: str = "backups"  # Directory for backup files
     BACKUP_RETENTION_DAYS: int = 7  # How long to keep backups

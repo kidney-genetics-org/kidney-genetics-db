@@ -3,9 +3,13 @@
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+
+if TYPE_CHECKING:
+    from app.services.gene_curator_client import GeneCuratorProvisionResult
 
 from app.core.security import (
     generate_password_reset_token,
@@ -79,9 +83,43 @@ def create_or_update_invited_user(
     return user, None, False
 
 
-def invite_to_gene_curator(email: str, clinical_groups: list[str]) -> None:
-    """Phase 1 seam: send a Gene Curator scope invitation for the same email.
+def invite_to_gene_curator(
+    db: Session,
+    user: User,
+    *,
+    role: str = "reviewer",
+    auto_accept: bool = True,
+) -> "GeneCuratorProvisionResult":
+    """Provision or link a Gene Curator account for ``user`` and record ``user_identities``."""
+    from app.models.expert_review import UserIdentity
+    from app.services import gene_curator_client
 
-    shortcut: Phase 0 does not call Gene Curator; wire the invitations API call here in Phase 1.
-    """
-    _ = (email, clinical_groups)
+    result = gene_curator_client.provision_scope_member(
+        email=user.email,
+        full_name=user.full_name,
+        orcid=user.orcid,
+        affiliation=user.affiliation,
+        role=role,
+        auto_accept=auto_accept,
+    )
+    if result.gc_user_id:
+        existing = (
+            db.query(UserIdentity)
+            .filter(
+                UserIdentity.provider == "gene_curator",
+                UserIdentity.subject == result.gc_user_id,
+            )
+            .first()
+        )
+        if existing is None:
+            db.add(
+                UserIdentity(
+                    user_id=user.id,
+                    provider="gene_curator",
+                    subject=result.gc_user_id,
+                    email=user.email,
+                    external_metadata={"role": role, "status": result.status},
+                )
+            )
+            db.flush()
+    return result

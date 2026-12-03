@@ -25,6 +25,8 @@ class InviteReviewerRequest(BaseModel):
     orcid: str | None = Field(None, max_length=19)
     affiliation: str | None = Field(None, max_length=300)
     clinical_groups: list[ClinicalGroupKey] = Field(..., min_length=1)
+    provision_gene_curator: bool = False
+    gene_curator_role: Literal["reviewer", "curator", "viewer"] = "reviewer"
 
     @field_validator("full_name", "affiliation")
     @classmethod
@@ -58,6 +60,93 @@ class InviteReviewerResponse(BaseModel):
     clinical_groups: list[str]
     created: bool
     invite_url: str | None = None
+    gene_curator_status: str | None = None
+    gene_curator_user_id: str | None = None
+    gene_curator_setup_url: str | None = None
+    gene_curator_detail: str | None = None
+
+
+class ProvisionGeneCuratorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["reviewer", "curator", "viewer"] = "reviewer"
+    auto_accept: bool = True
+
+
+class ProvisionGeneCuratorResponse(BaseModel):
+    user_id: int
+    status: str
+    gc_user_id: str | None = None
+    created: bool = False
+    setup_url: str | None = None
+    detail: str | None = None
+
+
+class FederationStatusResponse(BaseModel):
+    oauth_enabled: bool
+    provisioning_enabled: bool
+    comment_sync_enabled: bool
+    gene_curator_url: str | None = None
+
+
+CommentStatusType = Literal["open", "resolved"]
+
+
+class ReviewCommentCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(..., min_length=1, max_length=5000)
+    anchor_path: str | None = Field(None, max_length=200)
+    parent_id: int | None = None
+
+    @field_validator("body")
+    @classmethod
+    def _clean_body(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Comment cannot be empty")
+        return cleaned
+
+    @field_validator("anchor_path")
+    @classmethod
+    def _clean_anchor(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
+
+class ReviewCommentUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str | None = Field(None, min_length=1, max_length=5000)
+    status: CommentStatusType | None = None
+
+    @field_validator("body")
+    @classmethod
+    def _clean_body(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Comment cannot be empty")
+        return cleaned
+
+
+class ReviewCommentResponse(BaseModel):
+    id: int
+    association_id: int
+    parent_id: int | None = None
+    anchor_path: str | None = None
+    author_id: int
+    author_name: str
+    author_role: str
+    body: str
+    status: CommentStatusType
+    external_comment_id: str | None = None
+    can_edit: bool = False
+    created_at: datetime
+    updated_at: datetime
 
 
 class ReviewChecks(BaseModel):

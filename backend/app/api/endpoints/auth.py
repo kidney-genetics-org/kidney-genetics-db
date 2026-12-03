@@ -28,7 +28,7 @@ from app.core.security import (
     verify_password,
     verify_token,
 )
-from app.models.expert_review import GdaReview, ReviewAssignment
+from app.models.expert_review import GdaReview, GdaReviewComment, ReviewAssignment
 from app.models.gene_disease_association import (
     GeneDiseaseAssociation,
     GeneDiseaseAssociationEvent,
@@ -680,6 +680,7 @@ async def delete_user(
                 GeneDiseaseAssociationEvent.user_id == user.id
             ),
             select(GdaReview.association_id).where(GdaReview.reviewer_id == user.id),
+            select(GdaReviewComment.association_id).where(GdaReviewComment.author_id == user.id),
             select(ReviewAssignment.id).where(ReviewAssignment.reviewer_id == user.id),
         ).limit(1)
     ).first()

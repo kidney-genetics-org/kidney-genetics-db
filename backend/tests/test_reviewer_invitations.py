@@ -22,10 +22,15 @@ async def test_admin_invites_new_reviewer_sends_set_password_mail(
     monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.org")
     sender = AsyncMock()
     monkeypatch.setattr("app.services.notifications.send_email", sender)
-    seam: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(
-        user_invites, "invite_to_gene_curator", lambda email, groups: seam.append((email, groups))
-    )
+    from app.services.gene_curator_client import GeneCuratorProvisionResult
+
+    seam: list[tuple[str, str]] = []
+
+    def _fake_gc(_db, user, *, role="reviewer", auto_accept=True):
+        seam.append((user.email, role))
+        return GeneCuratorProvisionResult(status="linked_existing", gc_user_id="gc-1")
+
+    monkeypatch.setattr(user_invites, "invite_to_gene_curator", _fake_gc)
     admin = get_or_create_user(db_session, "inv_adm", "inv_adm@example.org", "Pw-1!", "admin")
 
     resp = await async_client.post(
@@ -36,6 +41,7 @@ async def test_admin_invites_new_reviewer_sends_set_password_mail(
             "orcid": "0000-0002-1825-0097",
             "affiliation": "Example Renal Institute",
             "clinical_groups": ["cyst_cilio"],
+            "provision_gene_curator": True,
         },
         headers=_bearer(admin),
     )
@@ -47,9 +53,10 @@ async def test_admin_invites_new_reviewer_sends_set_password_mail(
     assert body["clinical_groups"] == ["cyst_cilio"]
     assert body["created"] is True
     assert body["invite_url"] is None  # hidden when SMTP is enabled
+    assert body["gene_curator_status"] == "linked_existing"
     assert sender.await_count == 1
     assert "/reset-password?token=" in sender.await_args.args[2]
-    assert seam == [("fake.cystic@example.org", ["cyst_cilio"])]
+    assert seam == [("fake.cystic@example.org", "reviewer")]
 
 
 @pytest.mark.integration

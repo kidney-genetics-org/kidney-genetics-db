@@ -5,22 +5,35 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import require_admin, require_reviewer
+from app.core.dependencies import require_admin, require_any_role, require_reviewer
 from app.core.email import email_enabled
+from app.core.exceptions import GeneNotFoundError
 from app.models.user import User
 from app.schemas.expert_review import (
     AdminReviewOverviewResponse,
     BatchAssignResponse,
+    FederationStatusResponse,
     GeneReviewContextResponse,
     InviteReviewerRequest,
     InviteReviewerResponse,
     MyQueueResponse,
     OpenCountResponse,
+    ProvisionGeneCuratorRequest,
+    ProvisionGeneCuratorResponse,
     PullBatchRequest,
+    ReviewCommentCreateRequest,
+    ReviewCommentResponse,
+    ReviewCommentUpdateRequest,
     SubmitReviewRequest,
     SubmittedReviewResponse,
 )
-from app.services import expert_review_service, notifications, user_invites
+from app.services import (
+    expert_review_service,
+    gene_curator_client,
+    notifications,
+    review_comments_service,
+    user_invites,
+)
 
 router = APIRouter()
 admin_router = APIRouter()
@@ -80,6 +93,48 @@ def submit_review(
     return expert_review_service.submit_review(db, association_id, body, reviewer)
 
 
+@router.get(
+    "/associations/{association_id}/comments",
+    response_model=list[ReviewCommentResponse],
+)
+def list_association_comments(
+    association_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+) -> list[ReviewCommentResponse]:
+    """List internal threaded review comments for an association (never public)."""
+    return review_comments_service.list_association_comments(db, association_id, actor)
+
+
+@router.post(
+    "/associations/{association_id}/comments",
+    response_model=ReviewCommentResponse,
+    status_code=201,
+)
+def create_association_comment(
+    association_id: int,
+    body: ReviewCommentCreateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+) -> ReviewCommentResponse:
+    """Post an internal review comment anchored to an evidence section/row or reply."""
+    return review_comments_service.create_association_comment(db, association_id, body, actor)
+
+
+@router.patch(
+    "/comments/{comment_id}",
+    response_model=ReviewCommentResponse,
+)
+def update_review_comment(
+    comment_id: int,
+    body: ReviewCommentUpdateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+) -> ReviewCommentResponse:
+    """Edit comment body (author only) or resolve/reopen a review comment."""
+    return review_comments_service.update_review_comment(db, comment_id, body, actor)
+
+
 @admin_router.get("/overview", response_model=AdminReviewOverviewResponse)
 def admin_overview(
     db: Session = Depends(get_db),
@@ -103,6 +158,66 @@ def assign_next_batch(
     return expert_review_service.admin_assign_next_batch(db, clinical_group, admin)
 
 
+@admin_router.get("/federation-status", response_model=FederationStatusResponse)
+def federation_status(
+    _: User = Depends(require_admin),
+) -> FederationStatusResponse:
+    """Report which Gene Curator federation features are configured on this server."""
+    return FederationStatusResponse(
+        oauth_enabled=gene_curator_client.is_oauth_configured(),
+        provisioning_enabled=gene_curator_client.is_provisioning_configured(),
+        comment_sync_enabled=gene_curator_client.is_comment_sync_configured(),
+        gene_curator_url=gene_curator_client.public_base_url(),
+    )
+
+
+@admin_router.post(
+    "/users/{user_id}/provision-gene-curator",
+    response_model=ProvisionGeneCuratorResponse,
+)
+def provision_user_gene_curator(
+    user_id: int,
+    body: ProvisionGeneCuratorRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> ProvisionGeneCuratorResponse:
+    """Admin: create or link a Gene Curator scope account for an existing KGDB user."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is None:
+        raise GeneNotFoundError(f"User {user_id} not found")
+
+    result = user_invites.invite_to_gene_curator(
+        db,
+        user,
+        role=body.role,
+        auto_accept=body.auto_accept,
+    )
+    db.commit()
+
+    if result.setup_url and email_enabled():
+        notifications.send_transactional(
+            user.email,
+            "[Kidney-Genetics] Your Gene Curator account is ready",
+            (
+                f"Hello {user.full_name or user.username},\n\n"
+                "A Gene Curator account has been provisioned and linked to your "
+                "Kidney-Genetics Database account so you can curate or update evidence directly.\n\n"
+                f"Set your Gene Curator password within 7 days:\n{result.setup_url}\n"
+            ),
+            background_tasks,
+        )
+
+    return ProvisionGeneCuratorResponse(
+        user_id=user.id,
+        status=result.status,
+        gc_user_id=result.gc_user_id,
+        created=result.created,
+        setup_url=result.setup_url if not email_enabled() else None,
+        detail=result.detail,
+    )
+
+
 @admin_router.post("/invite", response_model=InviteReviewerResponse, status_code=201)
 def invite_reviewer(
     body: InviteReviewerRequest,
@@ -121,11 +236,15 @@ def invite_reviewer(
         clinical_groups=list(body.clinical_groups),
         fallback_username="reviewer",
     )
+
+    gc_result = None
+    if body.provision_gene_curator:
+        gc_result = user_invites.invite_to_gene_curator(
+            db, user, role=body.gene_curator_role, auto_accept=True
+        )
+
     db.commit()
     db.refresh(user)
-
-    # Phase 1 seam: no-op in Phase 0, sends Gene Curator scope invite in Phase 1.
-    user_invites.invite_to_gene_curator(user.email, list(user.clinical_groups or []))
 
     link = f"{settings.SITE_URL}/reset-password?token={invite_token}" if invite_token else None
     groups_str = ", ".join(body.clinical_groups)
@@ -141,6 +260,11 @@ def invite_reviewer(
         )
     else:
         text += f"\nSign in with your existing account: {settings.SITE_URL}/login\n"
+    if gc_result and gc_result.setup_url:
+        text += (
+            "\nA linked Gene Curator account was also created for you. "
+            f"Set its password here:\n{gc_result.setup_url}\n"
+        )
     text += (
         f"\nOnce signed in, open {settings.SITE_URL}/reviews to view your review queue "
         f"and {settings.SITE_URL}/profile to manage public reviewer credit.\n"
@@ -152,6 +276,9 @@ def invite_reviewer(
         background_tasks,
     )
     invite_url = link if not email_enabled() else None
+    gc_setup_url = (
+        gc_result.setup_url if (gc_result and gc_result.setup_url and not email_enabled()) else None
+    )
     return InviteReviewerResponse(
         user_id=user.id,
         email=user.email,
@@ -163,4 +290,8 @@ def invite_reviewer(
         clinical_groups=list(user.clinical_groups or []),
         created=created,
         invite_url=invite_url,
+        gene_curator_status=gc_result.status if gc_result else None,
+        gene_curator_user_id=gc_result.gc_user_id if gc_result else None,
+        gene_curator_setup_url=gc_setup_url,
+        gene_curator_detail=gc_result.detail if gc_result else None,
     )

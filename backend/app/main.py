@@ -35,6 +35,7 @@ from app.api.endpoints import (
     ingestion,
     network_analysis,
     notification_prefs,
+    oauth_federation,
     percentile_management,
     progress,
     releases,
@@ -312,6 +313,7 @@ app.include_router(seo.router, tags=["System"])
 
 # 1. Authentication - User management and auth
 app.include_router(auth.router, tags=["Authentication"])
+app.include_router(oauth_federation.router, tags=["Authentication"])
 
 # 2. Core Resources - Primary domain entities
 app.include_router(genes.router, prefix="/api/genes", tags=["Core Resources - Genes"])

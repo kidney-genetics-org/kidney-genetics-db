@@ -301,6 +301,7 @@ def test_no_pipeline_code_writes_expert_records() -> None:
         "models/curation_report.py",  # FK from reports to associations
         "models/expert_review.py",  # FK from expert reviews to associations
         "services/expert_review_service.py",  # domain expert review transitions
+        "services/review_comments_service.py",  # internal review comments (read-only on associations)
         "api/endpoints/volunteer_applications.py",  # applications only, no association data
     }
     hits = {
