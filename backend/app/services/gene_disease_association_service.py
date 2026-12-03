@@ -45,7 +45,14 @@ def to_response(record: GDA) -> dict[str, Any]:
     data["moi_label"] = MOI_TERMS.get(record.moi) if record.moi else None
     data["imported_unclaimed"] = unclaimed_import(record)
     reviewer = record.human_reviewer
-    data["human_reviewer_name"] = (reviewer.full_name or reviewer.username) if reviewer else None
+    if reviewer and reviewer.display_consent:
+        data["human_reviewer_name"] = reviewer.full_name or reviewer.username
+        data["human_reviewer_orcid"] = reviewer.orcid
+        data["human_reviewer_affiliation"] = reviewer.affiliation
+    else:
+        data["human_reviewer_name"] = None
+        data["human_reviewer_orcid"] = None
+        data["human_reviewer_affiliation"] = None
     return data
 
 
@@ -360,8 +367,7 @@ def publish(db: Session, record_id: int, decision: ReviewDecision, user: User) -
     record.reviewer_id = user.id
     record.reviewed_at = now
     record.published_at = now
-    if record.approval_kind == "ai":  # a human publishing it is its human review (#639)
-        record.human_reviewed_at, record.human_reviewer_id = now, user.id
+    # SysNDD invariant: publishing a re-saved AI draft never auto-marks it human-reviewed
     _log(db, record, "publish", user)
     db.commit()
     db.refresh(record)
@@ -395,6 +401,7 @@ def human_review(db: Session, record_id: int, decision: ReviewDecision, user: Us
     _require_reviewer(record, user)
     _require_seen(record, decision)
     record.human_reviewed_at, record.human_reviewer_id = datetime.now(UTC), user.id
+    record.review_state = None
     _log(db, record, "human_review", user)
     db.commit()
     db.refresh(record)

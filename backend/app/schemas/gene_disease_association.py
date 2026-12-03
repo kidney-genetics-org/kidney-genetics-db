@@ -256,6 +256,9 @@ class AdoptedClinGen(_Strict):
 class _Provenance(BaseModel):
     """Fields shared by create and update (#437)."""
 
+    # SysNDD guard: reject unknown raw fields (e.g. human_reviewed_at, approval_kind, review_state)
+    model_config = ConfigDict(extra="forbid")
+
     moi: Moi | None = None
     risk_allele: _text(255, 1) | None = None  # e.g. "rs4664308 A"; susceptibility only
     odds_ratio: OddsRatio | None = None  # headline OR of the risk allele, with optional 95% CI
@@ -386,6 +389,9 @@ class AssociationResponse(BaseModel):
     approval_model: str | None = None
     human_reviewed_at: datetime | None = None
     human_reviewer_name: str | None = None
+    human_reviewer_orcid: str | None = None
+    human_reviewer_affiliation: str | None = None
+    review_state: Literal["in_review", "changes_requested", "under_discussion"] | None = None
     # List responses only (#539): the gene's published associations, and other genes whose
     # published susceptibility records name the same risk allele (shared evidence)
     gene_association_count: int | None = None

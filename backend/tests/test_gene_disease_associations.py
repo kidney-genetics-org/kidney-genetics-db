@@ -299,6 +299,8 @@ def test_no_pipeline_code_writes_expert_records() -> None:
         "api/endpoints/curation_reports.py",  # reads published records only
         "services/release_service.py",  # exports published records only (#546)
         "models/curation_report.py",  # FK from reports to associations
+        "models/expert_review.py",  # FK from expert reviews to associations
+        "services/expert_review_service.py",  # domain expert review transitions
         "api/endpoints/volunteer_applications.py",  # applications only, no association data
     }
     hits = {

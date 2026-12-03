@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, union
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -668,22 +668,20 @@ async def delete_user(
 
     # Curation provenance: authors/reviewers of association records are kept (FK restrict)
     authored = db.execute(
-        select(GeneDiseaseAssociation.id)
-        .where(
-            or_(
-                GeneDiseaseAssociation.curator_id == user.id,
-                GeneDiseaseAssociation.reviewer_id == user.id,
-                GeneDiseaseAssociation.human_reviewer_id == user.id,
-            )
-        )
-        .union(
+        union(
+            select(GeneDiseaseAssociation.id).where(
+                or_(
+                    GeneDiseaseAssociation.curator_id == user.id,
+                    GeneDiseaseAssociation.reviewer_id == user.id,
+                    GeneDiseaseAssociation.human_reviewer_id == user.id,
+                )
+            ),
             select(GeneDiseaseAssociationEvent.association_id).where(
                 GeneDiseaseAssociationEvent.user_id == user.id
-            )
-        )
-        .union(select(GdaReview.association_id).where(GdaReview.reviewer_id == user.id))
-        .union(select(ReviewAssignment.id).where(ReviewAssignment.reviewer_id == user.id))
-        .limit(1)
+            ),
+            select(GdaReview.association_id).where(GdaReview.reviewer_id == user.id),
+            select(ReviewAssignment.id).where(ReviewAssignment.reviewer_id == user.id),
+        ).limit(1)
     ).first()
     if authored:
         raise HTTPException(

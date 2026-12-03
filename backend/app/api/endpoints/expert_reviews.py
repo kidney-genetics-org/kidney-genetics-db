@@ -5,14 +5,102 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import require_admin
+from app.core.dependencies import require_admin, require_reviewer
 from app.core.email import email_enabled
 from app.models.user import User
-from app.schemas.expert_review import InviteReviewerRequest, InviteReviewerResponse
-from app.services import notifications, user_invites
+from app.schemas.expert_review import (
+    AdminReviewOverviewResponse,
+    BatchAssignResponse,
+    GeneReviewContextResponse,
+    InviteReviewerRequest,
+    InviteReviewerResponse,
+    MyQueueResponse,
+    OpenCountResponse,
+    PullBatchRequest,
+    SubmitReviewRequest,
+    SubmittedReviewResponse,
+)
+from app.services import expert_review_service, notifications, user_invites
 
 router = APIRouter()
 admin_router = APIRouter()
+
+
+@router.get("/my-queue", response_model=MyQueueResponse)
+def my_queue(
+    db: Session = Depends(get_db),
+    reviewer: User = Depends(require_reviewer),
+) -> MyQueueResponse:
+    """Return the signed-in reviewer's current batch queue."""
+    return expert_review_service.get_my_queue(db, reviewer)
+
+
+@router.get("/my-queue/count", response_model=OpenCountResponse)
+def my_queue_count(
+    db: Session = Depends(get_db),
+    reviewer: User = Depends(require_reviewer),
+) -> OpenCountResponse:
+    """Return count of open assigned genes for the header badge."""
+    return OpenCountResponse(open_genes=expert_review_service.get_open_count(db, reviewer))
+
+
+@router.post("/batches/pull", response_model=BatchAssignResponse, status_code=201)
+def pull_batch(
+    body: PullBatchRequest | None = None,
+    db: Session = Depends(get_db),
+    reviewer: User = Depends(require_reviewer),
+) -> BatchAssignResponse:
+    """Pull the next 10-gene batch once the reviewer's current batch is finished."""
+    group = body.clinical_group if body else None
+    return expert_review_service.pull_next_batch(db, reviewer, clinical_group=group)
+
+
+@router.get("/genes/{symbol}", response_model=GeneReviewContextResponse)
+def gene_review_context(
+    symbol: str,
+    db: Session = Depends(get_db),
+    reviewer: User = Depends(require_reviewer),
+) -> GeneReviewContextResponse:
+    """Return the signed-in reviewer's assignment context and own reviews for a gene."""
+    return expert_review_service.get_gene_context(db, symbol, reviewer)
+
+
+@router.post(
+    "/associations/{association_id}",
+    response_model=SubmittedReviewResponse,
+    status_code=201,
+)
+def submit_review(
+    association_id: int,
+    body: SubmitReviewRequest,
+    db: Session = Depends(get_db),
+    reviewer: User = Depends(require_reviewer),
+) -> SubmittedReviewResponse:
+    """Submit an expert review decision on an assigned AI-curated association."""
+    return expert_review_service.submit_review(db, association_id, body, reviewer)
+
+
+@admin_router.get("/overview", response_model=AdminReviewOverviewResponse)
+def admin_overview(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminReviewOverviewResponse:
+    """Admin overview: counts, needs-attention items, and per-group progress."""
+    return expert_review_service.get_admin_overview(db)
+
+
+@admin_router.post(
+    "/groups/{clinical_group}/assign-next-batch",
+    response_model=BatchAssignResponse,
+    status_code=201,
+)
+def assign_next_batch(
+    clinical_group: str,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> BatchAssignResponse:
+    """Admin: assign the next 10-gene batch to the least-loaded reviewer in `clinical_group`."""
+    return expert_review_service.admin_assign_next_batch(db, clinical_group, admin)
 
 
 @admin_router.post("/invite", response_model=InviteReviewerResponse, status_code=201)

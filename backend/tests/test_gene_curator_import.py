@@ -626,6 +626,8 @@ async def test_human_review_endpoint(async_client, db_session, genes, admin, cur
         return {r["id"] for r in resp.json()["data"]}
 
     assert record.id in await pending()
+    curator.display_consent = True
+    db_session.flush()
     response = await async_client.post(url, json=seen, headers=_bearer(curator))
     assert response.status_code == 200, response.text
     assert record.id not in await pending()
@@ -639,7 +641,7 @@ async def test_human_review_endpoint(async_client, db_session, genes, admin, cur
 
 
 @pytest.mark.integration
-def test_human_publishing_an_ai_import_is_its_human_review(
+def test_republishing_an_ai_import_does_not_mark_human_reviewed(
     db_session, genes, admin, curator
 ) -> None:
     second = get_or_create_user(db_session, "gc639_c2", "gc639_c2@example.com", "Pw-1!", "curator")
@@ -650,8 +652,9 @@ def test_human_publishing_an_ai_import_is_its_human_review(
     workflow.update(db_session, record.id, AssociationUpdate(evidence_summary="Checked"), curator)
     workflow.submit(db_session, record.id, curator)
     _publish(db_session, record, second)
-    assert (record.human_reviewer_id, record.approval_kind) == (second.id, "ai")
-    assert record.human_reviewed_at == record.published_at
+    assert record.approval_kind == "ai"
+    assert record.human_reviewer_id is None
+    assert record.human_reviewed_at is None
 
 
 @pytest.mark.integration
