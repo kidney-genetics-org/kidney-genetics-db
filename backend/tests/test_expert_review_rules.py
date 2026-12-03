@@ -22,6 +22,7 @@ from tests.fixtures.auth import get_or_create_user
 
 ALL_CHECKS = {
     "entity": True,
+    "lumping_splitting": True,
     "evidence": True,
     "classification": True,
     "kidney_phenotype": True,

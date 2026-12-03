@@ -21,7 +21,14 @@ from app.models.gene_disease_association import CLINICAL_GROUPS
 
 ASSIGNMENT_STATES = ("assigned", "completed", "declined")
 REVIEW_DECISIONS = ("release", "release_minor_edits", "do_not_release", "outside_expertise")
-REVIEW_CHECK_KEYS = ("entity", "evidence", "classification", "kidney_phenotype", "summary")
+REVIEW_CHECK_KEYS = (
+    "entity",
+    "lumping_splitting",
+    "evidence",
+    "classification",
+    "kidney_phenotype",
+    "summary",
+)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:

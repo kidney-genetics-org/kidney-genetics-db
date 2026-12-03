@@ -153,6 +153,7 @@ class ReviewChecks(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entity: bool = False
+    lumping_splitting: bool = False
     evidence: bool = False
     classification: bool = False
     kidney_phenotype: bool = False

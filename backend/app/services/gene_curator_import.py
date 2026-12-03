@@ -315,9 +315,105 @@ def _clinical_group(evidence: dict[str, Any], dropped: list[str]) -> dict[str, A
 
 
 _EXTRACTED_EVIDENCE_KEYS = frozenset(
-    {"diagnostics", "diagnostics_notes", "clinical_group", "evidence_summary"}
+    {
+        "diagnostics",
+        "diagnostics_notes",
+        "clinical_group",
+        "evidence_summary",
+        "lumping_splitting",
+        "lumping_splitting_applicable",
+        "lumping_splitting_decision",
+        "lumping_splitting_rationale",
+        "replaced_mondo_id",
+        "replaced_mondo_ids",
+    }
 )
 _NOTE_EVIDENCE_KEYS = frozenset({"reported_not_scored", "context_notes", "reviewer_flags"})
+
+
+def _norm_mondo(raw: Any) -> str | None:
+    if isinstance(raw, dict):
+        raw = raw.get("id") or raw.get("mondo_id") or raw.get("value")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().upper().replace("_", ":")
+    return cleaned or None
+
+
+def _lumping_splitting(
+    item: dict[str, Any], evidence: dict[str, Any], dropped: list[str]
+) -> dict[str, Any] | None:
+    """Extract and sanitize precuration lumping/splitting decision & rationale."""
+    raw = item.get("lumping_splitting")
+    nested = raw if isinstance(raw, dict) else {}
+    if not nested:
+        ev_ls = evidence.get("lumping_splitting")
+        if isinstance(ev_ls, dict):
+            nested = ev_ls
+        elif isinstance(evidence.get("entity_definition"), dict):
+            ed_ls = evidence["entity_definition"].get("lumping_splitting")
+            if isinstance(ed_ls, dict):
+                nested = ed_ls
+
+    raw_applicable = nested.get("applicable")
+    if raw_applicable is None:
+        raw_applicable = evidence.get("lumping_splitting_applicable")
+    applicable = raw_applicable if isinstance(raw_applicable, bool) else None
+
+    raw_decision = nested.get("decision") or evidence.get("lumping_splitting_decision")
+    decision = (
+        raw_decision.strip().lower()
+        if isinstance(raw_decision, str) and raw_decision.strip()
+        else None
+    )
+
+    raw_rationale = nested.get("rationale") or evidence.get("lumping_splitting_rationale")
+    rationale = public_text(raw_rationale, "lumping_splitting.rationale", dropped)
+    if not isinstance(rationale, str):
+        rationale = None
+
+    raw_replaced = (
+        nested.get("replaced_mondo_ids")
+        or nested.get("replaced_mondo_id")
+        or evidence.get("replaced_mondo_ids")
+        or evidence.get("replaced_mondo_id")
+    )
+    entries = [raw_replaced] if isinstance(raw_replaced, str | dict) else raw_replaced
+    replaced: list[str] = []
+    if isinstance(entries, list):
+        for entry in entries:
+            curie = _norm_mondo(entry)
+            if curie and curie not in replaced:
+                replaced.append(curie)
+
+    raw_precuration_url = item.get("precuration_url") or nested.get("precuration_url")
+    precuration_url = (
+        raw_precuration_url.strip()
+        if isinstance(raw_precuration_url, str) and raw_precuration_url.strip()
+        else None
+    )
+
+    if (
+        applicable is None
+        and decision is None
+        and rationale is None
+        and not replaced
+        and precuration_url is None
+    ):
+        return None
+
+    out: dict[str, Any] = {}
+    if applicable is not None:
+        out["applicable"] = applicable
+    if decision is not None:
+        out["decision"] = decision
+    if rationale is not None:
+        out["rationale"] = rationale
+    if replaced:
+        out["replaced_mondo_ids"] = replaced
+    if precuration_url is not None:
+        out["precuration_url"] = precuration_url
+    return out
 
 
 def _evidence_data(
@@ -336,6 +432,10 @@ def _evidence_data(
         cleaned = _clean(val)
         if cleaned not in (None, {}, []):
             out[key] = cleaned
+
+    ls = _lumping_splitting(item, evidence, dropped)
+    if ls:
+        out["lumping_splitting"] = ls
 
     raw_scores = item.get("scores")
     if isinstance(raw_scores, dict):

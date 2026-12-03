@@ -146,6 +146,7 @@ const sections = computed<EvidenceSection[]>(() => {
 
   // Catch any additive methodology sections not in KNOWN_SECTIONS
   const RESERVED = new Set([
+    'lumping_splitting',
     'score_trace',
     'evidence_lines',
     'replicated_over_time',
@@ -233,8 +234,58 @@ const notes = computed(() => {
   ].filter((n): n is { label: string; value: string } => typeof n.value === 'string' && !!n.value)
 })
 
+interface LumpingSplittingInfo {
+  applicable: boolean | null
+  decision: string | null
+  rationale: string | null
+  replacedMondoIds: string[]
+  precurationUrl: string | null
+}
+
+const lumpingSplitting = computed<LumpingSplittingInfo | null>(() => {
+  const raw = data.value?.lumping_splitting
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  const applicable = typeof obj.applicable === 'boolean' ? obj.applicable : null
+  const decision =
+    typeof obj.decision === 'string' && obj.decision.trim()
+      ? obj.decision.trim().toLowerCase()
+      : null
+  const rationale =
+    typeof obj.rationale === 'string' && obj.rationale.trim() ? obj.rationale.trim() : null
+  const replacedMondoIds = Array.isArray(obj.replaced_mondo_ids)
+    ? obj.replaced_mondo_ids.map(x => String(x).trim()).filter(Boolean)
+    : []
+  const precurationUrl =
+    typeof obj.precuration_url === 'string' && isPublicUrl(obj.precuration_url)
+      ? obj.precuration_url
+      : null
+  if (
+    applicable === null &&
+    decision === null &&
+    rationale === null &&
+    replacedMondoIds.length === 0 &&
+    precurationUrl === null
+  ) {
+    return null
+  }
+  return { applicable, decision, rationale, replacedMondoIds, precurationUrl }
+})
+
+const lumpingDecisionChip = computed<{ label: string; status?: 'warning' }>(() => {
+  const ls = lumpingSplitting.value
+  if (!ls) return { label: 'Not recorded' }
+  if (ls.decision === 'lump') return { label: 'Lump' }
+  if (ls.decision === 'split') return { label: 'Split' }
+  if (ls.decision === 'undecided') return { label: 'Undecided', status: 'warning' }
+  if (ls.decision) return { label: humanize(ls.decision) }
+  if (ls.applicable === false) return { label: 'Not applicable (single entity)' }
+  return { label: 'Applicable' }
+})
+
 const hasEvidence = computed(
   () =>
+    lumpingSplitting.value !== null ||
     sections.value.length > 0 ||
     traceRows.value.length > 0 ||
     notes.value.length > 0 ||
@@ -324,6 +375,93 @@ function formatCell(val: unknown): string {
     </div>
 
     <div v-if="open" class="mt-3 space-y-4">
+      <div
+        v-if="lumpingSplitting"
+        data-testid="gda-lumping-splitting"
+        class="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <h5 class="font-semibold text-muted-foreground">
+              Lumping &amp; splitting (precuration)
+            </h5>
+            <Chip
+              v-if="lumpingDecisionChip.status === 'warning'"
+              kind="status"
+              status="warning"
+              :label="lumpingDecisionChip.label"
+            />
+            <Chip v-else kind="neutral" :label="lumpingDecisionChip.label" />
+          </div>
+          <div class="flex items-center gap-2">
+            <a
+              v-if="lumpingSplitting.precurationUrl"
+              :href="lumpingSplitting.precurationUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 rounded-sm text-xs text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              Open precuration
+              <ExternalLink class="size-3" aria-hidden="true" />
+              <span class="sr-only">(opens in a new tab)</span>
+            </a>
+            <button
+              v-if="commentable"
+              type="button"
+              aria-label="Comment on Lumping & splitting"
+              title="Comment on lumping & splitting decision"
+              class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              @click="emit('anchor-comment', 'lumping_splitting')"
+            >
+              <MessageSquarePlus class="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <p
+          v-if="lumpingSplitting.rationale"
+          class="max-w-prose whitespace-pre-line text-foreground [overflow-wrap:anywhere]"
+        >
+          {{ lumpingSplitting.rationale }}
+        </p>
+        <p v-else-if="lumpingSplitting.applicable === false" class="text-muted-foreground">
+          Curated as a single gene–disease entity; lumping or splitting was not required in
+          precuration.
+        </p>
+        <div
+          v-if="lumpingSplitting.replacedMondoIds.length"
+          class="flex flex-wrap items-center gap-1.5"
+        >
+          <span class="text-muted-foreground">Replaced / merged MONDO terms:</span>
+          <OntologyTerm
+            v-for="mondoId in lumpingSplitting.replacedMondoIds"
+            :id="mondoId"
+            :key="mondoId"
+          />
+        </div>
+      </div>
+
+      <div
+        v-else-if="commentable"
+        data-testid="gda-lumping-splitting-missing"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+      >
+        <span>
+          <strong class="font-medium text-foreground"
+            >Lumping &amp; splitting (precuration):</strong
+          >
+          Not included in this import (re-import from Gene Curator to view inline).
+        </span>
+        <button
+          type="button"
+          aria-label="Comment on Lumping & splitting"
+          title="Comment on lumping & splitting decision"
+          class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          @click="emit('anchor-comment', 'lumping_splitting')"
+        >
+          <MessageSquarePlus class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
       <div
         v-if="data?.replicated_over_time || data?.meets_very_strong"
         class="flex flex-wrap items-center gap-2"

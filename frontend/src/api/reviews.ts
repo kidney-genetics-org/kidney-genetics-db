@@ -12,6 +12,7 @@ export type AssignmentState = 'assigned' | 'completed' | 'declined'
 
 export interface ReviewChecks {
   entity: boolean
+  lumping_splitting: boolean
   evidence: boolean
   classification: boolean
   kidney_phenotype: boolean
@@ -21,8 +22,9 @@ export interface ReviewChecks {
 export const REVIEW_CHECK_ITEMS: ReadonlyArray<{ key: keyof ReviewChecks; label: string }> = [
   {
     key: 'entity',
-    label: 'Gene, disease (MONDO) and inheritance are right; lumping or splitting fits'
+    label: 'Gene, disease (MONDO) and mode of inheritance are right'
   },
+  { key: 'lumping_splitting', label: 'Lumping or splitting decision fits' },
   { key: 'evidence', label: 'Evidence rows and points are right' },
   { key: 'classification', label: 'The class is right' },
   { key: 'kidney_phenotype', label: 'The kidney phenotype is clear' },

@@ -11,6 +11,7 @@ function mountEvidence(props: {
     citations: string[]
   }
   defaultOpen?: boolean
+  commentable?: boolean
 }) {
   return mount(
     { render: () => h(TooltipProvider, () => h(AssociationEvidence, props)) },
@@ -87,6 +88,42 @@ describe('AssociationEvidence', () => {
     expect(
       wrapper.get('a[href="https://gene-curator.org/scopes/abc/curations/legacy"]').text()
     ).toContain('Inspect evidence rows in Gene Curator')
+    wrapper.unmount()
+  })
+
+  it('renders precuration lumping/splitting decision, rationale, replaced MONDO terms, and comment anchor', async () => {
+    const wrapper = mountEvidence({
+      record: {
+        external_url: 'https://gene-curator.org/scopes/abc/curations/def',
+        citations: ['PMID:31000001'],
+        evidence_data: {
+          lumping_splitting: {
+            applicable: true,
+            decision: 'lump',
+            rationale: 'Meckel and Joubert phenotypes form a single TMEM67 ciliopathy spectrum.',
+            replaced_mondo_ids: ['MONDO:0009562', 'MONDO:0011518'],
+            precuration_url: 'https://gene-curator.org/scopes/abc/precurations/p1'
+          }
+        }
+      },
+      defaultOpen: true,
+      commentable: true
+    })
+
+    const panel = wrapper.get('[data-testid="gda-lumping-splitting"]')
+    expect(panel.text()).toContain('Lumping & splitting (precuration)')
+    expect(panel.text()).toContain('Lump')
+    expect(panel.text()).toContain(
+      'Meckel and Joubert phenotypes form a single TMEM67 ciliopathy spectrum.'
+    )
+    expect(panel.text()).toContain('MONDO:0009562')
+    expect(panel.text()).toContain('MONDO:0011518')
+    expect(panel.get('a[href="https://gene-curator.org/scopes/abc/precurations/p1"]')).toBeTruthy()
+
+    await panel.get('button[aria-label="Comment on Lumping & splitting"]').trigger('click')
+    expect(wrapper.getComponent(AssociationEvidence).emitted('anchor-comment')).toEqual([
+      ['lumping_splitting']
+    ])
     wrapper.unmount()
   })
 })

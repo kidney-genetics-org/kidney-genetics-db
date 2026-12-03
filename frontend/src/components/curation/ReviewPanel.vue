@@ -43,6 +43,7 @@ const DECISION_LABELS: Record<ReviewDecision, string> = {
 
 const emptyChecks = (): ReviewChecks => ({
   entity: false,
+  lumping_splitting: false,
   evidence: false,
   classification: false,
   kidney_phenotype: false,

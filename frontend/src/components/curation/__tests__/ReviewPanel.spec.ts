@@ -62,10 +62,10 @@ describe('ReviewPanel', () => {
     document.body.innerHTML = ''
   })
 
-  it('renders the 5 review checks and 0-10 agreement radiogroup with anchor text and keyboard navigation', async () => {
+  it('renders the 6 review checks and 0-10 agreement radiogroup with anchor text and keyboard navigation', async () => {
     const w = mountPanel()
     const checkboxes = w.findAll('input[type="checkbox"]')
-    expect(checkboxes).toHaveLength(5)
+    expect(checkboxes).toHaveLength(6)
     for (const item of REVIEW_CHECK_ITEMS) {
       expect(w.text()).toContain(item.label)
     }
@@ -138,7 +138,8 @@ describe('ReviewPanel', () => {
       comment: null,
       checks: {
         entity: true,
-        evidence: true,
+        lumping_splitting: true,
+        evidence: false,
         classification: false,
         kidney_phenotype: false,
         summary: false
@@ -168,7 +169,8 @@ describe('ReviewPanel', () => {
         expected_updated_at: '2026-12-01T12:00:00Z',
         checks: {
           entity: true,
-          evidence: true,
+          lumping_splitting: true,
+          evidence: false,
           classification: false,
           kidney_phenotype: false,
           summary: false
@@ -214,6 +216,7 @@ describe('ReviewPanel', () => {
         association_id: 42,
         checks: {
           entity: true,
+          lumping_splitting: true,
           evidence: true,
           classification: true,
           kidney_phenotype: true,

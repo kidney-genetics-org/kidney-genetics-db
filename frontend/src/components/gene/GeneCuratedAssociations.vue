@@ -183,6 +183,12 @@
                 :tooltip="`Curated clinical group: ${clinicalGroupText(r.clinical_group)}`"
               />
               <Chip
+                v-if="lumpingChip(r)"
+                kind="neutral"
+                :label="lumpingChip(r)!.label"
+                :tooltip="lumpingChip(r)!.tooltip"
+              />
+              <Chip
                 v-if="hasShortReadLimit(r.diagnostics)"
                 status="warning"
                 label="Short-read limit"
@@ -310,6 +316,23 @@ const LINK =
   'rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
 const typeOf = (r: Association) => r.relationship_type ?? 'mendelian'
 const isRisk = (r: Association) => typeOf(r) === 'susceptibility'
+
+function lumpingChip(r: Association): { label: string; tooltip: string } | null {
+  const raw = r.evidence_data?.lumping_splitting
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const ls = raw as Record<string, unknown>
+  const decision = typeof ls.decision === 'string' ? ls.decision.trim().toLowerCase() : ''
+  if (decision !== 'lump' && decision !== 'split') return null
+  const label = decision === 'lump' ? 'Lumped' : 'Split'
+  const rationale =
+    typeof ls.rationale === 'string' && ls.rationale.trim() ? ls.rationale.trim() : null
+  return {
+    label,
+    tooltip: rationale
+      ? `Precuration ${decision} decision: ${rationale}`
+      : `Precuration ${decision} decision`
+  }
+}
 
 // Mendelian first, then strongest class, then disease name: never the order of MONDO IDs
 const sorted = computed(() =>

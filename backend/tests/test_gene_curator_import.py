@@ -907,3 +907,36 @@ def test_no_association_record_ids_string_is_split(db_session, genes, admin) -> 
     report = gc.import_export(db_session, [row], admin)
     assert len(report["no_association_created"]) == 1
     assert not any("record_ids" in f for d in report["dropped_fields"] for f in d["fields"])
+
+
+@pytest.mark.integration
+def test_lumping_splitting_is_imported_sanitized_and_normalized(db_session, genes, admin) -> None:
+    row = _row(
+        MENDELIAN,
+        curation_id="11111111-0000-4000-8000-000000000099",
+        precuration_url="https://curator.example/scopes/s1/precurations/p1",
+        lumping_splitting={
+            "applicable": True,
+            "decision": "LUMP",
+            "rationale": (
+                "Same loss-of-function mechanism across overlapping ciliopathy subtypes. "
+                "Checked via the MCP tool."
+            ),
+            "replaced_mondo_ids": ["mondo_0009562", "MONDO:0011518"],
+        },
+    )
+    report = gc.import_export(db_session, [row], admin)
+    assert len(report["created"]) == 1
+    rec = db_session.query(GDA).filter_by(external_id=row["curation_id"]).one()
+    assert rec.evidence_data is not None
+    assert rec.evidence_data["lumping_splitting"] == {
+        "applicable": True,
+        "decision": "lump",
+        "rationale": "Same loss-of-function mechanism across overlapping ciliopathy subtypes.",
+        "replaced_mondo_ids": ["MONDO:0009562", "MONDO:0011518"],
+        "precuration_url": "https://curator.example/scopes/s1/precurations/p1",
+    }
+    assert any(
+        "lumping_splitting.rationale (working note)" in d["fields"]
+        for d in report["dropped_fields"]
+    )

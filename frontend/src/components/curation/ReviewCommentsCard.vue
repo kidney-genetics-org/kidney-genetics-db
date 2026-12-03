@@ -41,6 +41,7 @@ const emit = defineEmits<{
 const ANCHOR_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: '', label: 'General' },
   { value: 'entity', label: 'Entity & MONDO' },
+  { value: 'lumping_splitting', label: 'Lumping & splitting' },
   { value: 'evidence', label: 'Evidence rows' },
   { value: 'classification', label: 'Classification' },
   { value: 'kidney_phenotype', label: 'Kidney phenotype' },
@@ -49,6 +50,7 @@ const ANCHOR_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 
 const ANCHOR_LABELS: Record<string, string> = {
   entity: 'Entity & MONDO',
+  lumping_splitting: 'Lumping & splitting',
   evidence: 'Evidence rows',
   classification: 'Classification',
   kidney_phenotype: 'Kidney phenotype',
