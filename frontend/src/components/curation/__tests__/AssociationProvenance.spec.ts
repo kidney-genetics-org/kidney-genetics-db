@@ -191,4 +191,40 @@ describe('AssociationProvenance', () => {
       'Clinical group'
     )
   })
+
+  it('shows Expert review credit with name, affiliation, ORCID link, release date, and SOP when consent is true', () => {
+    const record = {
+      ...BASE,
+      methodology: 'ClinGen Gene-Disease Validity SOP',
+      methodology_version: '12',
+      human_reviewed_at: '2026-12-03T14:00:00Z',
+      human_reviewer_name: 'Emilie Cornec-Le Gall',
+      human_reviewer_affiliation: 'CHU Brest',
+      human_reviewer_orcid: '0000-0003-1958-4459'
+    } as Association
+    const w = mount(AssociationProvenance, { props: { record } })
+    const dt = w.findAll('dt').find(el => el.text() === 'Expert review')
+    expect(dt).toBeDefined()
+    const ddText = dt!.element.nextElementSibling?.textContent ?? ''
+    expect(ddText).toContain('Emilie Cornec-Le Gall, CHU Brest')
+    expect(ddText).toContain('0000-0003-1958-4459')
+    expect(ddText).toContain('released 2026-12-03')
+    expect(ddText).toContain('ClinGen Gene-Disease Validity SOP, version 12')
+    const orcidLink = w.find('a[href="https://orcid.org/0000-0003-1958-4459"]')
+    expect(orcidLink.exists()).toBe(true)
+    expect(orcidLink.attributes('target')).toBe('_blank')
+    expect(orcidLink.attributes('rel')).toBe('noopener noreferrer')
+  })
+
+  it('omits Expert review row when human_reviewer_name is null (display consent false)', () => {
+    const record = {
+      ...BASE,
+      human_reviewed_at: '2026-12-03T14:00:00Z',
+      human_reviewer_name: null,
+      human_reviewer_affiliation: null,
+      human_reviewer_orcid: null
+    } as Association
+    const w = mount(AssociationProvenance, { props: { record } })
+    expect(w.text()).not.toContain('Expert review')
+  })
 })

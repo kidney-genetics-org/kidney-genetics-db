@@ -42,6 +42,10 @@ const ai = computed(
 )
 // An AI-approved import was reviewed in Gene Curator by an agent account
 const reviewerIsAgent = computed(() => props.record.approval_kind === 'ai')
+// Backend populates human_reviewer_name only when the reviewer granted display consent
+const expertReviewVisible = computed(() =>
+  Boolean(props.record.human_reviewed_at && props.record.human_reviewer_name)
+)
 const points = computed(() => {
   const s = props.record.scores
   if (!s || s.total == null) return null
@@ -71,6 +75,7 @@ const points = computed(() => {
       adopted ||
       record.classification_rationale ||
       points ||
+      expertReviewVisible ||
       $slots.default
     "
     class="whitespace-normal [overflow-wrap:anywhere] grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs"
@@ -89,6 +94,30 @@ const points = computed(() => {
     <template v-if="points">
       <dt class="text-muted-foreground">Points</dt>
       <dd class="tabular-nums">{{ points }}</dd>
+    </template>
+    <template v-if="expertReviewVisible">
+      <dt class="text-muted-foreground">Expert review</dt>
+      <dd>
+        <span class="font-semibold text-foreground">{{ record.human_reviewer_name }}</span><template
+          v-if="record.human_reviewer_affiliation"
+          >, {{ record.human_reviewer_affiliation }}</template
+        ><template v-if="record.human_reviewer_orcid">
+          ·
+          <a
+            :href="`https://orcid.org/${record.human_reviewer_orcid}`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="rounded-sm font-mono text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >{{ record.human_reviewer_orcid }}</a
+          ></template
+        >
+        · released
+        <span class="tabular-nums">{{ record.human_reviewed_at!.slice(0, 10) }}</span><template
+          v-if="methodology"
+        >
+          · {{ methodology }}</template
+        >
+      </dd>
     </template>
     <template v-if="adopted">
       <dt class="text-muted-foreground">{{ adoption ? 'Adopted from' : 'ClinGen' }}</dt>

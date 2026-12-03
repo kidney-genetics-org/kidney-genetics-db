@@ -1,7 +1,7 @@
 <template>
   <!-- One gene's expert-reviewed associations, without the rest of the gene page -->
   <div :class="PAGE_CONTAINER">
-    <PageHeader :title="symbol" description="Expert-reviewed gene–disease associations">
+    <PageHeader :title="symbol" :description="pageDescription">
       <template #breadcrumb>
         <Breadcrumb>
           <BreadcrumbList>
@@ -20,45 +20,52 @@
         </Breadcrumb>
       </template>
       <template #actions>
-        <Button
-          variant="outline"
-          size="sm"
-          :aria-label="copied === 'link' ? 'Link copied' : 'Copy link to this page'"
-          @click="copy(shareUrl, 'link', 'Link copied')"
-        >
-          <Check v-if="copied === 'link'" aria-hidden="true" />
-          <Share2 v-else aria-hidden="true" />
-          <span class="hidden sm:inline">{{ copied === 'link' ? 'Copied' : 'Share' }}</span>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button
-              variant="outline"
-              size="sm"
-              :disabled="!records.length"
-              aria-label="Export curated associations"
-            >
-              <Download aria-hidden="true" />
-              <span class="hidden sm:inline">Export</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem @click="exportAs('json')">
-              <FileJson aria-hidden="true" />
-              Export as JSON
-            </DropdownMenuItem>
-            <DropdownMenuItem @click="exportAs('csv')">
-              <FileSpreadsheet aria-hidden="true" />
-              Export as CSV
-            </DropdownMenuItem>
-            <DropdownMenuItem @click="printPdf(`${symbol}-curated-associations-${today()}`)">
-              <FileText aria-hidden="true" />
-              Export as PDF
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <VolunteerDialog :symbol="symbol" />
-        <ReportCurationDialog :symbol="symbol" />
+        <template v-if="isReviewMode">
+          <Button variant="outline" size="sm" as-child>
+            <RouterLink to="/reviews">Back to my reviews</RouterLink>
+          </Button>
+        </template>
+        <template v-else>
+          <Button
+            variant="outline"
+            size="sm"
+            :aria-label="copied === 'link' ? 'Link copied' : 'Copy link to this page'"
+            @click="copy(shareUrl, 'link', 'Link copied')"
+          >
+            <Check v-if="copied === 'link'" aria-hidden="true" />
+            <Share2 v-else aria-hidden="true" />
+            <span class="hidden sm:inline">{{ copied === 'link' ? 'Copied' : 'Share' }}</span>
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="!records.length"
+                aria-label="Export curated associations"
+              >
+                <Download aria-hidden="true" />
+                <span class="hidden sm:inline">Export</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem @click="exportAs('json')">
+                <FileJson aria-hidden="true" />
+                Export as JSON
+              </DropdownMenuItem>
+              <DropdownMenuItem @click="exportAs('csv')">
+                <FileSpreadsheet aria-hidden="true" />
+                Export as CSV
+              </DropdownMenuItem>
+              <DropdownMenuItem @click="printPdf(`${symbol}-curated-associations-${today()}`)">
+                <FileText aria-hidden="true" />
+                Export as PDF
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <VolunteerDialog :symbol="symbol" />
+          <ReportCurationDialog :symbol="symbol" />
+        </template>
         <Button variant="outline" size="sm" as-child>
           <RouterLink :to="`/genes/${symbol}`">Evidence and gene page</RouterLink>
         </Button>
@@ -92,7 +99,29 @@
       min-height="16rem"
       @retry="load"
     >
-      <GeneCuratedAssociations :records="records" :no-association="noAssociation" standalone />
+      <div
+        v-if="isReviewMode && activeAssociation"
+        class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
+      >
+        <GeneCuratedAssociations :records="records" :no-association="noAssociation" standalone />
+        <ReviewPanel
+          :association="activeAssociation"
+          :associations="records"
+          :existing-review="reviewContext?.reviews_by_association[activeAssociation.id] ?? null"
+          :assignment-state="reviewContext?.assignment_state ?? null"
+          :batch-position="reviewContext?.batch_position ?? null"
+          :batch-total="reviewContext?.batch_total ?? null"
+          @select-association="selectedAssociationId = $event"
+          @submitted="onReviewSubmitted"
+          @reload="load"
+        />
+      </div>
+      <GeneCuratedAssociations
+        v-else
+        :records="records"
+        :no-association="noAssociation"
+        standalone
+      />
     </DataState>
   </div>
 </template>
@@ -101,9 +130,12 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Check, Download, FileJson, FileSpreadsheet, FileText, Share2 } from 'lucide-vue-next'
+import { toast } from 'vue-sonner'
 import { curationApi, type Association, type NoAssociationAssessment } from '@/api/curation'
 import { geneApi } from '@/api/genes'
+import { reviewsApi, type GeneReviewContext, type SubmittedReviewResponse } from '@/api/reviews'
 import ReportCurationDialog from '@/components/curation/ReportCurationDialog.vue'
+import ReviewPanel from '@/components/curation/ReviewPanel.vue'
 import VolunteerDialog from '@/components/curation/VolunteerDialog.vue'
 import GeneCuratedAssociations from '@/components/gene/GeneCuratedAssociations.vue'
 import { Chip, DataState, PageHeader, PAGE_CONTAINER } from '@/components/shared'
@@ -124,10 +156,14 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { associationsCsv, today, useShareExport } from '@/composables/useShareExport'
 import { useSeoMeta } from '@/composables/useSeoMeta'
+import { useAuthStore } from '@/stores/auth'
+import { useReviewsStore } from '@/stores/reviews'
 import { getPublicBreadcrumbsWithParents } from '@/utils/publicBreadcrumbs'
 
 const props = defineProps<{ symbol: string }>()
 
+const authStore = useAuthStore()
+const reviewsStore = useReviewsStore()
 const { copied, copy, download, printPdf } = useShareExport()
 const shareUrl = computed(() => `${window.location.origin}/curation/associations/${props.symbol}`)
 const exportAs = (kind: 'json' | 'csv') => {
@@ -142,14 +178,72 @@ const records = ref<Association[]>([])
 const noAssociation = ref<NoAssociationAssessment | null>(null)
 // For the score line only; a failed gene lookup just hides it
 const gene = ref<{ evidence_score?: number | null; evidence_tier?: string | null } | null>(null)
+const reviewContext = ref<GeneReviewContext | null>(null)
+const selectedAssociationId = ref<number | null>(null)
 const loading = ref(true)
 const error = ref<Error | null>(null)
 
+const activeAssociation = computed<Association | null>(() => {
+  if (!records.value.length) return null
+  if (selectedAssociationId.value !== null) {
+    const selected = records.value.find(r => r.id === selectedAssociationId.value)
+    if (selected) return selected
+  }
+  return (
+    records.value.find(
+      r => r.approval_kind === 'ai' && !r.human_reviewed_at && r.review_state === 'in_review'
+    ) ??
+    records.value.find(r => r.approval_kind === 'ai' && !r.human_reviewed_at) ??
+    records.value[0] ??
+    null
+  )
+})
+
+const isReviewMode = computed(() =>
+  Boolean(
+    (reviewContext.value?.assigned || reviewContext.value?.assignment_id != null) &&
+    activeAssociation.value
+  )
+)
+
+const pendingCount = computed(
+  () =>
+    records.value.filter(
+      r =>
+        r.approval_kind === 'ai' &&
+        !r.human_reviewed_at &&
+        (!r.review_state || r.review_state === 'in_review')
+    ).length
+)
+
+const pageDescription = computed(() => {
+  if (!isReviewMode.value || !reviewContext.value) {
+    return 'Expert-reviewed gene–disease associations'
+  }
+  const { batch_position: pos, batch_total: total, assignment_state: state } = reviewContext.value
+  const statusText =
+    state === 'completed'
+      ? 'completed'
+      : state === 'declined'
+        ? 'returned to pool'
+        : `${pendingCount.value} ${pendingCount.value === 1 ? 'association' : 'associations'} to review`
+  return pos != null && total != null
+    ? `Gene ${pos} of ${total} in your batch · ${statusText}`
+    : statusText
+})
+
 const breadcrumbs = computed(() =>
-  getPublicBreadcrumbsWithParents([
-    { title: 'Curated Associations', to: '/curation/associations' },
-    { title: props.symbol, to: `/curation/associations/${props.symbol}` }
-  ])
+  getPublicBreadcrumbsWithParents(
+    isReviewMode.value
+      ? [
+          { title: 'My reviews', to: '/reviews' },
+          { title: props.symbol, to: `/curation/associations/${props.symbol}` }
+        ]
+      : [
+          { title: 'Curated Associations', to: '/curation/associations' },
+          { title: props.symbol, to: `/curation/associations/${props.symbol}` }
+        ]
+  )
 )
 
 useSeoMeta({
@@ -161,17 +255,28 @@ useSeoMeta({
   canonicalPath: computed(() => `/curation/associations/${props.symbol}`)
 })
 
+const DECISION_TOASTS: Record<SubmittedReviewResponse['decision'], string> = {
+  release: 'Record released as human-reviewed.',
+  release_minor_edits: 'Review saved: minor edits requested.',
+  do_not_release: 'Record marked as under expert discussion.',
+  outside_expertise: 'Marked as outside your expertise.'
+}
+
 const load = async () => {
   loading.value = true
   error.value = null
   try {
-    const [list, g] = await Promise.all([
+    const [list, g, ctx] = await Promise.all([
       curationApi.listPublished({ gene_symbol: props.symbol }),
-      geneApi.getGene(props.symbol).catch(() => null)
+      geneApi.getGene(props.symbol).catch(() => null),
+      authStore.canReview
+        ? reviewsApi.getGeneContext(props.symbol).catch(() => null)
+        : Promise.resolve(null)
     ])
     records.value = list.data
     noAssociation.value = list.no_association ?? null
     gene.value = g
+    reviewContext.value = ctx
   } catch (e) {
     error.value = e instanceof Error ? e : new Error(String(e))
   } finally {
@@ -179,5 +284,19 @@ const load = async () => {
   }
 }
 
-watch(() => props.symbol, load, { immediate: true })
+const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
+  toast.success(DECISION_TOASTS[res.decision] ?? 'Review submitted.')
+  await Promise.all([load(), reviewsStore.refreshOpenCount()])
+}
+
+watch(
+  () => [props.symbol, authStore.canReview] as const,
+  ([symbol], prev) => {
+    if (prev && symbol !== prev[0]) {
+      selectedAssociationId.value = null
+    }
+    void load()
+  },
+  { immediate: true }
+)
 </script>

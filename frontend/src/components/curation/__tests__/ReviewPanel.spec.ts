@@ -1,0 +1,235 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { h } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import type { Association } from '@/api/curation'
+import { REVIEW_CHECK_ITEMS, SCORE_ANCHORS, reviewsApi } from '@/api/reviews'
+import ReviewPanel from '@/components/curation/ReviewPanel.vue'
+
+vi.mock('@/api/reviews', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/reviews')>()),
+  reviewsApi: {
+    submitReview: vi.fn()
+  }
+}))
+
+const mockSubmit = vi.mocked(reviewsApi.submitReview)
+
+const ASSOCIATION = {
+  id: 42,
+  gene_id: 7,
+  gene_symbol: 'GANAB',
+  disease_id: 'MONDO:0010916',
+  disease_name: 'polycystic kidney disease 3 with or without polycystic liver disease',
+  relationship_type: 'mendelian',
+  evidence_strength: 'Definitive',
+  moi: 'HP:0000006',
+  moi_label: 'Autosomal dominant inheritance',
+  citations: ['PMID:27259053'],
+  evidence_summary: 'GANAB encodes glucosidase II alpha subunit.',
+  status: 'published',
+  approval_kind: 'ai',
+  approval_model: 'claude-opus-5-5',
+  human_reviewed_at: null,
+  human_reviewer_name: null,
+  review_state: 'in_review',
+  curator_id: 1,
+  reviewer_id: null,
+  created_at: '2026-11-01T00:00:00Z',
+  updated_at: '2026-12-01T12:00:00Z',
+  submitted_at: null,
+  reviewed_at: null,
+  published_at: '2026-11-01T00:00:00Z'
+} as Association
+
+const mountPanel = (props: Record<string, unknown> = {}) =>
+  mount(
+    {
+      render: () =>
+        h(TooltipProvider, () =>
+          h(ReviewPanel, {
+            association: ASSOCIATION,
+            ...props
+          })
+        )
+    },
+    { attachTo: document.body }
+  )
+
+describe('ReviewPanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  it('renders the 5 review checks and 0-10 agreement radiogroup with anchor text and keyboard navigation', async () => {
+    const w = mountPanel()
+    const checkboxes = w.findAll('input[type="checkbox"]')
+    expect(checkboxes).toHaveLength(5)
+    for (const item of REVIEW_CHECK_ITEMS) {
+      expect(w.text()).toContain(item.label)
+    }
+
+    const group = w.get('[role="radiogroup"][aria-label="Agreement from 0 to 10"]')
+    const radios = group.findAll('[role="radio"]')
+    expect(radios).toHaveLength(11)
+    expect(w.text()).toContain('Select a score from 0 to 10')
+
+    await radios[5]!.trigger('click')
+    expect(radios[5]!.attributes('aria-checked')).toBe('true')
+    expect(w.text()).toContain(`5/10`)
+    expect(w.text()).toContain(SCORE_ANCHORS[5])
+
+    await radios[5]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(radios[6]!.attributes('aria-checked')).toBe('true')
+    expect(w.text()).toContain(`6/10`)
+    expect(w.text()).toContain(SCORE_ANCHORS[6])
+
+    await radios[6]!.trigger('keydown', { key: 'ArrowLeft' })
+    expect(radios[5]!.attributes('aria-checked')).toBe('true')
+    w.unmount()
+  })
+
+  it('disables Release with a reason below 7 and enables it at 7 or above', async () => {
+    const w = mountPanel()
+    const findReleaseBtn = () => w.findAll('button').find(b => b.text().startsWith('Release'))!
+
+    expect(findReleaseBtn().text()).toContain('Release (needs 7 or more)')
+    expect(findReleaseBtn().attributes('disabled')).toBeDefined()
+
+    const radios = w.findAll('[role="radio"]')
+    await radios[6]!.trigger('click')
+    expect(findReleaseBtn().text()).toContain('Release (needs 7 or more)')
+    expect(findReleaseBtn().attributes('disabled')).toBeDefined()
+
+    await radios[7]!.trigger('click')
+    expect(findReleaseBtn().text().trim()).toBe('Release')
+    expect(findReleaseBtn().attributes('disabled')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('requires a comment for minor edits, discuss, and outside expertise', async () => {
+    const w = mountPanel()
+    const radios = w.findAll('[role="radio"]')
+    await radios[8]!.trigger('click')
+
+    for (const label of [
+      'Release after minor edits',
+      'Do not release: discuss',
+      'Outside my expertise'
+    ]) {
+      const btn = w.findAll('button').find(b => b.text().includes(label))!
+      await btn.trigger('click')
+      const alert = w.find('[role="alert"]')
+      expect(alert.exists()).toBe(true)
+      expect(alert.text()).toContain('Please add a comment before submitting this decision.')
+      expect(mockSubmit).not.toHaveBeenCalled()
+    }
+    w.unmount()
+  })
+
+  it('submits release payload and emits submitted event', async () => {
+    const response = {
+      id: 100,
+      association_id: 42,
+      assignment_id: 5,
+      score: 9,
+      decision: 'release' as const,
+      comment: null,
+      checks: {
+        entity: true,
+        evidence: true,
+        classification: false,
+        kidney_phenotype: false,
+        summary: false
+      },
+      time_spent_seconds: 12,
+      created_at: '2026-12-03T19:00:00Z',
+      association_updated_at: '2026-12-03T19:00:00Z',
+      review_state: null,
+      human_reviewed_at: '2026-12-03T19:00:00Z',
+      assignment_state: 'completed' as const
+    }
+    mockSubmit.mockResolvedValueOnce(response)
+
+    const w = mountPanel()
+    const checkboxes = w.findAll('input[type="checkbox"]')
+    await checkboxes[0]!.setValue(true)
+    await checkboxes[1]!.setValue(true)
+    await w.findAll('[role="radio"]')[9]!.trigger('click')
+
+    const releaseBtn = w.findAll('button').find(b => b.text().trim() === 'Release')!
+    await releaseBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockSubmit).toHaveBeenCalledWith(
+      42,
+      expect.objectContaining({
+        expected_updated_at: '2026-12-01T12:00:00Z',
+        checks: {
+          entity: true,
+          evidence: true,
+          classification: false,
+          kidney_phenotype: false,
+          summary: false
+        },
+        score: 9,
+        decision: 'release',
+        comment: null,
+        time_spent_seconds: expect.any(Number)
+      })
+    )
+    const panel = w.getComponent(ReviewPanel)
+    expect(panel.emitted('submitted')).toEqual([[response]])
+    w.unmount()
+  })
+
+  it('shows a 409 stale-record alert with a Reload record button emitting reload', async () => {
+    mockSubmit.mockRejectedValueOnce({ response: { status: 409 } })
+
+    const w = mountPanel()
+    await w.findAll('[role="radio"]')[8]!.trigger('click')
+    const releaseBtn = w.findAll('button').find(b => b.text().trim() === 'Release')!
+    await releaseBtn.trigger('click')
+    await flushPromises()
+
+    const alert = w.get('[role="alert"]')
+    expect(alert.text()).toContain('changed since you loaded it')
+    const reloadBtn = alert.findAll('button').find(b => b.text().includes('Reload record'))!
+    await reloadBtn.trigger('click')
+
+    expect(w.getComponent(ReviewPanel).emitted('reload')).toEqual([[]])
+    w.unmount()
+  })
+
+  it('renders a read-only summary when the reviewer already submitted for this association', () => {
+    const w = mountPanel({
+      association: {
+        ...ASSOCIATION,
+        human_reviewed_at: '2026-12-03T19:00:00Z',
+        review_state: null
+      },
+      existingReview: {
+        id: 100,
+        association_id: 42,
+        checks: {
+          entity: true,
+          evidence: true,
+          classification: true,
+          kidney_phenotype: true,
+          summary: true
+        },
+        score: 9,
+        decision: 'release',
+        comment: 'Looks accurate.',
+        created_at: '2026-12-03T19:00:00Z'
+      }
+    })
+    expect(w.find('[data-testid="existing-review-summary"]').exists()).toBe(true)
+    expect(w.text()).toContain('Released')
+    expect(w.text()).toContain('9/10')
+    expect(w.text()).toContain('Looks accurate.')
+    expect(w.find('[role="radiogroup"]').exists()).toBe(false)
+    w.unmount()
+  })
+})

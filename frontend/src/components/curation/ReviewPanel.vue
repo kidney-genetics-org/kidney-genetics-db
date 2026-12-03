@@ -1,0 +1,359 @@
+<script setup lang="ts">
+/** Sticky review panel for an assigned domain expert on CuratedGene (Phase 0). */
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { CircleCheck, MessageSquare } from 'lucide-vue-next'
+import type { Association } from '@/api/curation'
+import {
+  REVIEW_CHECK_ITEMS,
+  SCORE_ANCHORS,
+  extractReviewApiError,
+  reviewsApi,
+  type AssignmentState,
+  type ExistingReviewSummary,
+  type ReviewChecks,
+  type ReviewDecision,
+  type SubmittedReviewResponse
+} from '@/api/reviews'
+import ReviewChip from '@/components/curation/ReviewChip.vue'
+import { Button } from '@/components/ui/button'
+
+const props = defineProps<{
+  association: Association
+  associations?: Association[]
+  existingReview?: ExistingReviewSummary | null
+  assignmentState?: AssignmentState | null
+  batchPosition?: number | null
+  batchTotal?: number | null
+}>()
+
+const emit = defineEmits<{
+  submitted: [SubmittedReviewResponse]
+  'select-association': [number]
+  reload: []
+}>()
+
+const SCORES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
+
+const DECISION_LABELS: Record<ReviewDecision, string> = {
+  release: 'Released',
+  release_minor_edits: 'Release after minor edits',
+  do_not_release: 'Do not release: discuss',
+  outside_expertise: 'Outside my expertise'
+}
+
+const emptyChecks = (): ReviewChecks => ({
+  entity: false,
+  evidence: false,
+  classification: false,
+  kidney_phenotype: false,
+  summary: false
+})
+
+const checks = reactive<ReviewChecks>(emptyChecks())
+const score = ref<number | null>(null)
+const comment = ref('')
+const submitting = ref(false)
+const errorMessage = ref<string | null>(null)
+const isConflict = ref(false)
+type Focusable = { focus: () => void }
+
+const commentRef = ref<Focusable | null>(null)
+const scoreButtons = ref<Array<Focusable | null>>([])
+
+let openedAt = Date.now()
+
+watch(
+  () => props.association.id,
+  () => {
+    Object.assign(checks, emptyChecks())
+    score.value = null
+    comment.value = ''
+    errorMessage.value = null
+    isConflict.value = false
+    openedAt = Date.now()
+  }
+)
+
+const showExistingSummary = computed(() =>
+  Boolean(
+    props.existingReview &&
+    (props.association.human_reviewed_at ||
+      props.association.review_state !== 'in_review' ||
+      (props.assignmentState && props.assignmentState !== 'assigned'))
+  )
+)
+
+const isClosedWithoutReview = computed(
+  () =>
+    !showExistingSummary.value &&
+    Boolean(props.assignmentState && props.assignmentState !== 'assigned')
+)
+
+const canRelease = computed(() => score.value !== null && score.value >= 7)
+
+function selectScore(value: number): void {
+  score.value = value
+  if (errorMessage.value === 'Please select an agreement score from 0 to 10.') {
+    errorMessage.value = null
+  }
+}
+
+function setScoreButtonRef(el: unknown, index: number): void {
+  scoreButtons.value[index] =
+    el && typeof (el as Focusable).focus === 'function' ? (el as Focusable) : null
+}
+
+function onScoreKeydown(event: KeyboardEvent, current: number): void {
+  let next: number | null = null
+  if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+    next = Math.min(10, current + 1)
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+    next = Math.max(0, current - 1)
+  } else if (event.key === 'Home') {
+    next = 0
+  } else if (event.key === 'End') {
+    next = 10
+  }
+  if (next === null) return
+  event.preventDefault()
+  selectScore(next)
+  void nextTick(() => {
+    scoreButtons.value[next]?.focus()
+  })
+}
+
+async function submit(decision: ReviewDecision): Promise<void> {
+  if (submitting.value) return
+  errorMessage.value = null
+  isConflict.value = false
+
+  if (decision === 'release' && !canRelease.value) return
+
+  if (decision !== 'release' && !comment.value.trim()) {
+    errorMessage.value = 'Please add a comment before submitting this decision.'
+    commentRef.value?.focus()
+    return
+  }
+
+  if (
+    (decision === 'release_minor_edits' || decision === 'do_not_release') &&
+    score.value === null
+  ) {
+    errorMessage.value = 'Please select an agreement score from 0 to 10.'
+    return
+  }
+
+  submitting.value = true
+  try {
+    const timeSpentSeconds = Math.max(0, Math.round((Date.now() - openedAt) / 1000))
+    const response = await reviewsApi.submitReview(props.association.id, {
+      expected_updated_at: props.association.updated_at,
+      checks: { ...checks },
+      score: score.value,
+      decision,
+      comment: comment.value.trim() || null,
+      time_spent_seconds: timeSpentSeconds
+    })
+    emit('submitted', response)
+  } catch (err: unknown) {
+    const apiErr = err as {
+      response?: { status?: number; data?: { detail?: string; error?: { detail?: string } } }
+    }
+    if (apiErr.response?.status === 409) {
+      isConflict.value = true
+      errorMessage.value =
+        'This record changed since you loaded it. Reload the record before submitting your review.'
+    } else {
+      errorMessage.value = extractReviewApiError(
+        err,
+        'Could not submit your review. Please try again.'
+      )
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+</script>
+
+<template>
+  <aside
+    aria-label="Your review"
+    class="space-y-5 rounded-xl border border-border bg-card p-5 lg:sticky lg:top-18"
+  >
+    <div class="space-y-0.5">
+      <h2 class="text-lg font-semibold">Your review</h2>
+      <p class="text-xs text-muted-foreground tabular-nums">
+        Updated {{ association.updated_at.slice(0, 10) }}
+      </p>
+    </div>
+
+    <div v-if="associations && associations.length > 1" class="space-y-1.5">
+      <p class="text-xs font-medium text-muted-foreground">Associations for this gene</p>
+      <div class="flex flex-col gap-1.5">
+        <button
+          v-for="item in associations"
+          :key="item.id"
+          type="button"
+          :aria-current="item.id === association.id ? 'true' : undefined"
+          :class="[
+            'flex min-h-11 w-full flex-col items-start gap-1 rounded-md border px-3 py-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            item.id === association.id
+              ? 'border-primary bg-info-subtle text-foreground'
+              : 'border-border bg-card text-foreground hover:bg-muted'
+          ]"
+          @click="emit('select-association', item.id)"
+        >
+          <span class="font-medium [overflow-wrap:anywhere]">{{ item.disease_name }}</span>
+          <ReviewChip :record="item" />
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="showExistingSummary && existingReview"
+      data-testid="existing-review-summary"
+      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm"
+    >
+      <p class="font-semibold text-foreground">{{ DECISION_LABELS[existingReview.decision] }}</p>
+      <p v-if="existingReview.score !== null" class="text-foreground">
+        <strong class="tabular-nums">{{ existingReview.score }}/10</strong> ·
+        {{ SCORE_ANCHORS[existingReview.score] }}
+      </p>
+      <p v-if="existingReview.comment" class="whitespace-pre-line text-muted-foreground">
+        {{ existingReview.comment }}
+      </p>
+      <p class="text-xs text-muted-foreground tabular-nums">
+        Submitted {{ existingReview.created_at.slice(0, 10) }}
+      </p>
+    </div>
+
+    <div
+      v-else-if="isClosedWithoutReview"
+      class="rounded-lg border border-border bg-muted p-3.5 text-sm text-muted-foreground"
+    >
+      {{
+        assignmentState === 'declined'
+          ? 'This gene was returned to the pool as outside your expertise.'
+          : 'This assignment is complete.'
+      }}
+    </div>
+
+    <template v-else>
+      <fieldset class="m-0 space-y-2 border-0 p-0">
+        <legend class="mb-2 text-sm font-semibold">Checks</legend>
+        <label
+          v-for="item in REVIEW_CHECK_ITEMS"
+          :key="item.key"
+          class="flex min-h-6 cursor-pointer items-start gap-2.5 text-sm leading-snug"
+        >
+          <input
+            v-model="checks[item.key]"
+            type="checkbox"
+            class="mt-0.5 size-4 shrink-0 cursor-pointer rounded-xs accent-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          />
+          <span>{{ item.label }}</span>
+        </label>
+      </fieldset>
+
+      <fieldset class="m-0 space-y-2 border-0 p-0">
+        <legend class="mb-2 text-sm font-semibold">Agreement with the AI record</legend>
+        <div role="radiogroup" aria-label="Agreement from 0 to 10" class="grid grid-cols-11 gap-1">
+          <button
+            v-for="n in SCORES"
+            :key="n"
+            :ref="el => setScoreButtonRef(el, n)"
+            type="button"
+            role="radio"
+            :aria-checked="score === n ? 'true' : 'false'"
+            :tabindex="score === n || (score === null && n === 0) ? 0 : -1"
+            :class="[
+              'h-9 rounded-md border text-sm font-medium tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              score === n
+                ? 'border-primary bg-primary text-primary-foreground'
+                : 'border-input bg-card text-foreground hover:bg-muted'
+            ]"
+            @click="selectScore(n)"
+            @keydown="onScoreKeydown($event, n)"
+          >
+            {{ n }}
+          </button>
+        </div>
+        <div class="flex justify-between text-xs text-muted-foreground">
+          <span>0 wrong entity</span>
+          <span>10 fully agree</span>
+        </div>
+        <p v-if="score !== null" class="text-sm" aria-live="polite">
+          <strong class="tabular-nums">{{ score }}/10</strong> · {{ SCORE_ANCHORS[score] }}
+        </p>
+        <p v-else class="text-sm text-muted-foreground">Select a score from 0 to 10</p>
+      </fieldset>
+
+      <div class="space-y-1.5">
+        <label for="review-comment" class="block text-sm font-semibold">Comment</label>
+        <textarea
+          id="review-comment"
+          ref="commentRef"
+          v-model="comment"
+          rows="3"
+          placeholder="Name the evidence row or sentence you mean"
+          class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+        />
+      </div>
+
+      <div
+        v-if="errorMessage"
+        role="alert"
+        class="space-y-2 rounded-md border border-danger/40 bg-danger-subtle px-3 py-2 text-sm text-danger"
+      >
+        <p>{{ errorMessage }}</p>
+        <Button v-if="isConflict" type="button" variant="outline" size="sm" @click="emit('reload')">
+          Reload record
+        </Button>
+      </div>
+
+      <div class="space-y-2">
+        <h3 class="text-sm font-semibold">Decision</h3>
+        <Button
+          type="button"
+          class="min-h-11 w-full"
+          :disabled="!canRelease || submitting"
+          @click="submit('release')"
+        >
+          <CircleCheck class="size-4" aria-hidden="true" />
+          {{ canRelease ? 'Release' : 'Release (needs 7 or more)' }}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          class="min-h-11 w-full"
+          :disabled="submitting"
+          @click="submit('release_minor_edits')"
+        >
+          Release after minor edits
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          class="min-h-11 w-full border-warning/40 text-warning hover:bg-warning-subtle hover:text-warning"
+          :disabled="submitting"
+          @click="submit('do_not_release')"
+        >
+          <MessageSquare class="size-4" aria-hidden="true" />
+          Do not release: discuss
+        </Button>
+        <p class="text-xs text-muted-foreground">
+          Anything but Release needs a comment. Do not release marks the record as under expert
+          discussion.
+        </p>
+        <button
+          type="button"
+          class="min-h-11 w-full cursor-pointer rounded-md text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="submitting"
+          @click="submit('outside_expertise')"
+        >
+          Outside my expertise
+        </button>
+      </div>
+    </template>
+  </aside>
+</template>

@@ -19,11 +19,23 @@ vi.mock('@/api/genes', () => ({
   }
 }))
 
+vi.mock('@/api/reviews', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/reviews')>()),
+  reviewsApi: {
+    getGeneContext: vi.fn(),
+    submitReview: vi.fn(),
+    getOpenCount: vi.fn().mockResolvedValue(0)
+  }
+}))
+
 import { curationApi, type Association } from '@/api/curation'
+import { reviewsApi } from '@/api/reviews'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useAuthStore } from '@/stores/auth'
 import CuratedGene from '@/views/CuratedGene.vue'
 
 const api = vi.mocked(curationApi)
+const mockReviewsApi = vi.mocked(reviewsApi)
 const RECORD = {
   id: 1,
   gene_id: 1,
@@ -45,15 +57,32 @@ const RECORD = {
   published_at: '2026-10-31T00:00:00Z'
 } as Association
 
-const mountFor = async (symbol: string) => {
+const mountFor = async (symbol: string, role?: 'reviewer' | 'admin' | 'curator') => {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:rest(.*)', component: { render: () => null } }]
   })
+  const pinia = createPinia()
+  if (role) {
+    const auth = useAuthStore(pinia)
+    auth.accessToken = 'test-token'
+    auth.user = {
+      id: 9,
+      username: 'expert',
+      email: 'expert@example.org',
+      full_name: 'E. Cornec-Le Gall',
+      role,
+      is_active: true,
+      is_verified: true,
+      permissions: [],
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z'
+    }
+  }
   const wrapper = mount(
     { render: () => h(TooltipProvider, () => h(CuratedGene, { symbol })) },
     {
-      global: { plugins: [router, createPinia(), createHead()] }
+      global: { plugins: [router, pinia, createHead()] }
     }
   )
   await flushPromises()
@@ -102,5 +131,39 @@ describe('CuratedGene', () => {
     api.listPublished.mockResolvedValue({ data: [], meta: { total: 0, limit: 100, offset: 0 } })
     const w = await mountFor('PKD1')
     expect(w.text()).toContain('No published expert-reviewed associations for PKD1.')
+  })
+
+  it('does not call getGeneContext for public visitors', async () => {
+    api.listPublished.mockResolvedValue({
+      data: [RECORD],
+      meta: { total: 1, limit: 100, offset: 0 }
+    })
+    const w = await mountFor('CLDN10')
+    expect(mockReviewsApi.getGeneContext).not.toHaveBeenCalled()
+    expect(w.find('aside[aria-label="Your review"]').exists()).toBe(false)
+  })
+
+  it('shows ReviewPanel, batch header, and My reviews breadcrumb for an assigned reviewer', async () => {
+    api.listPublished.mockResolvedValue({
+      data: [{ ...RECORD, approval_kind: 'ai', review_state: 'in_review' }],
+      meta: { total: 1, limit: 100, offset: 0 }
+    })
+    mockReviewsApi.getGeneContext.mockResolvedValue({
+      assigned: true,
+      assignment_id: 12,
+      batch_number: 1,
+      batch_position: 4,
+      batch_total: 10,
+      clinical_group: 'cyst_cilio',
+      assignment_state: 'assigned',
+      reviews_by_association: {}
+    })
+
+    const w = await mountFor('CLDN10', 'reviewer')
+    expect(mockReviewsApi.getGeneContext).toHaveBeenCalledWith('CLDN10')
+    expect(w.find('aside[aria-label="Your review"]').exists()).toBe(true)
+    expect(w.text()).toContain('Gene 4 of 10 in your batch · 1 association to review')
+    expect(w.find('a[href="/reviews"]').text()).toBe('My reviews')
+    expect(w.text()).toContain('Back to my reviews')
   })
 })
