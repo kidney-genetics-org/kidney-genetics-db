@@ -134,6 +134,12 @@ const SECTIONS = [
     '/admin/gene-curator-import'
   ],
   [
+    'expertReview',
+    'Expert Review',
+    'Track AI curation review progress, assign batches and invite reviewers',
+    '/admin/review'
+  ],
+  [
     'releases',
     'Data Releases',
     'Create, publish and export CalVer data releases',

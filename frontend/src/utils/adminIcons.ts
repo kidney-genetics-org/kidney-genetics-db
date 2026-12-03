@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   Users,
   HandHelping,
+  ClipboardCheck,
   MemoryStick,
   FileText,
   Settings,
@@ -42,6 +43,7 @@ export const ADMIN_ICONS: Record<string, Component> = {
   // User management
   users: Users,
   volunteers: HandHelping,
+  expertReview: ClipboardCheck,
 
   // System management
   cache: MemoryStick,

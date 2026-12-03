@@ -227,6 +227,9 @@ export interface Association extends AssociationDetails {
   approval_model?: string | null
   human_reviewed_at?: string | null
   human_reviewer_name?: string | null
+  human_reviewer_orcid?: string | null
+  human_reviewer_affiliation?: string | null
+  review_state?: 'in_review' | 'changes_requested' | 'under_discussion' | null
   /** List responses only (#539): the gene's published associations */
   gene_association_count?: number | null
   /** List responses only (#539): other genes whose published susceptibility records name the

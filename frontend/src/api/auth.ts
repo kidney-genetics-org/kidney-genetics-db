@@ -60,6 +60,19 @@ export const getCurrentUser = async (): Promise<User> => {
 }
 
 /**
+ * Update the current user's public credit preferences (ORCID, affiliation, consent)
+ */
+export const updateProfile = async (updates: {
+  orcid?: string | null
+  affiliation?: string | null
+  display_consent?: boolean
+}): Promise<User> => {
+  const response = await apiClient.patch<User>('/api/auth/me', updates)
+
+  return response.data
+}
+
+/**
  * Refresh access token using HttpOnly cookie
  */
 export const refreshToken = async (): Promise<RefreshResponse> => {
@@ -158,6 +171,7 @@ export default {
   login,
   logout,
   getCurrentUser,
+  updateProfile,
   refreshToken,
   requestPasswordReset,
   resetPassword,

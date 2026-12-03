@@ -41,6 +41,8 @@ export const useAuthStore = defineStore('auth', () => {
   const isAuthenticated = computed<boolean>(() => !!accessToken.value && !!user.value)
   const isAdmin = computed<boolean>(() => user.value?.role === 'admin')
   const isCurator = computed<boolean>(() => user.value?.role === 'curator' || isAdmin.value)
+  const isReviewer = computed<boolean>(() => user.value?.role === 'reviewer')
+  const canReview = computed<boolean>(() => isReviewer.value || isAdmin.value)
   const userRole = computed<UserRole | 'anonymous'>(() => user.value?.role ?? 'anonymous')
   const userPermissions = computed<string[]>(() => [])
 
@@ -345,6 +347,16 @@ export const useAuthStore = defineStore('auth', () => {
     window.addEventListener('auth:token-refreshed', _activeRefreshHandler)
   }
 
+  async function updateProfile(updates: {
+    orcid?: string | null
+    affiliation?: string | null
+    display_consent?: boolean
+  }): Promise<User> {
+    const updated = await authApi.updateProfile(updates)
+    user.value = updated
+    return updated
+  }
+
   // Return store properties and methods
   return {
     // State
@@ -358,6 +370,8 @@ export const useAuthStore = defineStore('auth', () => {
     isAuthenticated,
     isAdmin,
     isCurator,
+    isReviewer,
+    canReview,
     userRole,
     userPermissions,
     hasPermission,
@@ -367,6 +381,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     fetchCurrentUser,
+    updateProfile,
     initialize,
     initReady,
     requestPasswordReset,

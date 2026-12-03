@@ -14,6 +14,7 @@ declare module 'vue-router' {
     requiresAuth?: boolean
     requiresAdmin?: boolean
     requiresCurator?: boolean
+    requiresReviewer?: boolean
     title?: string
     description?: string
     noindex?: boolean
@@ -143,6 +144,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresCurator: true, title: 'Curation Reports', noindex: true }
   },
   {
+    path: '/reviews',
+    name: 'my-reviews',
+    component: () => import('../views/MyReviews.vue'),
+    meta: { requiresAuth: true, requiresReviewer: true, title: 'My reviews', noindex: true }
+  },
+  {
     path: '/login',
     name: 'login',
     component: () => import('../views/Login.vue'),
@@ -250,6 +257,12 @@ export const routes: RouteRecordRaw[] = [
     name: 'admin-gene-curator-import',
     component: () => import('../views/admin/AdminGeneCuratorImport.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Gene Curator Import', noindex: true }
+  },
+  {
+    path: '/admin/review',
+    name: 'admin-review',
+    component: () => import('../views/admin/AdminReview.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Expert review', noindex: true }
   },
   {
     // The FAQ is now the Questions section of About

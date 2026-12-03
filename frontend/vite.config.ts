@@ -41,6 +41,7 @@ export default defineConfig({
           !p.startsWith('/forgot-password') &&
           !p.startsWith('/reset-password') &&
           !p.startsWith('/curation') && // data loads client-side only
+          !p.startsWith('/reviews') && // reviewer queue is auth-gated client-only
           p !== '/faq' && // redirect to /about#faq (nginx 301)
           !p.includes(':')
       )

@@ -10,6 +10,7 @@ import {
   Bug,
   CircleCheck,
   CircleDashed,
+  CircleDot,
   CircleHelp,
   CircleMinus,
   CirclePause,
@@ -19,6 +20,8 @@ import {
   Globe,
   Info,
   LoaderCircle,
+  MessageSquare,
+  RotateCcw,
   Trash2,
   TriangleAlert
 } from 'lucide-vue-next'
@@ -50,10 +53,13 @@ export const STATUS: Record<string, StatusConfig> = {
   running: s('info', 'Running', LoaderCircle, true),
   processing: s('info', 'Processing', LoaderCircle, true),
   in_progress: s('info', 'In progress', LoaderCircle, true),
+  in_expert_review: s('info', 'In expert review', CircleDot),
   info: s('info', 'Info', Info),
   // warning / needs attention
   pending: s('warning', 'Pending', Clock),
+  under_expert_discussion: s('warning', 'Under expert discussion', MessageSquare),
   queued: s('neutral', 'Queued', Clock),
+  changes_requested: s('neutral', 'Changes requested', RotateCcw),
   paused: s('warning', 'Paused', CirclePause),
   warning: s('warning', 'Warning', TriangleAlert),
   degraded: s('warning', 'Degraded', TriangleAlert),
