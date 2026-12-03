@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.34.1] - 2026-12-03
+
+Backend and frontend 0.34.1; MCP server 1.0.1.
+
+### Security
+
+- **Backend**: Gated all `/api/admin/cache/*` GET routes and admin/curator stats routes behind `require_admin`/`require_curator`; removed unauthenticated dead `/api/admin/shadow-tests/*` endpoints; fixed `SQLSafeValidator.validate_column()` dot-prefix SQL injection bypass; stopped `/api/auth/refresh` from echoing `HttpOnly` refresh tokens in JSON and added rate limiting; guarded `bcrypt` >72-byte passwords; unified `X-Real-IP` extraction; ordered Starlette middleware so CORS and security headers wrap 429/500 responses.
+- **MCP**: Hardened `allowlist.py` and `resolve.py` against path traversal, query/fragment injection, and unvalidated symbols; wired `known_tools` and capped `_tool_buckets` in `RateLimiter` to prevent OOM DoS via bogus tool names.
+- **Frontend**: Replaced D3 `.html()` and `innerHTML` sinks across visualizations with DOM construction; escaped JSON-LD `<script>` tags in `useJsonLd.ts` and `generate-gene-pages.ts`; redacted query tokens in client logs and sanitized `Error` objects; reused OWASP CSV escaping across duplicate exporters; hardened redirect validation (`safeRedirectPath`).
+- **Containers & Scrapers**: Fixed `backend/Dockerfile` `/usr/local/lib/python3*/ensurepip` removal and removed Chromium `--disable-web-security` from `scrapers/diagnostics/providers/mayo_clinic.py`.
+
+### Fixed
+
+- **Scientific pipelines**: Fixed MouseMine MPO/MGI bulk zygosity via PathQuery `ONE OF`; preserved 5'→3' strand-aware Ensembl GTF exon numbering and skipped `_PAR_Y` overwrites; fixed ClinVar `Pathogenic/Likely pathogenic` counting and labeling; fixed `GET /api/statistics/summary` `single_source_genes` count; preserved `0.0` gene and release scores; made HPO ingestion fail closed on API errors; fixed PubTator 429/5xx retries and hyphenated symbols; fixed PanelApp keyword filtering and pagination; prevented Descartes/Ensembl/HPO dataset outages from looping per-gene fallbacks; fixed `aggregate.py` HPO/panel/literature fields and orphan curation pruning; synced literature scraper HGNC lookups and DOCX/PDF filters.
+- **Backend stability & performance**: Offloaded heavy sync DB/CPU/bcrypt/export paths off the single `uvicorn` event loop; fixed `/health` to return HTTP 503 on DB outage without leaking error internals; fixed `CacheService` L2 DataFrame/falsy/`default=str`/`bytes` round-trips and key invalidation; added Alembic migration `0030` indexing `system_logs` and wired `LogMaintenance`; fixed `BackupService` direct `pg_dump`/`pg_restore` and session lifecycles; released `ReleaseService` transactions before Zenodo uploads; bounded `EventBus` queue and fanned out WebSocket broadcasts with timeouts.
+- **Frontend & Nginx**: Set nginx HTML `Cache-Control` to `no-cache` with reload-loop cooldown and raised `/api/` proxy timeouts to `180s`; added single-flight 401 refresh and Pinia token sync; fixed WebSocket reconnect lifecycle, NGL/WebGL/mmCIF leaks, virtualized 3D variant list scroll reset, rAF-throttled D3 zoom, `UpSetChart` stale-filter race, `GeneTable` source/`min_count` handling, `NetworkGraph` tab retention, `wildcardMatcher` ReDoS, and admin dialog/pagination resets.
+- **MCP & Infra**: Fixed `search_genes` descending `sort="-evidence_score"` and `min_count`/`max_count` validation, closed `ApiClient` on shutdown, fixed sub-1-rps Redis rate limiting, and aligned `docker-compose*.yml`, `Makefile`, and `.github/workflows/cd.yml` (#617).
+
 ## [0.34.0] - 2026-11-26
 
 Backend and frontend 0.34.0; MCP server 1.0.0.
