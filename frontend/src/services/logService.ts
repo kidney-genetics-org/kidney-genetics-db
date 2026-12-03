@@ -6,7 +6,7 @@
  */
 
 import { config } from '@/config'
-import { sanitizeLogEntry } from '@/utils/logSanitizer'
+import { sanitizeLogEntry, sanitizeUrl } from '@/utils/logSanitizer'
 import type { LogEntry, LogLevel as LogLevelType } from '@/types/log'
 
 /**
@@ -149,13 +149,13 @@ export class LogService {
       data: sanitized.data,
       correlationId: this.correlationId,
       metadata: this.metadata,
-      url: window.location.href,
+      url: sanitizeUrl(window.location.href),
       userAgent: navigator.userAgent
     }
 
     // Echo to console if enabled (development)
     if (this.consoleEcho) {
-      this._consoleEcho(level, message, data)
+      this._consoleEcho(level, sanitized.message, sanitized.data)
     }
 
     // Add to store if available
@@ -199,7 +199,7 @@ export class LogService {
         typeof entry.data === 'object' && entry.data !== null
           ? ((entry.data as Record<string, unknown>).stack ?? undefined)
           : undefined,
-      url: window.location.href,
+      url: sanitizeUrl(window.location.href),
       user_agent: navigator.userAgent,
       context: entry.data
     })
@@ -421,7 +421,7 @@ export class LogService {
     return {
       exportedAt: new Date().toISOString(),
       environment: import.meta.env.MODE,
-      url: window.location.href,
+      url: sanitizeUrl(window.location.href),
       userAgent: navigator.userAgent,
       configuration: {
         maxEntries: this.maxEntries,

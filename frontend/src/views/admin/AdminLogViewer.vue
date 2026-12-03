@@ -113,10 +113,10 @@
           </div>
           <div class="md:col-span-5 space-y-2">
             <Label>Search</Label>
-            <Input v-model="searchQuery" placeholder="Search logs..." @keyup.enter="loadLogs" />
+            <Input v-model="searchQuery" placeholder="Search logs..." @keyup.enter="applyFilters" />
           </div>
           <div class="md:col-span-4 flex items-end gap-2 justify-end">
-            <Button size="sm" :disabled="loading" @click="loadLogs">
+            <Button size="sm" :disabled="loading" @click="applyFilters">
               <Filter class="size-4 mr-1" />
               Apply Filters
             </Button>
@@ -823,6 +823,11 @@ const loadStats = async () => {
   }
 }
 
+const applyFilters = () => {
+  currentPage.value = 1
+  loadLogs()
+}
+
 const clearFilters = () => {
   filters.value = {
     level: null,
@@ -847,6 +852,7 @@ const applySorting = () => {
     source: 'source'
   }
   sortBy.value = [{ key: fieldMap[field] || field, order }]
+  currentPage.value = 1
   loadLogs()
 }
 

@@ -19,7 +19,11 @@ class DistributionHandler(ABC):
 
     @abstractmethod
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         """
         Get distribution data and metadata for a source.
@@ -34,7 +38,11 @@ class DiagnosticPanelsHandler(DistributionHandler):
     """Provider count distribution for DiagnosticPanels - shows histogram of genes by provider count"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating provider count distribution", source="DiagnosticPanels")
 
@@ -54,7 +62,8 @@ class DiagnosticPanelsHandler(DistributionHandler):
                 ) provider_counts
                 GROUP BY provider_count
                 ORDER BY provider_count
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         metadata = {
@@ -77,7 +86,11 @@ class ClinGenHandler(DistributionHandler):
     """Classification distribution for ClinGen"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating classification distribution", source="ClinGen")
 
@@ -108,7 +121,8 @@ class ClinGenHandler(DistributionHandler):
                         WHEN 'Refuted' THEN 6
                         ELSE 7
                     END
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         total_genes = sum(row[1] for row in distribution_data)
@@ -133,7 +147,11 @@ class GenCCHandler(DistributionHandler):
     """Classification distribution for GenCC"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating classification distribution", source="GenCC")
 
@@ -167,7 +185,8 @@ class GenCCHandler(DistributionHandler):
                         WHEN 'No Known Disease Relationship' THEN 7
                         ELSE 8
                     END
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         total_genes = sum(row[1] for row in distribution_data)
@@ -192,7 +211,11 @@ class HPOHandler(DistributionHandler):
     """HPO term count distribution for HPO"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating HPO term count distribution", source="HPO")
 
@@ -220,7 +243,8 @@ class HPOHandler(DistributionHandler):
                 FROM hpo_term_counts
                 GROUP BY 1
                 ORDER BY MIN(hpo_term_count)
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         total_genes = sum(row[1] for row in distribution_data)
@@ -245,7 +269,11 @@ class PanelAppHandler(DistributionHandler):
     """Panel count distribution for PanelApp"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating panel distribution", source="PanelApp")
 
@@ -264,7 +292,8 @@ class PanelAppHandler(DistributionHandler):
                 ) panel_counts
                 GROUP BY panel_count
                 ORDER BY panel_count
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         metadata = {
@@ -280,7 +309,11 @@ class PubTatorHandler(DistributionHandler):
     """Publication count distribution for PubTator"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating publication distribution", source="PubTator")
 
@@ -299,7 +332,8 @@ class PubTatorHandler(DistributionHandler):
                 ) pub_counts
                 GROUP BY pub_count
                 ORDER BY pub_count
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         metadata = {
@@ -317,7 +351,11 @@ class LiteratureHandler(DistributionHandler):
     """Publication count distribution for Literature"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_info("Calculating publication distribution", source="Literature")
 
@@ -336,7 +374,8 @@ class LiteratureHandler(DistributionHandler):
                 ) pub_counts
                 GROUP BY pub_count
                 ORDER BY pub_count
-            """)
+            """),
+            params or {},
         ).fetchall()
 
         metadata = {
@@ -354,7 +393,11 @@ class DefaultHandler(DistributionHandler):
     """Default handler for sources without specific logic"""
 
     def get_distribution(
-        self, db: Session, join_clause: str, filter_clause: str
+        self,
+        db: Session,
+        join_clause: str,
+        filter_clause: str,
+        params: dict[str, Any] | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         logger.sync_warning("Using default handler - no specific distribution logic")
         return [], {"note": "No distribution available"}

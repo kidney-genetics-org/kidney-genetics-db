@@ -321,6 +321,71 @@ class TestGTFParsing:
 
         assert data["PKD1"]["description"] is None
 
+    def test_parse_minus_strand_preserves_gtf_exon_numbers(self, tmp_path: Path) -> None:
+        """Negative-strand genes (TP53) preserve biological 5'->3' GTF exon_number."""
+        source = _make_source()
+        gtf_file = _create_gtf_file(tmp_path)
+
+        data = source.parse_bulk_file(gtf_file)
+        exons = data["TP53"]["canonical_transcript"]["exons"]
+
+        # Sorted by genomic start ascending, so exon 2 (7676594) comes before exon 1 (7687377)
+        assert [e["start"] for e in exons] == [7676594, 7687377]
+        assert [e["exon_number"] for e in exons] == [2, 1]
+        assert [e["exon_id"] for e in exons] == ["ENSE00003725258", "ENSE00003723991"]
+
+    def test_parse_minus_strand_fallback_exon_numbers_when_missing(self, tmp_path: Path) -> None:
+        """When GTF omits exon_number, minus-strand exons number descending by genomic start."""
+        gtf_content = (
+            "17\tensembl\tgene\t1000\t5000\t.\t-\t.\t"
+            'gene_id "ENSG00000141510"; gene_name "TP53"; gene_biotype "protein_coding";\n'
+            "17\tensembl\ttranscript\t1000\t5000\t.\t-\t.\t"
+            'gene_id "ENSG00000141510"; transcript_id "ENST00000269305"; gene_name "TP53"; '
+            'transcript_name "TP53-201"; transcript_biotype "protein_coding"; tag "MANE_Select";\n'
+            "17\tensembl\texon\t4000\t5000\t.\t-\t.\t"
+            'gene_id "ENSG00000141510"; transcript_id "ENST00000269305"; exon_id "E1";\n'
+            "17\tensembl\texon\t1000\t2000\t.\t-\t.\t"
+            'gene_id "ENSG00000141510"; transcript_id "ENST00000269305"; exon_id "E2";\n'
+            "17\tensembl\tCDS\t1000\t2000\t.\t-\t0\t"
+            'gene_id "ENSG00000141510"; transcript_id "ENST00000269305";\n'
+        )
+        source = _make_source()
+        gtf_file = _create_gtf_file(tmp_path, content=gtf_content)
+
+        data = source.parse_bulk_file(gtf_file)
+        exons = data["TP53"]["canonical_transcript"]["exons"]
+
+        assert [e["start"] for e in exons] == [1000, 4000]
+        assert [e["exon_number"] for e in exons] == [2, 1]
+
+    def test_parse_skips_par_y_entries(self, tmp_path: Path) -> None:
+        """_PAR_Y duplicate loci on chrY do not overwrite primary chrX entries."""
+        gtf_content = (
+            "X\tensembl\tgene\t1000\t2000\t.\t+\t.\t"
+            'gene_id "ENSG00000169084"; gene_name "DHRSX"; gene_biotype "protein_coding";\n'
+            "X\tensembl\ttranscript\t1000\t2000\t.\t+\t.\t"
+            'gene_id "ENSG00000169084"; transcript_id "ENST00000334651"; gene_name "DHRSX"; '
+            'transcript_name "DHRSX-201"; transcript_biotype "protein_coding"; tag "MANE_Select";\n'
+            "X\tensembl\texon\t1000\t1500\t.\t+\t.\t"
+            'gene_id "ENSG00000169084"; transcript_id "ENST00000334651"; exon_number "1"; exon_id "EX1";\n'
+            "Y\tensembl\tgene\t9000\t9500\t.\t+\t.\t"
+            'gene_id "ENSG00000169084_PAR_Y"; gene_name "DHRSX"; gene_biotype "protein_coding";\n'
+            "Y\tensembl\ttranscript\t9000\t9500\t.\t+\t.\t"
+            'gene_id "ENSG00000169084_PAR_Y"; transcript_id "ENST00000334651_PAR_Y"; gene_name "DHRSX"; '
+            'transcript_name "DHRSX-201"; transcript_biotype "protein_coding"; tag "MANE_Select";\n'
+            "Y\tensembl\texon\t9000\t9500\t.\t+\t.\t"
+            'gene_id "ENSG00000169084_PAR_Y"; transcript_id "ENST00000334651_PAR_Y"; exon_number "1"; exon_id "EY1";\n'
+        )
+        source = _make_source()
+        gtf_file = _create_gtf_file(tmp_path, content=gtf_content)
+
+        data = source.parse_bulk_file(gtf_file)
+
+        assert data["DHRSX"]["chromosome"] == "X"
+        assert data["DHRSX"]["gene_id"] == "ENSG00000169084"
+        assert data["DHRSX"]["transcript_count"] == 1
+        assert data["DHRSX"]["canonical_transcript"]["transcript_id"] == "ENST00000334651"
+
 
 # ===========================================================================
 # Tests: Canonical transcript selection

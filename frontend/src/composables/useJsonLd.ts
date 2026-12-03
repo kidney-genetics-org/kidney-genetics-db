@@ -13,6 +13,19 @@ const SITE_URL = (import.meta.env.VITE_SITE_URL as string) || 'https://kidney-ge
 const SITE_NAME = 'Kidney Genetics Database'
 
 /**
+ * Serialize JSON-LD safely for embedding inside a <script> tag.
+ * Escapes HTML-significant characters and JS line separators to \uXXXX.
+ */
+export function serializeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+}
+
+/**
  * Inject a JSON-LD script block into <head>.
  * Accepts a static object or a reactive getter for dynamic schemas.
  */
@@ -26,7 +39,7 @@ export function useJsonLd(schema: MaybeRefOrGetter<Record<string, unknown>>) {
         script: [
           {
             type: 'application/ld+json',
-            innerHTML: JSON.stringify(resolved)
+            innerHTML: serializeJsonLd(resolved)
           }
         ]
       })
@@ -141,15 +154,17 @@ export function getGeneSchema(gene: {
     sameAs.push(`https://www.uniprot.org/uniprot/${gene.uniprot_id}`)
   }
 
+  const encodedSymbol = encodeURIComponent(gene.approved_symbol)
+
   return {
     '@context': 'https://schema.org',
     '@type': 'Gene',
     'dct:conformsTo': 'https://bioschemas.org/profiles/Gene/1.0-RELEASE',
-    '@id': `${SITE_URL}/genes/${gene.approved_symbol}`,
+    '@id': `${SITE_URL}/genes/${encodedSymbol}`,
     name: gene.approved_symbol,
     ...(gene.approved_name ? { description: gene.approved_name } : {}),
     identifier: gene.hgnc_id ?? gene.approved_symbol,
-    url: `${SITE_URL}/genes/${gene.approved_symbol}`,
+    url: `${SITE_URL}/genes/${encodedSymbol}`,
     ...(gene.aliases?.length ? { alternateName: gene.aliases } : {}),
     sameAs,
     taxonomicRange: {

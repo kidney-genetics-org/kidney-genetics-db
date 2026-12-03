@@ -2,6 +2,7 @@
 Authentication endpoints for user login, registration, and token management
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from typing import Any
@@ -15,7 +16,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.email import email_enabled, send_email
 from app.core.logging import get_logger
-from app.core.rate_limit import LIMIT_AUTH_LOGIN, LIMIT_AUTH_REGISTER, limiter
+from app.core.rate_limit import LIMIT_AUTH_LOGIN, LIMIT_AUTH_REFRESH, LIMIT_AUTH_REGISTER, limiter
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -46,8 +47,9 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
-# OAuth2 scheme for token extraction
+# OAuth2 schemes for token extraction
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
 # Dependency to get current user from token
@@ -104,7 +106,7 @@ def _dummy_hash() -> str:
 
 # Optional dependency - returns None if no auth
 async def get_current_user_optional(
-    token: str | None = Depends(oauth2_scheme), db: Session = Depends(get_db)
+    token: str | None = Depends(oauth2_scheme_optional), db: Session = Depends(get_db)
 ) -> User | None:
     """Get current user if authenticated, None otherwise"""
     if not token:
@@ -144,9 +146,8 @@ async def login(
     )
 
     # One bcrypt check every time, so timing shows neither unknown names nor locks (#374)
-    password_ok = verify_password(
-        form_data.password, user.hashed_password if user else _dummy_hash()
-    )
+    target_hash = user.hashed_password if user else await asyncio.to_thread(_dummy_hash)
+    password_ok = await asyncio.to_thread(verify_password, form_data.password, target_hash)
     # While locked every answer is a wrong password: guesses neither count nor tell (#374).
     # ponytail: anyone can still lock a known account for ACCOUNT_LOCKOUT_MINUTES; per-IP
     # throttling (LIMIT_AUTH_LOGIN) is what bounds guessing. Key the lock per IP if that bites.
@@ -218,8 +219,10 @@ async def login(
 
 
 @router.post("/refresh", response_model=Token)
+@limiter.limit(LIMIT_AUTH_REFRESH)
 async def refresh_token(
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """
@@ -268,7 +271,6 @@ async def refresh_token(
 
     return {
         "access_token": access_token,
-        "refresh_token": token,  # Keep same refresh token
         "token_type": "bearer",
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     }
@@ -373,7 +375,7 @@ async def reset_password(
         )
 
     # Update password
-    user.hashed_password = get_password_hash(body.new_password)
+    user.hashed_password = await asyncio.to_thread(get_password_hash, body.new_password)
     user.refresh_token = None  # revoke existing sessions (#290)
     user.password_reset_token = None
     user.password_reset_expires = None
@@ -421,7 +423,9 @@ async def change_password(
     Change password for current user.
     """
     # Verify current password
-    if not verify_password(request.current_password, current_user.hashed_password):
+    if not await asyncio.to_thread(
+        verify_password, request.current_password, current_user.hashed_password
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect current password"
         )
@@ -435,7 +439,7 @@ async def change_password(
         )
 
     # Update password
-    current_user.hashed_password = get_password_hash(request.new_password)
+    current_user.hashed_password = await asyncio.to_thread(get_password_hash, request.new_password)
     current_user.refresh_token = None  # revoke existing sessions (#290)
     current_user.password_reset_token = None  # an older reset link must not undo it (#374)
     current_user.password_reset_expires = None
@@ -490,10 +494,11 @@ async def register_user(
         )
 
     # Create new user
+    hashed_password = await asyncio.to_thread(get_password_hash, user_data.password)
     new_user = User(
         email=user_data.email,
         username=user_data.username,
-        hashed_password=get_password_hash(user_data.password),
+        hashed_password=hashed_password,
         full_name=user_data.full_name,
         role=user_data.role,
         is_active=True,

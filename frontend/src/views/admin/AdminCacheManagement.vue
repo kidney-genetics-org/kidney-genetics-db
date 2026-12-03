@@ -65,6 +65,7 @@ const clearingNamespace = ref(null)
 const selectedNamespace = ref(null)
 const hitRateTrend = ref(null)
 const refreshInterval = ref(null)
+let warmTimeout = null
 
 // Column definitions for TanStack Table
 const NUM = 'text-right tabular-nums'
@@ -153,7 +154,7 @@ const loadStats = async () => {
     if (cacheStats.value.hit_rate !== undefined) {
       const oldRate = cacheStats.value.hit_rate
       const newRate = data.hit_rate
-      hitRateTrend.value = ((newRate - oldRate) / oldRate) * 100
+      hitRateTrend.value = oldRate > 0 ? ((newRate - oldRate) / oldRate) * 100 : null
     }
 
     cacheStats.value = data
@@ -219,7 +220,11 @@ const warmCache = async () => {
     await cacheApi.warmCache()
     toast.success('Cache warming initiated', { duration: 5000 })
     // Reload stats after warming
-    setTimeout(loadData, 2000)
+    if (warmTimeout) clearTimeout(warmTimeout)
+    warmTimeout = setTimeout(() => {
+      warmTimeout = null
+      loadData()
+    }, 2000)
   } catch (error) {
     window.logService.error('Failed to warm cache:', error)
     toast.error('Failed to warm cache', { duration: Infinity })
@@ -306,6 +311,10 @@ onMounted(() => {
 onUnmounted(() => {
   if (refreshInterval.value) {
     clearInterval(refreshInterval.value)
+  }
+  if (warmTimeout) {
+    clearTimeout(warmTimeout)
+    warmTimeout = null
   }
 })
 </script>

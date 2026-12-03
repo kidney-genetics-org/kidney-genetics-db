@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, h } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, h } from 'vue'
 import type { ColumnDef, SortingState, PaginationState } from '@tanstack/vue-table'
 import { useTable } from '@tanstack/vue-table'
 import { Info, EyeOff, Search, FilterX, RefreshCw } from 'lucide-vue-next'
@@ -55,6 +55,8 @@ interface FilterMetadata {
   total_sources?: number
   available_sources?: string[]
   score_range?: { min: number; max: number }
+  evidence_count?: { min?: number; max?: number }
+  hidden_zero_scores?: number
   active_filters?: Record<string, unknown>
 }
 
@@ -347,27 +349,19 @@ const table = useTable({
   }
 })
 
-// Parse URL parameters and apply to component state
+// Parse URL parameters and apply to component state (resetting absent params to defaults)
 const parseUrlParams = () => {
   const query = route.query
+  const defaultMaxCount = filterMeta.value?.evidence_count?.max || 7
 
-  if (query.page) {
-    const parsedPage = parseInt(query.page as string)
-    if (!isNaN(parsedPage) && parsedPage > 0) {
-      page.value = parsedPage
-    }
-  }
+  const parsedPage = query.page ? parseInt(query.page as string) : NaN
+  page.value = !isNaN(parsedPage) && parsedPage > 0 ? parsedPage : 1
 
-  if (query.per_page) {
-    const parsedPerPage = parseInt(query.per_page as string)
-    if (!isNaN(parsedPerPage) && itemsPerPageOptions.includes(parsedPerPage)) {
-      itemsPerPage.value = parsedPerPage
-    }
-  }
+  const parsedPerPage = query.per_page ? parseInt(query.per_page as string) : NaN
+  itemsPerPage.value =
+    !isNaN(parsedPerPage) && itemsPerPageOptions.includes(parsedPerPage) ? parsedPerPage : 10
 
-  if (query.search) {
-    search.value = query.search as string
-  }
+  search.value = (query.search as string) || ''
 
   if (query.sort_by && query.sort_order) {
     sortBy.value = [{ key: query.sort_by as string, order: query.sort_order as string }]
@@ -382,40 +376,38 @@ const parseUrlParams = () => {
       evidence_count_asc: 'count_asc'
     }
     sortOption.value = sortMap[`${query.sort_by}_${query.sort_order}`] || 'score_desc'
+  } else {
+    sortBy.value = [{ key: 'evidence_score', order: 'desc' }]
+    sortOption.value = 'score_desc'
   }
 
-  if (query.min_score) {
-    evidenceScoreRange.value[0] = parseInt(query.min_score as string) || 0
-  }
-  if (query.max_score) {
-    evidenceScoreRange.value[1] = parseInt(query.max_score as string) || 100
-  }
+  const parsedMinScore = query.min_score ? parseInt(query.min_score as string) : NaN
+  const parsedMaxScore = query.max_score ? parseInt(query.max_score as string) : NaN
+  evidenceScoreRange.value = [
+    !isNaN(parsedMinScore) ? parsedMinScore : 0,
+    !isNaN(parsedMaxScore) ? parsedMaxScore : 100
+  ]
 
-  if (query.min_count) {
-    evidenceCountRange.value[0] = parseInt(query.min_count as string) || 1
-  }
-  if (query.max_count) {
-    evidenceCountRange.value[1] = parseInt(query.max_count as string) || 7
-  }
+  const parsedMinCount = query.min_count ? parseInt(query.min_count as string) : NaN
+  const parsedMaxCount = query.max_count ? parseInt(query.max_count as string) : NaN
+  evidenceCountRange.value = [
+    !isNaN(parsedMinCount) ? parsedMinCount : 1,
+    !isNaN(parsedMaxCount) ? parsedMaxCount : defaultMaxCount
+  ]
 
-  if (query.source) {
-    selectedSources.value = [query.source as string]
-  }
+  selectedSources.value = query.source ? [query.source as string] : []
 
-  if (query.tier) {
-    selectedTiers.value = (query.tier as string)
-      .split(',')
-      .map(t => t.trim())
-      .filter(t => t)
-  }
+  selectedTiers.value = query.tier
+    ? (query.tier as string)
+        .split(',')
+        .map(t => t.trim())
+        .filter(t => t)
+    : []
 
-  if (query.neoplasia === 'only' || query.neoplasia === 'exclude') {
-    neoplasia.value = query.neoplasia
-  }
+  neoplasia.value =
+    query.neoplasia === 'only' || query.neoplasia === 'exclude' ? query.neoplasia : 'all'
 
-  if (query.show_zero_scores !== undefined) {
-    showZeroScoreGenes.value = query.show_zero_scores === 'true'
-  }
+  showZeroScoreGenes.value = query.show_zero_scores === 'true'
 }
 
 // Update URL with current state
@@ -436,7 +428,9 @@ const updateUrl = () => {
   if (evidenceScoreRange.value[0] > 0) query.min_score = evidenceScoreRange.value[0]
   if (evidenceScoreRange.value[1] < 100) query.max_score = evidenceScoreRange.value[1]
   if (evidenceCountRange.value[0] > 1) query.min_count = evidenceCountRange.value[0]
-  if (evidenceCountRange.value[1] < 7) query.max_count = evidenceCountRange.value[1]
+  if (evidenceCountRange.value[1] < (filterMeta.value?.evidence_count?.max || 7)) {
+    query.max_count = evidenceCountRange.value[1]
+  }
   if (selectedSources.value.length > 0) query.source = selectedSources.value[0]
   if (selectedTiers.value.length > 0) query.tier = selectedTiers.value.join(',')
   if (showZeroScoreGenes.value) query.show_zero_scores = 'true'
@@ -488,6 +482,7 @@ const loadGenes = async (): Promise<void> => {
     totalItems.value = response.total
 
     if (response.meta && response.meta.filters) {
+      const hadFilterMeta = !!filterMeta.value
       filterMeta.value = response.meta.filters
 
       if (response.meta.filters.available_sources) {
@@ -497,8 +492,11 @@ const loadGenes = async (): Promise<void> => {
         }))
       }
 
-      if (response.meta.filters.evidence_count?.max && !filterMeta.value) {
-        evidenceCountRange.value = [1, response.meta.filters.evidence_count.max]
+      if (!hadFilterMeta && !route.query.max_count && response.meta.filters.evidence_count?.max) {
+        evidenceCountRange.value = [
+          evidenceCountRange.value[0],
+          response.meta.filters.evidence_count.max
+        ]
       }
     }
   } catch (error) {
@@ -546,7 +544,8 @@ const toggleZeroScore = (val: boolean) => {
   loadGenes()
 }
 
-let searchTimeout: ReturnType<typeof setTimeout>
+let searchTimeout: ReturnType<typeof setTimeout> | undefined
+let navigationTimeout: ReturnType<typeof setTimeout> | undefined
 const debouncedSearch = () => {
   clearTimeout(searchTimeout)
   searchTimeout = setTimeout(() => {
@@ -589,14 +588,9 @@ const clearTiers = () => {
   loadGenes()
 }
 
-// Source toggle helper
+// Source toggle helper (single-select, matching backend's single filter[source] parameter)
 const toggleSource = (source: string) => {
-  const idx = selectedSources.value.indexOf(source)
-  if (idx >= 0) {
-    selectedSources.value = selectedSources.value.filter(s => s !== source)
-  } else {
-    selectedSources.value = [...selectedSources.value, source]
-  }
+  selectedSources.value = selectedSources.value[0] === source ? [] : [source]
   page.value = 1
   updateUrl()
   loadGenes()
@@ -622,7 +616,8 @@ watch(
       isNavigating.value = true
       parseUrlParams()
       loadGenes().then(() => {
-        setTimeout(() => {
+        clearTimeout(navigationTimeout)
+        navigationTimeout = setTimeout(() => {
           isNavigating.value = false
         }, 100)
       })
@@ -638,6 +633,11 @@ onMounted(async () => {
   await loadGenes()
   await new Promise(resolve => setTimeout(resolve, 100))
   isInitializing.value = false
+})
+
+onUnmounted(() => {
+  clearTimeout(searchTimeout)
+  clearTimeout(navigationTimeout)
 })
 </script>
 

@@ -405,16 +405,21 @@ class GeneAccumulator:
         # "Conflicting classifications of pathogenicity" is not pathogenic (#440)
         if "pathogenic" in classification and "conflicting" not in classification:
             is_pathogenic = True
-            if "likely" in classification:
+            if "pathogenic/likely" in classification:
+                self.pathogenic_count += 1
+            elif "likely" in classification:
                 self.likely_pathogenic_count += 1
             elif "/" not in classification:
-                self.pathogenic_count += 1
-            elif "pathogenic/likely pathogenic" in classification:
                 self.pathogenic_count += 1
 
         # --- Category label for detail dicts ---
         if is_pathogenic:
-            category = "likely_pathogenic" if "likely" in classification else "pathogenic"
+            if "pathogenic/likely" in classification:
+                category = "pathogenic"
+            elif "likely" in classification:
+                category = "likely_pathogenic"
+            else:
+                category = "pathogenic"
         elif "benign" in classification:
             category = "likely_benign" if "likely" in classification else "benign"
         elif "uncertain" in classification or "vus" in classification:

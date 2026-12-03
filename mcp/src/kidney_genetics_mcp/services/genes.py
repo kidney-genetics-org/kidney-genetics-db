@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..config import get_settings
 from ..contract import (
     EVIDENCE_GROUP_VALUES,
     EVIDENCE_TIER_VALUES,
@@ -179,6 +179,8 @@ async def search_genes(
     group: str | None = None,
     min_score: float | None = None,
     max_score: float | None = None,
+    min_count: int | None = None,
+    max_count: int | None = None,
     source: str | None = None,
     sort: str | None = None,
     page: int = 1,
@@ -204,6 +206,8 @@ async def search_genes(
             :data:`EVIDENCE_GROUP_VALUES` member).
         min_score: Minimum evidence score (0–100) → ``filter[min_score]``.
         max_score: Maximum evidence score (0–100) → ``filter[max_score]``.
+        min_count: Minimum contributing source count → ``filter[min_count]``.
+        max_count: Maximum contributing source count → ``filter[max_count]``.
         source: Restrict to genes with evidence from this source →
             ``filter[source]``.
         sort: Sort field (a :data:`GENE_SORT_FIELD_VALUES` member, optionally
@@ -228,6 +232,24 @@ async def search_genes(
     if sort is not None:
         bare = sort[1:] if sort.startswith("-") else sort
         _validate_enum(bare, _VALID_SORT, "sort")
+    if min_count is not None and min_count < 0:
+        raise invalid_input(
+            "min_count must be greater than or equal to 0",
+            field="min_count",
+            hint="provide a non-negative integer for min_count",
+        )
+    if max_count is not None and max_count < 0:
+        raise invalid_input(
+            "max_count must be greater than or equal to 0",
+            field="max_count",
+            hint="provide a non-negative integer for max_count",
+        )
+    if min_count is not None and max_count is not None and min_count > max_count:
+        raise invalid_input(
+            "min_count must be less than or equal to max_count",
+            field="min_count",
+            hint="ensure min_count <= max_count",
+        )
 
     params: dict[str, Any] = {
         "page[number]": page,
@@ -243,6 +265,10 @@ async def search_genes(
         params["filter[min_score]"] = min_score
     if max_score is not None:
         params["filter[max_score]"] = max_score
+    if min_count is not None:
+        params["filter[min_count]"] = min_count
+    if max_count is not None:
+        params["filter[max_count]"] = max_count
     if source is not None:
         params["filter[source]"] = source
     if sort is not None:
@@ -270,7 +296,7 @@ async def search_genes(
     }
 
     # Enforce the advertised char budget on the (potentially large) hit list.
-    max_chars = Settings().mode_char_budgets.get(response_mode, 12000)
+    max_chars = get_settings().mode_char_budgets.get(response_mode, 12000)
     result, dropped = apply_budget(result, max_chars)
     if dropped is not None:
         result["_dropped"] = dropped

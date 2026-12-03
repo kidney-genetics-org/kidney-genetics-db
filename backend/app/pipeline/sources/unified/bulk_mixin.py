@@ -36,10 +36,21 @@ def gunzip_to_sibling(path: Path, overwrite: bool = True) -> Path:
     if path.suffix != ".gz":
         return path
     decompressed = path.with_suffix("")
-    if overwrite or not decompressed.exists():
+    needs_decompress = (
+        overwrite
+        or not decompressed.exists()
+        or decompressed.stat().st_mtime < path.stat().st_mtime
+    )
+    if needs_decompress:
         logger.sync_info("Decompressing bulk file", src=str(path), dest=str(decompressed))
-        with gzip.open(path, "rb") as f_in, open(decompressed, "wb") as f_out:
-            shutil.copyfileobj(f_in, f_out)
+        tmp_path = decompressed.with_suffix(decompressed.suffix + ".tmp")
+        try:
+            with gzip.open(path, "rb") as f_in, open(tmp_path, "wb") as f_out:
+                shutil.copyfileobj(f_in, f_out)
+            tmp_path.replace(decompressed)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
     return decompressed
 
 
@@ -70,9 +81,8 @@ class BulkDataSourceMixin:
     async def download_bulk_file(self, force: bool = False) -> Path:
         """Download and locally cache a bulk file from *bulk_file_url*.
 
-        Uses a SHA-256 hash of the URL as part of the cache filename so
-        different URLs never collide.  Re-downloads only when the local
-        copy is stale or *force* is ``True``.
+        Delegates to :meth:`download_bulk_file_streaming` so all bulk downloads
+        use chunked streaming, retries, Content-Length validation, and atomic rename.
 
         Args:
             force: Re-download even if the cache is fresh.
@@ -80,35 +90,7 @@ class BulkDataSourceMixin:
         Returns:
             Path to the locally cached file.
         """
-        cache_path = self._bulk_cache_path()
-        self.bulk_cache_dir.mkdir(parents=True, exist_ok=True)
-
-        if not force and self._is_bulk_cache_fresh(cache_path):
-            logger.sync_debug(
-                "Bulk cache is fresh, skipping download",
-                url=self.bulk_file_url,
-                path=str(cache_path),
-            )
-            return cache_path
-
-        logger.sync_info(
-            "Downloading bulk file",
-            url=self.bulk_file_url,
-            dest=str(cache_path),
-        )
-
-        async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
-            response = await client.get(self.bulk_file_url)
-            response.raise_for_status()
-            cache_path.write_bytes(response.content)
-
-        logger.sync_info(
-            "Bulk file downloaded",
-            url=self.bulk_file_url,
-            size_bytes=cache_path.stat().st_size,
-        )
-        self._write_bulk_meta(cache_path)
-        return cache_path
+        return await self.download_bulk_file_streaming(force=force)
 
     # Maximum retries for streaming downloads
     bulk_download_max_retries: int = 3

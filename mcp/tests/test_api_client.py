@@ -98,6 +98,38 @@ async def test_500_maps_to_upstream_unavailable() -> None:
         await client.aclose()
 
 
+@respx.mock
+async def test_302_redirect_maps_to_upstream_unavailable() -> None:
+    respx.get(f"{_BASE}/api/statistics/summary").mock(
+        return_value=httpx.Response(302, headers={"Location": "http://other.example"})
+    )
+    client = ApiClient(base_url=_BASE)
+    try:
+        with pytest.raises(McpToolError) as exc:
+            await client.get("/api/statistics/summary")
+        assert exc.value.code == "upstream_unavailable"
+        assert "other.example" not in exc.value.message
+    finally:
+        await client.aclose()
+
+
+@respx.mock
+async def test_non_json_200_maps_to_upstream_unavailable() -> None:
+    respx.get(f"{_BASE}/api/statistics/summary").mock(
+        return_value=httpx.Response(
+            200, text="<html>maintenance</html>", headers={"Content-Type": "text/html"}
+        )
+    )
+    client = ApiClient(base_url=_BASE)
+    try:
+        with pytest.raises(McpToolError) as exc:
+            await client.get("/api/statistics/summary")
+        assert exc.value.code == "upstream_unavailable"
+        assert "maintenance" not in exc.value.message
+    finally:
+        await client.aclose()
+
+
 async def test_disallowed_path_raises_permission_error() -> None:
     client = ApiClient(base_url=_BASE)
     try:

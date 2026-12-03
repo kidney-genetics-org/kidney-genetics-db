@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..config import get_settings
 from ..contract._generated_paths import ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS
 from .errors import McpToolError
 from .shaping import apply_budget, sample_with_signal
@@ -155,7 +155,7 @@ async def get_interaction_partners(
     if signal:
         result["_meta"] = signal
 
-    settings = Settings()
+    settings = get_settings()
     max_chars = min(settings.mode_char_budgets.get(response_mode, 12000), _HARD_CAP)
     result, dropped = apply_budget(result, max_chars, keep_min=1)
     if dropped is not None:

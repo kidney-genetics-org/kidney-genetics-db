@@ -1,13 +1,9 @@
 import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { clinicalGroupText, type Association } from '@/api/curation'
+import { csvCell } from '@/utils/csv'
 
-const csvCell = (value: unknown): string => {
-  const s = String(value ?? '')
-  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
-}
-
-/** Rows of cells (first row = headers) to RFC 4180 CSV */
+/** Rows of cells (first row = headers) to RFC 4180 CSV with formula-injection protection */
 export const toCsv = (rows: unknown[][]): string =>
   rows.map(r => r.map(csvCell).join(',')).join('\n')
 

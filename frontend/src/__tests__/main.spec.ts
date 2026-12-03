@@ -10,9 +10,11 @@ import { RouterView } from 'vue-router'
 
 vi.mock('@/App.vue', () => ({ default: defineComponent({ render: () => h(RouterView) }) }))
 
-vi.mock('@/router', () => {
+vi.mock('@/router', async importOriginal => {
+  const { safeRedirectPath } = await importOriginal<typeof import('@/router')>()
   const page = (text: string) => defineComponent({ render: () => h('p', text) })
   return {
+    safeRedirectPath,
     routes: [
       { path: '/', component: page('home') },
       { path: '/login', component: page('login') },

@@ -74,7 +74,7 @@ import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import { Download, ZoomIn, ZoomOut, SearchX } from 'lucide-vue-next'
 import { useAppTheme } from '@/composables/useAppTheme'
 import { Button } from '@/components/ui/button'
-import { pointer, select, selectAll } from 'd3-selection'
+import { pointer, select } from 'd3-selection'
 import { scaleLinear } from 'd3-scale'
 import { axisBottom } from 'd3-axis'
 import { zoom, zoomIdentity } from 'd3-zoom'
@@ -87,11 +87,19 @@ import {
   featureColor,
   significanceColor
 } from '@/components/gene/variantColors'
+import {
+  buildVariantTooltip as createVariantTooltip,
+  makeEl
+} from '@/components/gene/variantTooltip'
 import { formatP } from '@/utils/stats/sentences'
 
 const { isDark } = useAppTheme()
 const chartContainer = ref(null)
 let resizeObserver = null
+let zoomRafId = null
+let resizeRafId = null
+const clipId = `protein-clip-${Math.random().toString(36).slice(2, 8)}`
+const scanClipId = `${clipId}-scan`
 
 const {
   show: showTooltip,
@@ -140,7 +148,6 @@ const selectedClassifications = ref(['pathogenic', 'likely_pathogenic'])
 const selectedEffects = ref(['truncating', 'missense', 'inframe', 'splice_region'])
 
 // Zoom state
-const zoomDomain = ref([0, 0]) // Current visible domain [start, end]
 const zoomLevel = ref(1) // Current zoom level (1 = no zoom)
 const isZoomed = computed(() => zoomLevel.value > 1.01)
 const canZoomIn = computed(() => zoomLevel.value < 20)
@@ -177,6 +184,27 @@ const filteredVariants = computed(() => {
     variants = variants.filter(v => selectedEffects.value.includes(v.effect_category))
   }
   return variants
+})
+
+// Pre-group variants by position so zoom frames never re-group or re-sort
+const LOLLIPOP_RADIUS = 4
+const variantsByPosition = computed(() => {
+  if (!hasVariants.value || filteredVariants.value.length === 0) return []
+  const byPos = new Map()
+  for (const variant of filteredVariants.value) {
+    const pos = variant.position
+    let list = byPos.get(pos)
+    if (!list) {
+      list = []
+      byPos.set(pos, list)
+    }
+    list.push(variant)
+  }
+  return [...byPos.entries()].map(([position, variants]) => {
+    const count = variants.length
+    const radius = count > 1 ? LOLLIPOP_RADIUS + Math.min(Math.log2(count) * 2, 5) : LOLLIPOP_RADIUS
+    return { position: Number(position), variants, lead: variants[0], count, radius }
+  })
 })
 
 // Get domains from UniProt data
@@ -262,53 +290,56 @@ const resetZoom = () => {
   svg.transition().duration(300).call(zoomBehavior.transform, zoomIdentity)
 }
 
-// Build variant tooltip content (for both hover and pinned)
-const buildVariantTooltip = (variants, position, isPinned = false) => {
-  const count = variants.length
-  const firstVariant = variants[0]
-  const color = c(significanceColor(firstVariant.category))
-
-  let tooltipContent = `
-    <div style="font-weight: 600; margin-bottom: 4px;">
-      Position ${position}
-    </div>
-  `
-
-  if (count > 1) {
-    tooltipContent += `<div style="margin-bottom: 4px;"><strong>${count} variant${count > 1 ? 's' : ''} at this position</strong></div>`
-  }
-
-  // Show all variants if pinned, otherwise limit to 3
-  const displayVariants = isPinned ? variants : variants.slice(0, 3)
-
-  displayVariants.forEach(v => {
-    const variantEffectColor = c(effectColor(v.effect_category))
-    const clinvarId = v.accession ? v.accession.replace('VCV', '').replace(/^0+/, '') : ''
-
-    tooltipContent += `
-      <div style="border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); padding-top: 6px; margin-top: 6px;">
-        <div style="font-weight: 600;">${v.protein_change || 'Unknown'}</div>
-        ${v.cdna_change ? `<div style="font-size: 11px; opacity: 0.75;">${v.cdna_change}</div>` : ''}
-        <div style="font-size: 11px; margin-top: 2px;">
-          <span style="font-weight: 500;"><span style="display: inline-block; width: 8px; height: 8px; border-radius: 9999px; margin-right: 4px; background: ${color};"></span>${v.classification || 'Unknown'}</span>
-          <span style="margin-left: 8px;"><span style="display: inline-block; width: 8px; height: 8px; border-radius: 9999px; margin-right: 4px; background: ${variantEffectColor};"></span>${v.effect_category || 'other'}</span>
-        </div>
-        <div style="font-size: 10px; opacity: 0.75; margin-top: 2px;">
-          ${v.review_status || ''} ${clinvarId ? '•' : ''}
-          ${clinvarId ? `<a href="https://www.ncbi.nlm.nih.gov/clinvar/variation/${clinvarId}/" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: underline;">${v.accession}</a>` : ''}
-        </div>
-      </div>
-    `
+// Build variant tooltip content as safe DOM nodes (for both hover and pinned)
+const buildVariantTooltip = (variants, position, pinned = false) =>
+  createVariantTooltip(variants, {
+    title: `Position ${position}`,
+    subtitle: variants.length > 1 ? `${variants.length} variants at this position` : undefined,
+    pinned,
+    resolveColor: c,
+    formatEffect: v => v.effect_category || 'other'
   })
 
-  if (!isPinned && count > 3) {
-    tooltipContent += `<div style="font-size: 11px; opacity: 0.75; margin-top: 6px; font-style: italic;">Click to see all ${count} variants</div>`
+const buildDomainTooltip = domain => {
+  const frag = document.createDocumentFragment()
+  frag.append(makeEl('div', 'font-weight: 600; margin-bottom: 4px;', domain.type || 'Feature'))
+
+  const addRow = (label, value) => {
+    const row = document.createElement('div')
+    row.append(makeEl('strong', '', `${label}: `), document.createTextNode(String(value)))
+    frag.append(row)
+  }
+  addRow('Description', domain.description || 'N/A')
+  addRow('Position', `${domain.start} - ${domain.end}`)
+  addRow('Length', `${domain.length} aa`)
+
+  if (domain.type === 'Domain' && props.uniprotData.pfam_refs) {
+    const pfam = props.uniprotData.pfam_refs.find(
+      p => domain.description && p.entry_name && domain.description.includes(p.entry_name)
+    )
+    if (pfam?.id) {
+      const linkRow = makeEl('div', 'margin-top: 4px;')
+      const link = makeEl(
+        'a',
+        'color: inherit; text-decoration: underline;',
+        `View in Pfam (${pfam.id})`
+      )
+      link.href = `https://www.ebi.ac.uk/interpro/entry/pfam/${encodeURIComponent(pfam.id)}`
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      linkRow.append(link)
+      frag.append(linkRow)
+    }
   }
 
-  return tooltipContent
+  return frag
 }
 
 const renderChart = () => {
+  if (zoomRafId !== null) {
+    window.cancelAnimationFrame(zoomRafId)
+    zoomRafId = null
+  }
   if (!chartContainer.value || !props.uniprotData) {
     return
   }
@@ -347,11 +378,6 @@ const renderChart = () => {
   // Get protein length
   const proteinLength = props.uniprotData.length || 1
 
-  // Initialize zoom domain if not set
-  if (zoomDomain.value[0] === 0 && zoomDomain.value[1] === 0) {
-    zoomDomain.value = [0, proteinLength]
-  }
-
   // Create SVG
   const svgHeight = containerHeight + (showTrack.value ? TRACK_H : 0)
   const scanRegions = props.scan?.regions ?? []
@@ -369,7 +395,7 @@ const renderChart = () => {
   svg
     .append('defs')
     .append('clipPath')
-    .attr('id', 'protein-clip')
+    .attr('id', clipId)
     .append('rect')
     .attr('x', 0)
     .attr('y', -lollipopHeight - 20)
@@ -379,13 +405,14 @@ const renderChart = () => {
   const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`)
 
   // Create main content group with clip path
-  const contentGroup = g.append('g').attr('clip-path', 'url(#protein-clip)')
+  const contentGroup = g.append('g').attr('clip-path', `url(#${clipId})`)
 
   // Create scales
   const xScale = scaleLinear().domain([0, proteinLength]).range([0, width])
 
   // Create a zoom scale that can be transformed
-  let xScaleZoomed = xScale.copy()
+  let xScaleZoomed =
+    currentTransform !== zoomIdentity ? currentTransform.rescaleX(xScale) : xScale.copy()
 
   // Draw title
   svg
@@ -405,7 +432,7 @@ const renderChart = () => {
   const backboneY = height / 2
   const backboneHeight = 8
 
-  contentGroup
+  const backboneRect = contentGroup
     .append('rect')
     .attr('class', 'backbone')
     .attr('x', 0)
@@ -415,192 +442,150 @@ const renderChart = () => {
     .attr('fill', colors.backbone)
     .attr('rx', 4)
 
-  // Draw domains
+  // Create domains once; zoom only updates x/width
   const domainHeight = 30
   const domainsGroup = contentGroup.append('g').attr('class', 'domains-group')
 
-  const drawDomains = scale => {
-    domainsGroup.selectAll('*').remove()
+  const domainRects = domainsGroup
+    .selectAll('rect')
+    .data(domains.value)
+    .enter()
+    .append('rect')
+    .attr('y', backboneY - domainHeight / 2)
+    .attr('height', domainHeight)
+    .attr('fill', d => c(featureColor(d.type)))
+    .attr('rx', 4)
+    .attr('stroke', colors.text)
+    .attr('stroke-opacity', 0.25)
+    .attr('stroke-width', 1)
+    .style('cursor', 'pointer')
+    .on('mouseover', function (event, domain) {
+      if (isPinned.value) return
 
-    domains.value.forEach(domain => {
-      const x = scale(domain.start)
-      const domainWidth = Math.max(scale(domain.end) - scale(domain.start), 4)
-      const color = c(featureColor(domain.type))
+      select(this)
+        .transition()
+        .duration(150)
+        .attr('fill-opacity', 0.8)
+        .attr('y', backboneY - domainHeight / 2 - 3)
+        .attr('height', domainHeight + 6)
 
-      // Skip if outside visible area
-      if (x + domainWidth < 0 || x > width) return
-
-      // Domain rectangle
-      const domainRect = domainsGroup
-        .append('rect')
-        .attr('x', x)
-        .attr('y', backboneY - domainHeight / 2)
-        .attr('width', domainWidth)
-        .attr('height', domainHeight)
-        .attr('fill', color)
-        .attr('rx', 4)
-        .attr('stroke', colors.text)
-        .attr('stroke-opacity', 0.25)
-        .attr('stroke-width', 1)
-        .style('cursor', 'pointer')
-
-      // Hover effects
-      domainRect
-        .on('mouseover', function (event) {
-          if (isPinned.value) return
-
-          select(this)
-            .transition()
-            .duration(150)
-            .attr('fill-opacity', 0.8)
-            .attr('y', backboneY - domainHeight / 2 - 3)
-            .attr('height', domainHeight + 6)
-
-          // Build Pfam link if available
-          let pfamLink = ''
-          if (domain.type === 'Domain' && props.uniprotData.pfam_refs) {
-            const pfam = props.uniprotData.pfam_refs.find(
-              p => domain.description && p.entry_name && domain.description.includes(p.entry_name)
-            )
-            if (pfam) {
-              pfamLink = `<div style="margin-top: 4px;">
-                <a href="https://www.ebi.ac.uk/interpro/entry/pfam/${pfam.id}" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: underline;">
-                  View in Pfam (${pfam.id})
-                </a>
-              </div>`
-            }
-          }
-
-          showTooltip(
-            event,
-            `
-            <div style="font-weight: 600; margin-bottom: 4px;">
-              ${domain.type}
-            </div>
-            <div><strong>Description:</strong> ${domain.description || 'N/A'}</div>
-            <div><strong>Position:</strong> ${domain.start} - ${domain.end}</div>
-            <div><strong>Length:</strong> ${domain.length} aa</div>
-            ${pfamLink}
-          `
-          )
-        })
-        .on('mouseout', function () {
-          select(this)
-            .transition()
-            .duration(150)
-            .attr('fill', color)
-            .attr('y', backboneY - domainHeight / 2)
-            .attr('height', domainHeight)
-
-          hideTooltip()
-        })
+      showTooltip(event, buildDomainTooltip(domain))
     })
+    .on('mouseout', function (_event, domain) {
+      select(this)
+        .transition()
+        .duration(150)
+        .attr('fill', c(featureColor(domain.type)))
+        .attr('fill-opacity', 1)
+        .attr('y', backboneY - domainHeight / 2)
+        .attr('height', domainHeight)
+
+      hideTooltip()
+    })
+
+  const updateDomains = scale => {
+    domainRects
+      .attr('x', d => scale(d.start))
+      .attr('width', d => Math.max(scale(d.end) - scale(d.start), 4))
+      .style('display', d => {
+        const x = scale(d.start)
+        const w = Math.max(scale(d.end) - x, 4)
+        return x + w < 0 || x > width ? 'none' : null
+      })
   }
 
-  // Draw lollipops for ClinVar variants
+  // Create lollipops once; zoom only updates x coordinates
   const lollipopGroup = contentGroup.append('g').attr('class', 'lollipop-group')
   const lollipopBaseY = backboneY - domainHeight / 2 - 5
-  const lollipopRadius = 4
   const lollipopStalkHeight = 40
+  const lollipopData = variantsByPosition.value
 
-  const drawLollipops = scale => {
-    lollipopGroup.selectAll('*').remove()
+  const lollipopStalks = lollipopGroup
+    .selectAll('line')
+    .data(lollipopData)
+    .enter()
+    .append('line')
+    .attr('y1', lollipopBaseY)
+    .attr('y2', lollipopBaseY - lollipopStalkHeight)
+    .attr('stroke', d => getVariantColor(d.lead))
+    .attr('stroke-width', 1.5)
+    .attr('stroke-opacity', 0.7)
 
-    if (!hasVariants.value || filteredVariants.value.length === 0) return
+  const lollipopHeads = lollipopGroup
+    .selectAll('circle')
+    .data(lollipopData)
+    .enter()
+    .append('circle')
+    .attr('cy', d => lollipopBaseY - lollipopStalkHeight - d.radius)
+    .attr('r', d => d.radius)
+    .attr('fill', d => getVariantColor(d.lead))
+    .attr('stroke', colors.background)
+    .attr('stroke-width', 1)
+    .style('cursor', 'pointer')
+    .on('mouseover', function (event, d) {
+      if (isPinned.value) return
 
-    // Group variants by position to handle overlaps
-    const variantsByPosition = {}
-    filteredVariants.value.forEach(variant => {
-      const pos = variant.position
-      if (!variantsByPosition[pos]) {
-        variantsByPosition[pos] = []
-      }
-      variantsByPosition[pos].push(variant)
+      select(this)
+        .transition()
+        .duration(150)
+        .attr('r', d.radius + 2)
+        .attr('stroke-width', 2)
+
+      showTooltip(event, buildVariantTooltip(d.variants, d.position, false))
+    })
+    .on('mouseout', function (_event, d) {
+      select(this).transition().duration(150).attr('r', d.radius).attr('stroke-width', 1)
+
+      hideTooltip()
+    })
+    .on('click', function (event, d) {
+      event.stopPropagation()
+
+      select(this)
+        .transition()
+        .duration(150)
+        .attr('r', d.radius + 3)
+        .attr('stroke-width', 2)
+
+      // Pin tooltip with full variant list
+      pinTooltip(event, buildVariantTooltip(d.variants, d.position, true))
     })
 
-    // Draw each lollipop
-    Object.entries(variantsByPosition).forEach(([position, variants]) => {
-      const x = scale(parseInt(position))
+  const updateLollipops = scale => {
+    lollipopStalks
+      .attr('x1', d => scale(d.position))
+      .attr('x2', d => scale(d.position))
+      .style('display', d => {
+        const x = scale(d.position)
+        return x < -10 || x > width + 10 ? 'none' : null
+      })
 
-      // Skip if outside visible area
-      if (x < -10 || x > width + 10) return
-
-      const variant = variants[0]
-      const color = getVariantColor(variant)
-      const count = variants.length
-
-      // Stalk line
-      lollipopGroup
-        .append('line')
-        .attr('x1', x)
-        .attr('y1', lollipopBaseY)
-        .attr('x2', x)
-        .attr('y2', lollipopBaseY - lollipopStalkHeight)
-        .attr('stroke', color)
-        .attr('stroke-width', 1.5)
-        .attr('stroke-opacity', 0.7)
-
-      // Lollipop head (larger if multiple variants)
-      const radius = count > 1 ? lollipopRadius + Math.min(Math.log2(count) * 2, 5) : lollipopRadius
-
-      const lollipopHead = lollipopGroup
-        .append('circle')
-        .attr('cx', x)
-        .attr('cy', lollipopBaseY - lollipopStalkHeight - radius)
-        .attr('r', radius)
-        .attr('fill', color)
-        .attr('stroke', colors.background)
-        .attr('stroke-width', 1)
-        .style('cursor', 'pointer')
-
-      // Hover effects for lollipop
-      lollipopHead
-        .on('mouseover', function (event) {
-          if (isPinned.value) return
-
-          select(this)
-            .transition()
-            .duration(150)
-            .attr('r', radius + 2)
-            .attr('stroke-width', 2)
-
-          showTooltip(event, buildVariantTooltip(variants, position, false))
-        })
-        .on('mouseout', function () {
-          select(this).transition().duration(150).attr('r', radius).attr('stroke-width', 1)
-
-          hideTooltip()
-        })
-        .on('click', function (event) {
-          event.stopPropagation()
-
-          select(this)
-            .transition()
-            .duration(150)
-            .attr('r', radius + 3)
-            .attr('stroke-width', 2)
-
-          // Pin tooltip with full variant list
-          pinTooltip(event, buildVariantTooltip(variants, position, true))
-        })
-    })
+    lollipopHeads
+      .attr('cx', d => scale(d.position))
+      .style('display', d => {
+        const x = scale(d.position)
+        return x < -10 || x > width + 10 ? 'none' : null
+      })
   }
 
   // Draw axis at bottom
   const axisY = height + 5
-  const xAxis = axisBottom(xScale)
-    .ticks(Math.min(10, Math.floor(width / 80)))
-    .tickFormat(d => d)
+  const tickCount = Math.min(10, Math.floor(width / 80))
 
   const axisGroup = g
     .append('g')
     .attr('class', 'x-axis')
     .attr('transform', `translate(0, ${axisY})`)
-    .call(xAxis)
 
-  axisGroup.selectAll('text').style('font-size', '10px').style('fill', colors.text)
-
-  axisGroup.selectAll('.domain, line').style('stroke', colors.text).style('opacity', 0.5)
+  const updateAxis = scale => {
+    axisGroup.call(
+      axisBottom(scale)
+        .ticks(tickCount)
+        .tickFormat(d => d)
+    )
+    axisGroup.selectAll('text').style('font-size', '10px').style('fill', colors.text)
+    axisGroup.selectAll('.domain, line').style('stroke', colors.text).style('opacity', 0.5)
+  }
 
   // Axis label
   svg
@@ -647,20 +632,23 @@ const renderChart = () => {
   const muted = c('var(--muted-foreground)')
   const bandTop = backboneY - domainHeight / 2 - lollipopHeight - 14
   const bandBottom = backboneY + domainHeight / 2 + 6
-  const band = (group, scale, r, y, h) =>
-    group
-      .append('rect')
-      .attr('x', scale(r.start - 0.5))
-      .attr('y', y)
-      .attr('width', Math.max(scale(r.end + 0.5) - scale(r.start - 0.5), 2))
-      .attr('height', h)
-      .attr('fill', meaning)
-      .attr('fill-opacity', 0.08)
-  const drawBands = scale => {
-    bandsGroup.selectAll('*').remove()
-    scanRegions.forEach(r => band(bandsGroup, scale, r, bandTop, bandBottom - bandTop))
+  const bandRects = bandsGroup
+    .selectAll('rect')
+    .data(scanRegions)
+    .enter()
+    .append('rect')
+    .attr('y', bandTop)
+    .attr('height', bandBottom - bandTop)
+    .attr('fill', meaning)
+    .attr('fill-opacity', 0.08)
+
+  const updateBands = scale => {
+    bandRects
+      .attr('x', r => scale(r.start - 0.5))
+      .attr('width', r => Math.max(scale(r.end + 0.5) - scale(r.start - 0.5), 2))
   }
-  let drawScan = () => {}
+
+  let updateScan = () => {}
   if (showTrack.value) {
     const trackTop = containerHeight + TRACK_GAP
     const track = svg.append('g').attr('transform', `translate(${margin.left},${trackTop})`)
@@ -729,15 +717,34 @@ const renderChart = () => {
       svg
         .select('defs')
         .append('clipPath')
-        .attr('id', 'protein-scan-clip')
+        .attr('id', scanClipId)
         .append('rect')
         .attr('x', 0)
         .attr('y', -2)
         .attr('width', width)
         .attr('height', TRACK_PLOT + 4)
-      const trackContent = track.append('g').attr('clip-path', 'url(#protein-scan-clip)')
+      const trackContent = track.append('g').attr('clip-path', `url(#${scanClipId})`)
       const windows = props.scan.windows
-      const yOf = w => yScale(Math.min(yCap, -Math.log10(w.adjP)))
+      const yCoords = windows.map(w => yScale(Math.min(yCap, -Math.log10(w.adjP))).toFixed(1))
+      const scanBandRects = trackContent
+        .selectAll('rect')
+        .data(scanRegions)
+        .enter()
+        .append('rect')
+        .attr('y', 0)
+        .attr('height', TRACK_PLOT)
+        .attr('fill', meaning)
+        .attr('fill-opacity', 0.08)
+      const scanAreaPath = trackContent
+        .append('path')
+        .attr('fill', meaning)
+        .attr('fill-opacity', 0.1)
+      const scanLinePath = trackContent
+        .append('path')
+        .attr('fill', 'none')
+        .attr('stroke', meaning)
+        .attr('stroke-width', 2)
+        .attr('stroke-linejoin', 'round')
       const crosshair = track
         .append('line')
         .attr('y1', 0)
@@ -745,25 +752,16 @@ const renderChart = () => {
         .attr('stroke', colors.text)
         .attr('stroke-opacity', 0.5)
         .style('display', 'none')
-      drawScan = scale => {
-        trackContent.selectAll('*').remove()
-        scanRegions.forEach(r => band(trackContent, scale, r, 0, TRACK_PLOT))
+      updateScan = scale => {
+        scanBandRects
+          .attr('x', r => scale(r.start - 0.5))
+          .attr('width', r => Math.max(scale(r.end + 0.5) - scale(r.start - 0.5), 2))
         if (!windows.length) return
-        const pts = windows.map(w => `${scale(w.centre).toFixed(1)},${yOf(w).toFixed(1)}`)
+        const pts = windows.map((w, i) => `${scale(w.centre).toFixed(1)},${yCoords[i]}`)
         const x0 = scale(windows[0].centre).toFixed(1)
         const x1 = scale(windows[windows.length - 1].centre).toFixed(1)
-        trackContent
-          .append('path')
-          .attr('d', `M${x0},${TRACK_PLOT}L${pts.join('L')}L${x1},${TRACK_PLOT}Z`)
-          .attr('fill', meaning)
-          .attr('fill-opacity', 0.1)
-        trackContent
-          .append('path')
-          .attr('d', `M${pts.join('L')}`)
-          .attr('fill', 'none')
-          .attr('stroke', meaning)
-          .attr('stroke-width', 2)
-          .attr('stroke-linejoin', 'round')
+        scanAreaPath.attr('d', `M${x0},${TRACK_PLOT}L${pts.join('L')}L${x1},${TRACK_PLOT}Z`)
+        scanLinePath.attr('d', `M${pts.join('L')}`)
       }
       track
         .append('rect')
@@ -802,11 +800,17 @@ const renderChart = () => {
     }
   }
 
-  // Initial draw
-  drawBands(xScaleZoomed)
-  drawScan(xScaleZoomed)
-  drawDomains(xScaleZoomed)
-  drawLollipops(xScaleZoomed)
+  const updatePlot = scale => {
+    updateBands(scale)
+    updateScan(scale)
+    updateDomains(scale)
+    updateLollipops(scale)
+    updateAxis(scale)
+    backboneRect.attr('x', scale(0)).attr('width', scale(proteinLength) - scale(0))
+  }
+
+  // Initial synchronous draw
+  updatePlot(xScaleZoomed)
 
   // Setup zoom behavior
   zoomBehavior = zoom()
@@ -822,28 +826,15 @@ const renderChart = () => {
     .on('zoom', event => {
       currentTransform = event.transform
       xScaleZoomed = event.transform.rescaleX(xScale)
-
-      // Update zoom state
       zoomLevel.value = event.transform.k
-      zoomDomain.value = xScaleZoomed.domain()
-
-      // Redraw with new scale
-      drawBands(xScaleZoomed)
-      drawScan(xScaleZoomed)
       scanTip.value = null
-      drawDomains(xScaleZoomed)
-      drawLollipops(xScaleZoomed)
 
-      // Update axis
-      axisGroup.call(axisBottom(xScaleZoomed).ticks(Math.min(10, Math.floor(width / 80))))
-      axisGroup.selectAll('text').style('font-size', '10px').style('fill', colors.text)
-      axisGroup.selectAll('.domain, line').style('stroke', colors.text).style('opacity', 0.5)
-
-      // Update backbone width
-      contentGroup
-        .select('.backbone')
-        .attr('x', xScaleZoomed(0))
-        .attr('width', xScaleZoomed(proteinLength) - xScaleZoomed(0))
+      if (zoomRafId === null) {
+        zoomRafId = window.requestAnimationFrame(() => {
+          zoomRafId = null
+          updatePlot(xScaleZoomed)
+        })
+      }
     })
 
   // Apply zoom to SVG
@@ -852,13 +843,22 @@ const renderChart = () => {
   // Apply existing transform if any
   if (currentTransform !== zoomIdentity) {
     svg.call(zoomBehavior.transform, currentTransform)
+    if (zoomRafId !== null) {
+      window.cancelAnimationFrame(zoomRafId)
+      zoomRafId = null
+    }
+    updatePlot(xScaleZoomed)
   }
 }
 
 // Setup resize observer
 onMounted(() => {
   resizeObserver = new window.ResizeObserver(() => {
-    renderChart()
+    if (resizeRafId !== null) return
+    resizeRafId = window.requestAnimationFrame(() => {
+      resizeRafId = null
+      renderChart()
+    })
   })
   resizeObserver.observe(chartContainer.value)
 
@@ -867,32 +867,35 @@ onMounted(() => {
 
 // Cleanup
 onUnmounted(() => {
+  if (zoomRafId !== null) {
+    window.cancelAnimationFrame(zoomRafId)
+    zoomRafId = null
+  }
+  if (resizeRafId !== null) {
+    window.cancelAnimationFrame(resizeRafId)
+    resizeRafId = null
+  }
   if (resizeObserver) {
     resizeObserver.disconnect()
   }
   removeTooltip()
-  // Remove any orphaned tooltips
-  selectAll('.visualization-tooltip').remove()
 })
 
 // Re-render on data changes
 watch(
   () => props.uniprotData,
-  () => nextTick(renderChart),
-  { deep: true }
+  () => nextTick(renderChart)
 )
 
 watch(
   () => props.clinvarData,
-  () => nextTick(renderChart),
-  { deep: true }
+  () => nextTick(renderChart)
 )
 
 // Re-render on filter changes
 watch(
   () => [selectedClassifications.value, selectedEffects.value],
-  () => nextTick(renderChart),
-  { deep: true }
+  () => nextTick(renderChart)
 )
 
 watch(

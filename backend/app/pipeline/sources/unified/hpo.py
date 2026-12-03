@@ -118,115 +118,6 @@ class HPOUnifiedSource(UnifiedDataSource):
             "fetch_date": datetime.now(timezone.utc).isoformat(),
         }
 
-    async def _fetch_phenotype_hierarchy(self, root_term: str) -> list[str]:
-        """
-        Fetch all descendant terms of a phenotype.
-
-        Args:
-            root_term: HPO term ID (e.g., HP:0010935)
-
-        Returns:
-            List of HPO term IDs including root and descendants
-        """
-
-        async def _fetch_descendants() -> list[str]:
-            """Internal function to fetch term hierarchy."""
-            url = f"{self.api_url}/hpo/terms/{root_term}"
-
-            try:
-                if self.http_client is None:
-                    return [root_term]
-
-                response = await self.http_client.get(url, timeout=30)
-
-                if response.status_code == 200:
-                    data = response.json()
-
-                    # Extract descendant terms
-                    descendants: list[str] = [root_term]
-
-                    # Get children recursively
-                    children = data.get("children", [])
-                    for child in children:
-                        child_id = child.get("ontologyId")
-                        if child_id:
-                            descendants.append(child_id)
-                            # Recursively get descendants
-                            child_descendants = await self._fetch_phenotype_hierarchy(child_id)
-                            descendants.extend(child_descendants)
-
-                    return list(set(descendants))
-                else:
-                    logger.sync_error(
-                        "Failed to fetch HPO term",
-                        root_term=root_term,
-                        status_code=response.status_code,
-                    )
-                    return [root_term]
-
-            except Exception as e:
-                logger.sync_error(
-                    "Error fetching HPO hierarchy", root_term=root_term, error_detail=str(e)
-                )
-                return [root_term]
-
-        # Use unified caching
-        cache_key = f"hierarchy:{root_term}"
-        terms = await self.fetch_with_cache(
-            cache_key=cache_key,
-            fetch_func=_fetch_descendants,
-            ttl=self.cache_ttl * 7,  # Cache for a week
-        )
-
-        return terms or [root_term]
-
-    async def _fetch_gene_associations(self, hpo_term: str) -> list[dict[str, Any]]:
-        """
-        Fetch gene associations for an HPO term.
-
-        Args:
-            hpo_term: HPO term ID
-
-        Returns:
-            List of gene associations
-        """
-
-        async def _fetch_associations() -> list[dict[str, Any]]:
-            """Internal function to fetch associations."""
-            url = f"{self.api_url}/hpo/terms/{hpo_term}/genes"
-
-            try:
-                if self.http_client is None:
-                    return []
-
-                response = await self.http_client.get(url, timeout=30)
-
-                if response.status_code == 200:
-                    data = response.json()
-                    result: list[dict[str, Any]] = data.get("associations", [])
-                    return result
-                else:
-                    logger.sync_debug(
-                        "No gene associations for HPO term",
-                        hpo_term=hpo_term,
-                        status_code=response.status_code,
-                    )
-                    return []
-
-            except Exception as e:
-                logger.sync_error(
-                    "Error fetching associations", hpo_term=hpo_term, error_detail=str(e)
-                )
-                return []
-
-        # Use unified caching
-        cache_key = f"associations:{hpo_term}"
-        associations = await self.fetch_with_cache(
-            cache_key=cache_key, fetch_func=_fetch_associations, ttl=self.cache_ttl
-        )
-
-        return associations or []
-
     async def process_data(self, raw_data: dict[str, Any]) -> dict[str, Any]:
         """
         Process HPO data into structured gene information.
@@ -268,8 +159,7 @@ class HPOUnifiedSource(UnifiedDataSource):
         """
         Calculate evidence score based on HPO data.
 
-        Note: Score is now based purely on phenotype count since
-        disease associations are handled by disease-specific sources.
+        Uses a monotonic 0-100 logarithmic curve over HPO term count.
 
         Args:
             evidence_data: Evidence data for a gene
@@ -279,23 +169,10 @@ class HPOUnifiedSource(UnifiedDataSource):
         """
         import math
 
-        # Score based on number of HPO terms
-        # Using a logarithmic scale to avoid oversaturation
         hpo_count = len(evidence_data.get("hpo_terms", []))
-
-        score: float
-        if hpo_count == 0:
+        if hpo_count <= 0:
             return 0.0
-        elif hpo_count <= 5:
-            score = float(hpo_count * 20)  # 1-5 terms: 20-100 points
-        elif hpo_count <= 10:
-            score = 100.0 + (hpo_count - 5) * 10.0  # 6-10 terms: 100-150 points
-        else:
-            # Diminishing returns for many terms
-            score = 150.0 + math.log(hpo_count - 9) * 20.0
-
-        # Cap at 100 - actual normalization happens via percentile ranking
-        return min(score, 100.0)
+        return round(min(100.0, 100.0 * math.log1p(hpo_count) / math.log1p(50)), 2)
 
     def is_kidney_related(self, record: dict[str, Any]) -> bool:
         """
@@ -318,49 +195,3 @@ class HPOUnifiedSource(UnifiedDataSource):
         hpo_count = len(evidence_data.get("hpo_terms", []))
 
         return f"HPO: {hpo_count} phenotypes"
-
-    async def fetch_disease_info(self, disease_id: str) -> dict[str, Any] | None:
-        """
-        Fetch detailed disease information.
-
-        Args:
-            disease_id: Disease identifier (e.g., OMIM:123456)
-
-        Returns:
-            Disease information or None
-        """
-
-        async def _fetch_disease() -> dict[str, Any] | None:
-            """Internal function to fetch disease data."""
-            url = f"{self.api_url}/diseases/{disease_id}"
-
-            try:
-                if self.http_client is None:
-                    return None
-
-                response = await self.http_client.get(url, timeout=30)
-
-                if response.status_code == 200:
-                    result: dict[str, Any] = response.json()
-                    return result
-                else:
-                    logger.sync_debug(
-                        "Disease not found", disease_id=disease_id, status_code=response.status_code
-                    )
-                    return None
-
-            except Exception as e:
-                logger.sync_error(
-                    "Error fetching disease", disease_id=disease_id, error_detail=str(e)
-                )
-                return None
-
-        # Use unified caching
-        cache_key = f"disease:{disease_id}"
-        disease_info: dict[str, Any] | None = await self.fetch_with_cache(
-            cache_key=cache_key,
-            fetch_func=_fetch_disease,
-            ttl=self.cache_ttl * 7,  # Cache for a week
-        )
-
-        return disease_info

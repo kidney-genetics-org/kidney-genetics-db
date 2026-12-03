@@ -96,6 +96,7 @@ class PMID33664247Processor:
                 "2018",
                 "testing",
             ]
+            noise_words = set(noise_patterns)
 
             # Process each line
             for line in lines:
@@ -118,8 +119,9 @@ class PMID33664247Processor:
                     if item.isdigit() and item in ["1", "2", "3", "552"]:
                         continue
 
-                    # Skip noise patterns
-                    if any(noise in item for noise in noise_patterns):
+                    # Skip exact noise words (avoid substring matches like "or" in "C5orf42")
+                    token = item.strip(".:;()")
+                    if item in noise_words or token in noise_words:
                         continue
 
                     # Handle special cases with underscores
@@ -156,8 +158,8 @@ class PMID33664247Processor:
         ):
             return False
 
-        # Should be uppercase alphanumeric (allow hyphens and underscores for special cases)
-        if not re.match(r"^[A-Z0-9][A-Z0-9\-_]*[A-Z0-9]?$", symbol):
+        # Uppercase alphanumeric (plus lowercase "orf" in C*orf* symbols, hyphens, underscores)
+        if not re.match(r"^[A-Z0-9](?:[A-Z0-9\-_]|orf)*[A-Z0-9]?$", symbol):
             return False
 
         # Filter out known non-gene abbreviations

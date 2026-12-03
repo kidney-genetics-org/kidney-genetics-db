@@ -2,7 +2,10 @@ import './assets/main.css'
 import { ViteSSG } from 'vite-ssg'
 import { createPinia } from 'pinia'
 import App from './App.vue'
-import { routes } from './router'
+import { routes, safeRedirectPath } from './router'
+
+const CHUNK_RELOAD_KEY = 'kgdb:chunk-reload'
+const CHUNK_RELOAD_COOLDOWN_MS = 30_000
 
 export const createApp = ViteSSG(
   App,
@@ -48,7 +51,7 @@ export const createApp = ViteSSG(
         }
 
         if (to.meta.requiresAuth && !authStore.isAuthenticated) {
-          return '/login?redirect=' + to.fullPath
+          return { path: '/login', query: { redirect: to.fullPath } }
         } else if (to.meta.requiresAdmin && !authStore.isAdmin) {
           return '/'
         } else if (to.meta.requiresCurator && !authStore.isCurator) {
@@ -58,6 +61,7 @@ export const createApp = ViteSSG(
 
       // Browser-only initialization
       const { logService } = await import('./services/logService')
+      const { sanitizeUrl } = await import('./utils/logSanitizer')
       const { useLogStore } = await import('./stores/logStore')
       const { toast } = await import('vue-sonner')
 
@@ -75,7 +79,7 @@ export const createApp = ViteSSG(
         timestamp: new Date().toISOString(),
         environment: import.meta.env.MODE,
         userAgent: navigator.userAgent,
-        url: window.location.href
+        url: sanitizeUrl(window.location.href)
       })
 
       // Route Vue warnings through our logging system (visible in the Log Viewer)
@@ -104,14 +108,27 @@ export const createApp = ViteSSG(
       // Handle chunk load failures and other navigation errors
       router!.onError((error, to) => {
         if (error.message.includes('Failed to fetch dynamically imported module')) {
-          window.location.href = to.fullPath
-        } else {
-          window.logService?.error('Navigation error', {
-            error: error.message,
-            stack: error.stack,
-            route: to.fullPath
-          })
+          let canReload = true
+          try {
+            const lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0')
+            if (Date.now() - lastReload < CHUNK_RELOAD_COOLDOWN_MS) {
+              canReload = false
+            } else {
+              window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+            }
+          } catch {
+            // Storage unavailable — allow single navigation attempt
+          }
+          if (canReload) {
+            window.location.href = safeRedirectPath(to.fullPath)
+            return
+          }
         }
+        window.logService?.error('Navigation error', {
+          error: error.message,
+          stack: error.stack,
+          route: sanitizeUrl(to.fullPath)
+        })
       })
 
       window.addEventListener('unhandledrejection', event => {

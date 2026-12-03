@@ -43,6 +43,7 @@ class BaseAnnotationSource(ABC):
     # Retry configuration (initialized in __init__)
     retry_config: RetryConfig | None = None
     http_client: RetryableHTTPClient | None = None
+    _bypass_cache: bool = False
 
     # Rate limiting
     requests_per_second: float = 2.0  # Default 2 req/s
@@ -167,6 +168,16 @@ class BaseAnnotationSource(ABC):
             )
 
         return self.http_client
+
+    async def aclose(self) -> None:
+        """Close the HTTP client if created and reset to None."""
+        if self.http_client is not None:
+            client = self.http_client
+            self.http_client = None
+            if hasattr(client, "close"):
+                await client.close()
+            elif hasattr(client, "aclose"):
+                await client.aclose()
 
     async def apply_rate_limit(self, url: str | None = None) -> None:
         """
@@ -417,10 +428,12 @@ class BaseAnnotationSource(ABC):
             # source_name is validated non-None in __init__
             source_namespace = self.source_name.lower() if self.source_name else "unknown"
 
-            # Check cache first
-            cached_data = await cache_service.get(
-                key=cache_key, namespace=source_namespace, default=None
-            )
+            # Check cache first unless bypassed (e.g. force refresh or batch-fetch failure)
+            cached_data = None
+            if not self._bypass_cache:
+                cached_data = await cache_service.get(
+                    key=cache_key, namespace=source_namespace, default=None
+                )
 
             # Validate cached data - don't use empty/null responses
             if cached_data and self._is_valid_annotation(cached_data):

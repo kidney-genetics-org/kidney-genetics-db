@@ -21,73 +21,47 @@ export interface PatternValidationResult {
 }
 
 /**
- * Convert wildcard pattern to regular expression
- *
- * @param pattern - Wildcard pattern (e.g., "COL*", "PKD?")
- * @returns Case-insensitive regular expression
- *
- * @example
- * const regex = wildcardToRegex("COL*")
- * regex.test("COL4A1") // true
- */
-export function wildcardToRegex(pattern: string): RegExp {
-  if (!pattern) {
-    return /.*/i // Match everything if no pattern
-  }
-
-  // Escape special regex characters except * and ?
-  // Characters that need escaping: . + ^ $ { } ( ) | [ ] \
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-
-  // Convert wildcards to regex patterns
-  const regexPattern = escaped
-    .replace(/\*/g, '.*') // * → match zero or more characters
-    .replace(/\?/g, '.') // ? → match exactly one character
-
-  // Return case-insensitive regex with anchors (^ and $)
-  // Anchors ensure full string match, not partial
-  return new RegExp(`^${regexPattern}$`, 'i')
-}
-
-/**
- * Test if a value matches a wildcard pattern
+ * Test if a value matches a wildcard pattern in O(n * m) worst-case time
+ * without dynamic regex compilation (immune to ReDoS).
  *
  * @param value - Value to test (e.g., "COL4A1")
  * @param pattern - Wildcard pattern (e.g., "COL*")
  * @returns True if value matches pattern
- *
- * @example
- * matchesWildcard("COL4A1", "COL*") // true
- * matchesWildcard("PKD1", "COL*")   // false
- * matchesWildcard("col4a1", "COL*") // true (case-insensitive)
  */
 export function matchesWildcard(value: string, pattern: string): boolean {
   if (!value || !pattern) {
     return false
   }
 
-  const regex = wildcardToRegex(pattern)
-  return regex.test(value)
-}
+  const s = value.toLowerCase()
+  const p = pattern.toLowerCase()
+  let si = 0
+  let pi = 0
+  let starIdx = -1
+  let matchIdx = 0
 
-/**
- * Find all values that match a wildcard pattern
- *
- * @param values - Array of values to search
- * @param pattern - Wildcard pattern
- * @returns Matched values
- *
- * @example
- * const genes = ["COL4A1", "COL4A2", "PKD1", "NPHS1"]
- * findMatches(genes, "COL*") // ["COL4A1", "COL4A2"]
- */
-export function findMatches(values: string[], pattern: string): string[] {
-  if (!Array.isArray(values) || !pattern) {
-    return []
+  while (si < s.length) {
+    if (pi < p.length && (p[pi] === '?' || p[pi] === s[si])) {
+      si++
+      pi++
+    } else if (pi < p.length && p[pi] === '*') {
+      starIdx = pi
+      matchIdx = si
+      pi++
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1
+      matchIdx++
+      si = matchIdx
+    } else {
+      return false
+    }
   }
 
-  const regex = wildcardToRegex(pattern)
-  return values.filter(value => value && regex.test(value))
+  while (pi < p.length && p[pi] === '*') {
+    pi++
+  }
+
+  return pi === p.length
 }
 
 /**

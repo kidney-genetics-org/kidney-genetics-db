@@ -67,6 +67,76 @@ function escapeAttr(s: string): string {
     .replace(/>/g, '&gt;')
 }
 
+function serializeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+}
+
+export function isSafeGeneSymbol(symbol: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(symbol) && !symbol.includes('..')
+}
+
+export function renderGenePageHtml(
+  template: string,
+  attrs: GeneAttributes,
+  siteUrl = SITE_URL
+): string {
+  const symbol = attrs.approved_symbol
+  const name = attrs.approved_name || ''
+  const score = attrs.evidence_score != null ? attrs.evidence_score.toFixed(1) : ''
+
+  const title = name
+    ? `${symbol} (${name}) — Kidney Disease Gene Evidence | KGDB`
+    : `${symbol} — Kidney Disease Gene Evidence | KGDB`
+
+  const description = `${symbol} kidney disease gene detail.${score ? ` Evidence score: ${score}.` : ''} Disease associations, expression data, and annotations from multiple genomic sources.`
+
+  const url = `${siteUrl}/genes/${encodeURIComponent(symbol)}`
+  const safeUrl = escapeAttr(url)
+
+  const sameAs: string[] = []
+  if (attrs.hgnc_id)
+    sameAs.push(`https://www.genenames.org/data/gene-symbol-report/#!/hgnc_id/${attrs.hgnc_id}`)
+  if (attrs.ncbi_gene_id) sameAs.push(`https://www.ncbi.nlm.nih.gov/gene/${attrs.ncbi_gene_id}`)
+  if (attrs.ensembl_gene_id)
+    sameAs.push(`https://www.ensembl.org/Homo_sapiens/Gene/Summary?g=${attrs.ensembl_gene_id}`)
+
+  const jsonLd = serializeJsonLd({
+    '@context': 'https://schema.org',
+    '@type': 'Gene',
+    'dct:conformsTo': 'https://bioschemas.org/profiles/Gene/1.0-RELEASE',
+    name: symbol,
+    ...(name ? { description: name } : {}),
+    identifier: attrs.hgnc_id ?? symbol,
+    url,
+    sameAs,
+    taxonomicRange: {
+      '@type': 'Taxon',
+      name: 'Homo sapiens',
+      '@id': 'https://identifiers.org/taxonomy:9606'
+    }
+  })
+
+  return template
+    .replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(title)}</title>`)
+    .replace(
+      '</head>',
+      () =>
+        `  <meta name="description" content="${escapeAttr(description)}">\n` +
+        `  <meta property="og:title" content="${escapeAttr(title)}">\n` +
+        `  <meta property="og:description" content="${escapeAttr(description)}">\n` +
+        `  <meta property="og:url" content="${safeUrl}">\n` +
+        `  <link rel="canonical" href="${safeUrl}">\n` +
+        `  <script type="application/ld+json">${jsonLd}</` +
+        `script>\n` +
+        `</head>`
+    )
+}
+
 async function main() {
   const template = readFileSync(join(DIST_DIR, 'app-shell', 'index.html'), 'utf-8')
 
@@ -79,54 +149,12 @@ async function main() {
   for (const gene of genes) {
     const attrs = gene.attributes
     const symbol = attrs.approved_symbol
-    const name = attrs.approved_name || ''
-    const score = attrs.evidence_score != null ? attrs.evidence_score.toFixed(1) : ''
+    if (!isSafeGeneSymbol(symbol)) {
+      console.warn(`Skipping unsafe gene symbol: ${JSON.stringify(symbol)}`)
+      continue
+    }
 
-    const title = name
-      ? `${symbol} (${name}) — Kidney Disease Gene Evidence | KGDB`
-      : `${symbol} — Kidney Disease Gene Evidence | KGDB`
-
-    const description = `${symbol} kidney disease gene detail.${score ? ` Evidence score: ${score}.` : ''} Disease associations, expression data, and annotations from multiple genomic sources.`
-
-    const url = `${SITE_URL}/genes/${symbol}`
-
-    const sameAs: string[] = []
-    if (attrs.hgnc_id)
-      sameAs.push(`https://www.genenames.org/data/gene-symbol-report/#!/hgnc_id/${attrs.hgnc_id}`)
-    if (attrs.ncbi_gene_id) sameAs.push(`https://www.ncbi.nlm.nih.gov/gene/${attrs.ncbi_gene_id}`)
-    if (attrs.ensembl_gene_id)
-      sameAs.push(`https://www.ensembl.org/Homo_sapiens/Gene/Summary?g=${attrs.ensembl_gene_id}`)
-
-    const jsonLd = JSON.stringify({
-      '@context': 'https://schema.org',
-      '@type': 'Gene',
-      'dct:conformsTo': 'https://bioschemas.org/profiles/Gene/1.0-RELEASE',
-      name: symbol,
-      ...(name ? { description: name } : {}),
-      identifier: attrs.hgnc_id ?? symbol,
-      url,
-      sameAs,
-      taxonomicRange: {
-        '@type': 'Taxon',
-        name: 'Homo sapiens',
-        '@id': 'https://identifiers.org/taxonomy:9606'
-      }
-    })
-
-    const html = template
-      .replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`)
-      .replace(
-        '</head>',
-        `  <meta name="description" content="${escapeAttr(description)}">\n` +
-          `  <meta property="og:title" content="${escapeAttr(title)}">\n` +
-          `  <meta property="og:description" content="${escapeAttr(description)}">\n` +
-          `  <meta property="og:url" content="${url}">\n` +
-          `  <link rel="canonical" href="${url}">\n` +
-          `  <script type="application/ld+json">${jsonLd}</` +
-          `script>\n` +
-          `</head>`
-      )
-
+    const html = renderGenePageHtml(template, attrs)
     const outDir = join(DIST_DIR, 'genes', symbol)
     mkdirSync(outDir, { recursive: true })
     writeFileSync(join(outDir, 'index.html'), html)

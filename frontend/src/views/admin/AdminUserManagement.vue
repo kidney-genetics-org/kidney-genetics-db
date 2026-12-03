@@ -385,6 +385,20 @@ const saveUser = async () => {
   }
 }
 
+const openCreateDialog = () => {
+  editingUser.value = null
+  userFormData.value = {
+    username: '',
+    email: '',
+    full_name: '',
+    password: '',
+    role: 'viewer',
+    is_active: true,
+    is_verified: false
+  }
+  showCreateDialog.value = true
+}
+
 const closeDialog = () => {
   showCreateDialog.value = false
   editingUser.value = null
@@ -423,7 +437,7 @@ onMounted(() => {
           class="pl-9"
         />
       </div>
-      <Button size="sm" @click="showCreateDialog = true">
+      <Button size="sm" @click="openCreateDialog">
         <UserPlus class="size-4" aria-hidden="true" />
         Add User
       </Button>
@@ -456,7 +470,14 @@ onMounted(() => {
     </Card>
 
     <!-- Create/Edit Dialog -->
-    <Dialog v-model:open="showCreateDialog">
+    <Dialog
+      v-model:open="showCreateDialog"
+      @update:open="
+        open => {
+          if (!open) closeDialog()
+        }
+      "
+    >
       <DialogContent class="max-w-[500px]">
         <DialogHeader>
           <DialogTitle>{{ editingUser ? 'Edit User' : 'Create New User' }}</DialogTitle>

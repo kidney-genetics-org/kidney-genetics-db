@@ -5,7 +5,6 @@ Handles source-specific operations for DiagnosticPanels and Literature
 
 import asyncio
 from abc import ABC, abstractmethod
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -14,6 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.cache_service import get_cache_service
+from app.core.database import get_db_context, get_thread_pool_executor
 from app.core.logging import get_logger
 from app.models.gene import GeneEvidence
 from app.models.static_sources import StaticEvidenceUpload, StaticSource, StaticSourceAudit
@@ -28,7 +28,7 @@ class HybridSourceManager(ABC):
 
     def __init__(self, db: Session):
         self.db = db
-        self._executor = ThreadPoolExecutor(max_workers=4)
+        self._executor = get_thread_pool_executor()
 
     @property
     @abstractmethod
@@ -64,10 +64,8 @@ class HybridSourceManager(ABC):
     async def _invalidate_gene_caches(self, gene_ids: list[int]) -> None:
         """Invalidate caches for affected genes"""
         cache_service = get_cache_service(self.db)
-
-        for gene_id in gene_ids:
-            await cache_service.delete(f"{gene_id}:*", namespace="annotations")
-            await cache_service.delete(f"{gene_id}:*", namespace="evidence")
+        await cache_service.clear_namespace("annotations")
+        await cache_service.clear_namespace("evidence")
 
         await logger.info("Invalidated caches for affected genes", gene_count=len(gene_ids))
 
@@ -78,8 +76,9 @@ class HybridSourceManager(ABC):
 
         def refresh() -> None:
             # Curations copy gene_scores, so the scores must be current first (#367)
-            refresh_score_views(self.db)
-            update_all_curations(self.db)
+            with get_db_context() as db:
+                refresh_score_views(db)
+                update_all_curations(db)
 
         await asyncio.get_running_loop().run_in_executor(self._executor, refresh)
         logger.sync_info("Evidence recalculation complete")

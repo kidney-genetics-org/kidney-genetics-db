@@ -29,6 +29,7 @@ class BaseLiteratureScraper:
         self.base_dir = Path(__file__).parent
         self.data_dir = self.base_dir / self.config.get("data_dir", "data")
         self.output_dir = self.base_dir / self.config.get("output_dir", "output")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
         # Setup logging
         self.logger = self._setup_logging()

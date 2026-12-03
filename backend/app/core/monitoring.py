@@ -143,26 +143,42 @@ class CacheMonitoringService:
 
         try:
             # Get cache table statistics
-            queries = {
-                "total_entries": "SELECT COUNT(*) FROM cache_entries",
-                "total_size_mb": "SELECT ROUND(SUM(data_size)::numeric / 1024 / 1024, 2) FROM cache_entries WHERE data_size IS NOT NULL",
-                "expired_entries": f"SELECT COUNT(*) FROM cache_entries WHERE expires_at < '{datetime.now(timezone.utc).isoformat()}'",
-                "entries_last_24h": f"SELECT COUNT(*) FROM cache_entries WHERE created_at > '{(datetime.now(timezone.utc) - timedelta(days=1)).isoformat()}'",
-                "most_accessed": "SELECT cache_key, namespace, access_count FROM cache_entries ORDER BY access_count DESC LIMIT 10",
-                "largest_entries": "SELECT cache_key, namespace, data_size FROM cache_entries WHERE data_size IS NOT NULL ORDER BY data_size DESC LIMIT 10",
+            now = datetime.now(timezone.utc)
+            queries: dict[str, tuple[str, dict[str, Any]]] = {
+                "total_entries": ("SELECT COUNT(*) FROM cache_entries", {}),
+                "total_size_mb": (
+                    "SELECT ROUND(SUM(data_size)::numeric / 1024 / 1024, 2) FROM cache_entries WHERE data_size IS NOT NULL",
+                    {},
+                ),
+                "expired_entries": (
+                    "SELECT COUNT(*) FROM cache_entries WHERE expires_at < :now",
+                    {"now": now},
+                ),
+                "entries_last_24h": (
+                    "SELECT COUNT(*) FROM cache_entries WHERE created_at > :since",
+                    {"since": now - timedelta(days=1)},
+                ),
+                "most_accessed": (
+                    "SELECT cache_key, namespace, access_count FROM cache_entries ORDER BY access_count DESC LIMIT 10",
+                    {},
+                ),
+                "largest_entries": (
+                    "SELECT cache_key, namespace, data_size FROM cache_entries WHERE data_size IS NOT NULL ORDER BY data_size DESC LIMIT 10",
+                    {},
+                ),
             }
 
             results: dict[str, Any] = {}
 
             if isinstance(self.db_session, AsyncSession):
                 # Async session
-                for name, query in queries.items():
+                for name, (query, params) in queries.items():
                     try:
                         if name in ["most_accessed", "largest_entries"]:
-                            result = await self.db_session.execute(text(query))
+                            result = await self.db_session.execute(text(query), params)
                             results[name] = [dict(row._mapping) for row in result.fetchall()]
                         else:
-                            result = await self.db_session.execute(text(query))
+                            result = await self.db_session.execute(text(query), params)
                             value = result.scalar()
                             results[name] = value if value is not None else 0
                     except Exception as e:
@@ -170,13 +186,13 @@ class CacheMonitoringService:
                         results[name] = None
             else:
                 # Sync session
-                for name, query in queries.items():
+                for name, (query, params) in queries.items():
                     try:
                         if name in ["most_accessed", "largest_entries"]:
-                            result = self.db_session.execute(text(query))
+                            result = self.db_session.execute(text(query), params)
                             results[name] = [dict(row._mapping) for row in result.fetchall()]
                         else:
-                            result = self.db_session.execute(text(query))
+                            result = self.db_session.execute(text(query), params)
                             value = result.scalar()
                             results[name] = value if value is not None else 0
                     except Exception as e:
@@ -522,17 +538,8 @@ class CacheMonitoringService:
         return results
 
 
-# Global monitoring service instance
-_monitoring_service: CacheMonitoringService | None = None
-
-
 def get_monitoring_service(
     db_session: Session | AsyncSession | None = None,
 ) -> CacheMonitoringService:
-    """Get or create the global cache monitoring service instance."""
-    global _monitoring_service
-
-    if _monitoring_service is None:
-        _monitoring_service = CacheMonitoringService(db_session)
-
-    return _monitoring_service
+    """Create a request-scoped cache monitoring service instance."""
+    return CacheMonitoringService(db_session)

@@ -1,7 +1,7 @@
 <template>
   <Card class="mb-3">
     <CardContent class="pt-6">
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-4">
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div class="space-y-2">
           <Label for="filter-status">Status</Label>
           <Select
@@ -38,23 +38,6 @@
                 :key="option.value ?? 'all'"
                 :value="option.value ?? 'all'"
               >
-                {{ option.title }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div class="space-y-2">
-          <Label for="filter-time">Time Range</Label>
-          <Select
-            :model-value="filters.timeRange"
-            @update:model-value="updateFilter('timeRange', $event)"
-          >
-            <SelectTrigger id="filter-time">
-              <SelectValue placeholder="All Time" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in timeRanges" :key="option.value" :value="option.value">
                 {{ option.title }}
               </SelectItem>
             </SelectContent>
@@ -136,13 +119,6 @@ const triggerOptions = [
   { title: 'Manual API', value: 'manual_api' },
   { title: 'Scheduled Cron', value: 'scheduled_cron' },
   { title: 'Pre-Restore Safety', value: 'pre_restore_safety' }
-]
-
-const timeRanges = [
-  { title: 'All Time', value: 'all' },
-  { title: 'Last 24 Hours', value: '24h' },
-  { title: 'Last 7 Days', value: '7d' },
-  { title: 'Last 30 Days', value: '30d' }
 ]
 
 // Methods

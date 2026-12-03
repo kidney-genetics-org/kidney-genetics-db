@@ -21,6 +21,7 @@ export class WebSocketService {
   connected: Ref<boolean>
   reconnectAttempts: number
   maxReconnectAttempts: number
+  private reconnectTimer: ReturnType<typeof setTimeout> | null
 
   constructor() {
     this.ws = null
@@ -30,14 +31,40 @@ export class WebSocketService {
     this.connected = ref(false)
     this.reconnectAttempts = 0
     this.maxReconnectAttempts = 10
+    this.reconnectTimer = null
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
   }
 
   /**
    * Connect to WebSocket server
    */
   connect(url: string | null = null): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      window.logService.debug('WebSocket already connected')
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      window.logService.debug('WebSocket already connected or connecting')
+      return
+    }
+
+    this.shouldReconnect = true
+    this.reconnectAttempts = 0
+    this.openConnection(url)
+  }
+
+  private openConnection(url: string | null = null): void {
+    this.clearReconnectTimer()
+
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return
     }
 
@@ -61,9 +88,11 @@ export class WebSocketService {
     const resolvedUrl = url
 
     window.logService.info('Connecting to WebSocket', { url: resolvedUrl })
-    this.ws = new WebSocket(resolvedUrl)
+    const socket = new WebSocket(resolvedUrl)
+    this.ws = socket
 
-    this.ws.onopen = () => {
+    socket.onopen = () => {
+      if (this.ws !== socket) return
       // Authenticate in the first message: a token in the URL would land in request logs
       this.send({ type: 'auth', token: getClientAccessToken() })
       window.logService.info('WebSocket connected')
@@ -74,7 +103,8 @@ export class WebSocketService {
       this.handleMessage({ type: 'connected' })
     }
 
-    this.ws.onmessage = (event: MessageEvent) => {
+    socket.onmessage = (event: MessageEvent) => {
+      if (this.ws !== socket) return
       try {
         const data = JSON.parse(event.data as string) as WebSocketMessage
         this.handleMessage(data)
@@ -83,12 +113,15 @@ export class WebSocketService {
       }
     }
 
-    this.ws.onerror = (error: Event) => {
+    socket.onerror = (error: Event) => {
+      if (this.ws !== socket) return
       window.logService.error('WebSocket error:', error)
       this.connected.value = false
     }
 
-    this.ws.onclose = () => {
+    socket.onclose = () => {
+      if (this.ws !== socket) return
+      this.ws = null
       window.logService.info('WebSocket disconnected')
       this.connected.value = false
 
@@ -105,7 +138,10 @@ export class WebSocketService {
           attempt: this.reconnectAttempts,
           maxAttempts: this.maxReconnectAttempts
         })
-        setTimeout(() => this.connect(resolvedUrl), delay)
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
+          this.openConnection(resolvedUrl)
+        }, delay)
       }
     }
   }
@@ -186,12 +222,13 @@ export class WebSocketService {
   /**
    * Disconnect WebSocket
    */
-  disconnect(allowReconnect = false): void {
-    this.shouldReconnect = allowReconnect
-    if (this.ws) {
-      this.ws.close()
-      this.ws = null
-    }
+  disconnect(): void {
+    this.shouldReconnect = false
+    this.clearReconnectTimer()
+    const socket = this.ws
+    this.ws = null
+    this.connected.value = false
+    socket?.close()
   }
 
   /**
@@ -217,7 +254,7 @@ export function useWebSocket() {
   const connected = wsService.connected
 
   const connect = (url?: string | null) => wsService.connect(url ?? null)
-  const disconnect = (allowReconnect?: boolean) => wsService.disconnect(allowReconnect)
+  const disconnect = () => wsService.disconnect()
   const subscribe = (messageType: string, handler: MessageHandler) =>
     wsService.subscribe(messageType, handler)
   const send = (message: Record<string, unknown>) => wsService.send(message)

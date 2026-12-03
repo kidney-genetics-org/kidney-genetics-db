@@ -172,6 +172,27 @@ async def test_bare_number_is_refused_with_converter(
     assert env["_meta"]["next_commands"] == [{"tool": "resolve_gene"}]
 
 
+@pytest.mark.parametrize(
+    "bad_symbol",
+    [
+        "../admin",
+        "PKD1?foo=bar",
+        "PKD1%2F..%2Fadmin",
+        _HOSTILE,
+        "",
+    ],
+)
+async def test_invalid_gene_symbol_rejected_without_echo(
+    settings: Settings, bad_symbol: str
+) -> None:
+    is_error, env, text = await _call(settings, "get_gene", {"gene_symbol": bad_symbol})
+    assert is_error is True
+    assert (env["error_code"], env["field"]) == ("invalid_input", "gene_symbol")
+    if bad_symbol:
+        assert bad_symbol not in text
+    assert "IGNORE" not in text
+
+
 @respx.mock
 async def test_resolver_miss_points_to_search(settings: Settings) -> None:
     respx.get(f"{_BASE}/api/genes/resolve").mock(return_value=httpx.Response(404))

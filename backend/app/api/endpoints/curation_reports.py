@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
 from app.core.dependencies import require_curator
@@ -83,7 +83,8 @@ def list_reports(
     if gene_symbol:
         query = query.filter(func.upper(Gene.approved_symbol) == gene_symbol.upper())
     rows = (
-        query.order_by(CurationReport.created_at.desc(), CurationReport.id.desc())
+        query.options(joinedload(CurationReport.gene))
+        .order_by(CurationReport.created_at.desc(), CurationReport.id.desc())
         .limit(limit)
         .offset(offset)
         .all()

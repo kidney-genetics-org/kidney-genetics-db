@@ -15,8 +15,8 @@ import re
 _ALLOW: list[re.Pattern[str]] = [
     re.compile(r"^/api/genes/resolve$"),
     re.compile(r"^/api/genes/?$"),
-    re.compile(r"^/api/genes/[^/]+/evidence$"),
-    re.compile(r"^/api/genes/[^/]+$"),
+    re.compile(r"^/api/genes/[A-Za-z0-9][A-Za-z0-9._@-]*/evidence$"),
+    re.compile(r"^/api/genes/[A-Za-z0-9][A-Za-z0-9._@-]*$"),
     re.compile(r"^/api/annotations/genes/\d+/annotations$"),
     re.compile(r"^/api/annotations/genes/\d+/annotations/summary$"),
     re.compile(r"^/api/annotations/sources$"),
@@ -62,6 +62,10 @@ def is_denied(path: str) -> bool:
     return any(d.search(path) for d in _DENY)
 
 
+#: Characters that must never appear inside an allowlisted API path.
+_FORBIDDEN_PATH_CHARS = re.compile(r"[?#%\\\s\x00-\x1f\x7f]")
+
+
 def is_allowed(method: str, path: str) -> bool:
     """Return True if a ``GET`` on *path* is on the allowlist and not denied.
 
@@ -71,9 +75,15 @@ def is_allowed(method: str, path: str) -> bool:
 
     Returns:
         ``True`` only when *method* is ``GET``, *path* is not explicitly denied,
-        and *path* matches an allow pattern.
+        contains no query/fragment/encoded/control characters or dot-segments,
+        and matches an allow pattern.
     """
     if method.upper() != "GET":
+        return False
+    if _FORBIDDEN_PATH_CHARS.search(path):
+        return False
+    segs = path.split("/")
+    if "." in segs or ".." in segs:
         return False
     if is_denied(path):
         return False

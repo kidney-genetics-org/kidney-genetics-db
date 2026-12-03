@@ -17,7 +17,12 @@ def empty():
 
 
 def hits(*docs):
-    return {"response": {"numFound": len(docs), "docs": list(docs)}}
+    return {
+        "response": {
+            "numFound": len(docs),
+            "docs": [{"status": "Approved", **d} for d in docs],
+        }
+    }
 
 
 @pytest.fixture
@@ -27,7 +32,7 @@ def hgnc(monkeypatch, tmp_path):
     routes, calls = {}, []
 
     def fake_urlopen(req, timeout=None):
-        endpoint = req.full_url.split("/search/")[1].split("/")[0]
+        endpoint = req.full_url.split("/fetch/")[1].split("/")[0]
         calls.append(endpoint)
         payload = routes.get(endpoint, empty())
         if isinstance(payload, Exception):
@@ -101,12 +106,56 @@ def test_ambiguous_match_is_not_normalized_in_any_order(hgnc, endpoint, reverse)
     assert result["candidates"] == ["HGNC:1", "HGNC:2"]
 
 
-def test_numfound_above_returned_docs_is_ambiguous(hgnc):
+def test_withdrawn_records_are_ignored(hgnc):
     routes, _ = hgnc
-    routes["alias_symbol"] = {
-        "response": {"numFound": 2, "docs": [{"hgnc_id": "HGNC:1", "symbol": "AAA"}]}
+    routes["symbol"] = {
+        "response": {
+            "numFound": 2,
+            "docs": [
+                {"hgnc_id": "HGNC:99", "symbol": "ACMG", "status": "Entry Withdrawn"},
+                {"hgnc_id": "HGNC:1", "symbol": "PKD1", "status": "Approved"},
+            ],
+        }
     }
-    assert utils.HGNCNormalizer().normalize_symbol("OLD1")["found"] is False
+    res = utils.HGNCNormalizer().normalize_symbol("PKD1")
+    assert res["found"] is True
+    assert res["hgnc_id"] == "HGNC:1"
+
+    routes["symbol"] = {
+        "response": {
+            "numFound": 1,
+            "docs": [{"hgnc_id": "HGNC:99", "symbol": "ACMG", "status": "Entry Withdrawn"}],
+        }
+    }
+    assert utils.HGNCNormalizer().normalize_symbol("ACMG")["found"] is False
+
+
+def test_short_symbol_skips_alias_lookup(hgnc):
+    routes, calls = hgnc
+    routes["alias_symbol"] = hits({"hgnc_id": "HGNC:1", "symbol": "CAP1"})
+    result = utils.HGNCNormalizer().normalize_symbol("CAP")
+    assert result["found"] is False
+    assert "alias_symbol" not in calls
+    assert calls == ["symbol", "prev_symbol"]
+
+
+def test_v3_cached_entry_is_re_resolved(hgnc):
+    routes, calls = hgnc
+    normalizer = utils.HGNCNormalizer()
+    stale = {
+        "symbol": "CAP",
+        "version": 3,
+        "data": {
+            "hgnc_id": "HGNC:1",
+            "approved_symbol": "CAP1",
+            "found": True,
+            "was_alias": True,
+        },
+        "cached_at": "2999-01-01T00:00:00",
+    }
+    normalizer._get_cache_path("CAP").write_text(json.dumps(stale))
+    assert normalizer.normalize_symbol("CAP")["found"] is False
+    assert calls == ["symbol", "prev_symbol"]
 
 
 def test_unique_alias_match_is_normalized(hgnc):

@@ -73,43 +73,56 @@ class ConnectionManager:
         logger.sync_info("WebSocket disconnected", total_connections=len(self.active_connections))
 
     async def broadcast(self, message: dict[str, Any]) -> None:
-        """Broadcast message to all connected clients"""
+        """Broadcast message concurrently to all connected clients with per-socket timeout."""
         if not self.active_connections:
             return  # No connections to broadcast to
 
-        disconnected = []
-        for connection in self.active_connections:
-            try:
-                # Check if connection is still open before sending
-                if connection.client_state.value == 1:  # 1 = CONNECTED state
-                    await connection.send_json(message)
-                else:
-                    # Connection already closed, mark for cleanup
-                    disconnected.append(connection)
-            except WebSocketDisconnect:
-                # Client disconnected gracefully
-                await logger.warning(
-                    "Client disconnected during broadcast",
-                    total_connections=len(self.active_connections) - 1,
-                )
-                disconnected.append(connection)
-            except RuntimeError as e:
-                # WebSocket already closed or in invalid state
-                if "websocket.send" in str(e).lower() or "websocket.close" in str(e).lower():
-                    await logger.warning(
-                        "Attempted to send to closed websocket", message_type=message.get("type")
-                    )
-                else:
-                    await logger.error("Unexpected runtime error in websocket broadcast", error=e)
-                disconnected.append(connection)
-            except Exception as e:
-                # Unexpected error
-                await logger.error(
-                    "Unexpected error sending to websocket", error=e, error_type=type(e).__name__
-                )
-                disconnected.append(connection)
+        conns = list(self.active_connections)
+        open_conns: list[WebSocket] = []
+        disconnected: list[WebSocket] = []
 
-        # Clean up disconnected connections
+        for conn in conns:
+            if conn.client_state.value == 1:  # 1 = CONNECTED state
+                open_conns.append(conn)
+            else:
+                disconnected.append(conn)
+
+        if open_conns:
+            results = await asyncio.gather(
+                *(asyncio.wait_for(c.send_json(message), timeout=5.0) for c in open_conns),
+                return_exceptions=True,
+            )
+            for conn, result in zip(open_conns, results, strict=True):
+                if isinstance(result, BaseException):
+                    if isinstance(result, asyncio.TimeoutError):
+                        await logger.warning(
+                            "WebSocket send timed out during broadcast",
+                            message_type=message.get("type"),
+                        )
+                    elif isinstance(result, WebSocketDisconnect):
+                        await logger.warning(
+                            "Client disconnected during broadcast",
+                            total_connections=max(0, len(self.active_connections) - 1),
+                        )
+                    elif isinstance(result, RuntimeError) and (
+                        "websocket.send" in str(result).lower()
+                        or "websocket.close" in str(result).lower()
+                    ):
+                        await logger.warning(
+                            "Attempted to send to closed websocket",
+                            message_type=message.get("type"),
+                        )
+                    else:
+                        await logger.error(
+                            "Unexpected error sending to websocket",
+                            error=(
+                                result if isinstance(result, Exception) else Exception(str(result))
+                            ),
+                            error_type=type(result).__name__,
+                        )
+                    disconnected.append(conn)
+
+        # Clean up disconnected or timed-out connections
         for conn in disconnected:
             if conn in self.active_connections:
                 self.active_connections.remove(conn)
@@ -300,12 +313,9 @@ async def trigger_update(
     )
 
     try:
-        task = asyncio.create_task(task_manager.run_source(source_name))
-        await logger.info(
-            "Successfully created asyncio task", task_done=task.done(), source_name=source_name
-        )
+        await task_manager.run_source(source_name)
     except Exception as e:
-        await logger.error("Exception creating task", error=e, source_name=source_name)
+        await logger.error("Exception starting source update", error=e, source_name=source_name)
         raise
 
     await logger.info("Returning success response", source_name=source_name)
@@ -404,8 +414,8 @@ async def resume_source(
                 "annotation_pipeline", "is still finishing sources started before the pause"
             )
 
-    # Resume the update in background - now properly in async context
-    asyncio.create_task(task_manager.run_source(source_name, resume=True))
+    # Resume the update (run_source spawns its own tracked task or ARQ job)
+    await task_manager.run_source(source_name, resume=True)
 
     return ResponseBuilder.build_success_response(
         data={"status": "resumed", "message": f"{source_name} has been resumed"}

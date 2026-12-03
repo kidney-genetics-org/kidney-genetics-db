@@ -194,8 +194,14 @@ class ApiClient:
                 "upstream_unavailable",
                 "the data API rejected the request",
             )
-        resp.raise_for_status()
-        data = resp.json()
+        try:
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPStatusError, ValueError) as exc:
+            raise McpToolError(
+                "upstream_unavailable",
+                "upstream API returned an unexpected response",
+            ) from exc
         fetched_at = time.time()
         self._store(key, now, data, fetched_at)
         _note_fetch(fetched_at)

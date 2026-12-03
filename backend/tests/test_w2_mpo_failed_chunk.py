@@ -22,7 +22,7 @@ async def test_failed_zygosity_chunk_is_left_to_fallback() -> None:
             "total_phenotypes": 0,
         }
     }
-    client = MagicMock(get=AsyncMock(return_value=MagicMock(status_code=503)))
+    client = MagicMock(post=AsyncMock(return_value=MagicMock(status_code=503)))
     gene = MagicMock(id=7, approved_symbol="PKD1")
     with (
         patch.object(src, "_bulk_query_phenotypes", AsyncMock(return_value=pheno)),

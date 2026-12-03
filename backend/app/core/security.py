@@ -12,6 +12,8 @@ import jwt
 
 from app.core.config import settings
 
+MAX_PASSWORD_BYTES = 72
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
@@ -24,7 +26,10 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Returns:
         True if the password matches, False otherwise
     """
-    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+    encoded = plain_password.encode("utf-8")
+    if len(encoded) > MAX_PASSWORD_BYTES:
+        return False
+    return bcrypt.checkpw(encoded, hashed_password.encode("utf-8"))
 
 
 def get_password_hash(password: str) -> str:
@@ -37,7 +42,10 @@ def get_password_hash(password: str) -> str:
     Returns:
         The hashed password
     """
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
+    encoded = password.encode("utf-8")
+    if len(encoded) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"Password must not exceed {MAX_PASSWORD_BYTES} bytes")
+    return bcrypt.hashpw(encoded, bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 
 def create_access_token(
@@ -192,6 +200,9 @@ def validate_password_strength(password: str) -> tuple[bool, list[str]]:
 
     if len(password) < settings.PASSWORD_MIN_LENGTH:
         errors.append(f"Password must be at least {settings.PASSWORD_MIN_LENGTH} characters long")
+
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        errors.append(f"Password must not exceed {MAX_PASSWORD_BYTES} bytes")
 
     if not any(c.isupper() for c in password):
         errors.append("Password must contain at least one uppercase letter")

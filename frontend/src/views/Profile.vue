@@ -138,7 +138,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, useTemplateRef } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
 import { useForm } from 'vee-validate'
@@ -162,14 +162,10 @@ import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 
 const authStore = useAuthStore()
-const router = useRouter()
 const formRef = useTemplateRef('form')
 
 onMounted(() => {
   authStore.clearError()
-  if (!authStore.isAuthenticated) {
-    router.push('/login?redirect=/profile')
-  }
 })
 
 // Optional fields the API may send beyond the User type

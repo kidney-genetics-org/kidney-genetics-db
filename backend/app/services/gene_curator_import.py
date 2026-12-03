@@ -610,6 +610,27 @@ def _import_assessment(db: Session, item: dict[str, Any], report: dict[str, Any]
     report["no_association_replaced" if replaced else "no_association_created"].append(ref)
 
 
+def _commit_row(
+    db: Session,
+    record: GDA,
+    event_type: str,
+    admin: User,
+    ref: dict[str, Any],
+    report: dict[str, Any],
+) -> bool:
+    """Commit an imported or replaced row; record conflicts/DB errors without aborting the batch."""
+    try:
+        _commit_unique(db, record, event_type, admin)
+    except ResourceConflictError as e:  # a concurrent upload took the key
+        report["conflicts"].append({**ref, "reason": e.message})
+        return False
+    except (IntegrityError, DataError) as e:  # a database check the schema does not mirror
+        db.rollback()
+        report["rejected"].append({**ref, "reason": str(e.orig)})
+        return False
+    return True
+
+
 def _import_row(
     db: Session, item: dict[str, Any], author: User, admin: User, report: dict[str, Any]
 ) -> None:
@@ -658,8 +679,8 @@ def _import_row(
         # A Gene Curator re-curation replaces its earlier import; the event trace keeps the old one.
         # Two curations of one entity in the same file stay a conflict.
         _replace(existing, values, approval, author)
-        _commit_unique(db, existing, REPLACE, admin)
-        report["replaced"].append({**ref, "record_id": existing.id})
+        if _commit_row(db, existing, REPLACE, admin, ref, report):
+            report["replaced"].append({**ref, "record_id": existing.id})
         return
     if existing is not None:
         report["conflicts"].append(
@@ -684,16 +705,8 @@ def _import_row(
         **values,
     )
     db.add(record)
-    try:
-        _commit_unique(db, record, IMPORT, admin)  # event by the admin who uploaded
-    except ResourceConflictError as e:  # a concurrent upload took the key
-        report["conflicts"].append({**ref, "reason": e.message})
-        return
-    except (IntegrityError, DataError) as e:  # a database check the schema does not mirror
-        db.rollback()
-        report["rejected"].append({**ref, "reason": str(e.orig)})
-        return
-    report["created"].append({**ref, "record_id": record.id})
+    if _commit_row(db, record, IMPORT, admin, ref, report):  # event by the admin who uploaded
+        report["created"].append({**ref, "record_id": record.id})
 
 
 def _replace(record: GDA, values: dict[str, Any], approval: dict[str, Any], author: User) -> None:
@@ -733,8 +746,8 @@ def _refresh(
         report["already_imported"].append({**ref, "record_id": record.id})
         return
     _replace(record, values, _approval(item), author)
-    _commit_unique(db, record, REPLACE, admin)
-    report["replaced"].append({**ref, "record_id": record.id})
+    if _commit_row(db, record, REPLACE, admin, ref, report):
+        report["replaced"].append({**ref, "record_id": record.id})
 
 
 def import_export(db: Session, items: list[dict[str, Any]], admin: User) -> dict[str, Any]:

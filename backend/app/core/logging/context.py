@@ -111,12 +111,10 @@ def extract_context_from_request(request: Request) -> dict[str, Any]:
     if hasattr(request, "method"):
         context["method"] = request.method
 
-    # Extract IP address
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        context["ip_address"] = forwarded_for.split(",")[0].strip()
-    elif hasattr(request, "client") and request.client:
-        context["ip_address"] = request.client.host
+    # Extract IP address via shared trusted-proxy helper
+    from app.core.rate_limit import get_client_ip
+
+    context["ip_address"] = get_client_ip(request)
 
     # Extract user agent
     context["user_agent"] = request.headers.get("User-Agent")

@@ -8,6 +8,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { LogEntry, LogLevel } from '@/types/log'
+import { toCsv } from '@/utils/csv'
+import { sanitizeUrl } from '@/utils/logSanitizer'
 
 /**
  * Statistics tracked by the log store
@@ -242,7 +244,7 @@ export const useLogStore = defineStore('log', () => {
 
     if (includeMetadata) {
       exportData['metadata'] = {
-        url: window.location.href,
+        url: sanitizeUrl(window.location.href),
         userAgent: navigator.userAgent,
         screenResolution: `${window.screen.width}x${window.screen.height}`,
         viewport: `${window.innerWidth}x${window.innerHeight}`
@@ -300,12 +302,7 @@ export const useLogStore = defineStore('log', () => {
       log.url ?? ''
     ])
 
-    const csvContent = [
-      headers.join(','),
-      ...rows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-    ].join('\n')
-
-    return csvContent
+    return toCsv(headers, rows)
   }
 
   function getDefaultMaxEntries(): number {

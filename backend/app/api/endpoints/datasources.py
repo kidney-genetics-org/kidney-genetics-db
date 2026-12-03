@@ -7,6 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_db
 from app.core.background_tasks import task_manager
@@ -27,11 +28,8 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 
-@router.get("/")
-async def get_datasources(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """
-    Get information about all data sources and their current status
-    """
+def _get_datasources_sync(db: Session) -> dict[str, Any]:
+    """Synchronously gather datasource stats and metadata (runs in threadpool)."""
     sources = []
 
     try:
@@ -76,7 +74,8 @@ async def get_datasources(db: Session = Depends(get_db)) -> dict[str, Any]:
                 )
             ).fetchall()
     except Exception:
-        # If query fails, return empty result
+        # Roll back aborted PostgreSQL transaction so subsequent queries succeed
+        db.rollback()
         result = []
 
     # Create a mapping of source stats
@@ -112,6 +111,7 @@ async def get_datasources(db: Session = Depends(get_db)) -> dict[str, Any]:
             )
         ).fetchone()
     except Exception:
+        db.rollback()
         clingen_metadata = None
 
     # GenCC: submissions and submitters
@@ -400,24 +400,25 @@ async def get_datasources(db: Session = Depends(get_db)) -> dict[str, Any]:
     )
 
 
+@router.get("/")
+async def get_datasources(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """
+    Get information about all data sources and their current status
+    """
+    return await run_in_threadpool(_get_datasources_sync, db)
+
+
 @router.get("/DiagnosticPanels/providers")
 async def get_diagnostic_panel_providers(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Scraper provenance (URLs, scrape date, panels) for each diagnostic panel provider."""
     from app.services.hybrid_source_manager import list_diagnostic_panel_providers
 
-    providers = list_diagnostic_panel_providers(db)
+    providers = await run_in_threadpool(list_diagnostic_panel_providers, db)
     return ResponseBuilder.build_success_response(data=providers, meta={"count": len(providers)})
 
 
-@router.get("/{source_name}")
-async def get_datasource(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """
-    Get detailed information about a specific data source
-    """
-    # Get basic config
-    if source_name not in DATA_SOURCE_CONFIG:
-        raise DataSourceError(source_name, "configuration", "Unknown data source")
-
+def _get_datasource_sync(source_name: str, db: Session) -> dict[str, Any]:
+    """Synchronously fetch detailed datasource stats and top genes."""
     config = DATA_SOURCE_CONFIG[source_name]
 
     # Get statistics
@@ -479,7 +480,7 @@ async def get_datasource(source_name: str, db: Session = Depends(get_db)) -> dic
                 "top_genes": [
                     {
                         "symbol": gene[0],
-                        "score": round(gene[1], 4) if gene[1] else 0.0,
+                        "score": round(gene[1], 4) if gene[1] is not None else 0.0,
                         "count": gene[2],
                     }
                     for gene in top_genes
@@ -499,6 +500,16 @@ async def get_datasource(source_name: str, db: Session = Depends(get_db)) -> dic
                 "message": "No data available for this source",
             }
         )
+
+
+@router.get("/{source_name}")
+async def get_datasource(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """
+    Get detailed information about a specific data source
+    """
+    if source_name not in DATA_SOURCE_CONFIG:
+        raise DataSourceError(source_name, "configuration", "Unknown data source")
+    return await run_in_threadpool(_get_datasource_sync, source_name, db)
 
 
 @router.post("/{source_name}/update")

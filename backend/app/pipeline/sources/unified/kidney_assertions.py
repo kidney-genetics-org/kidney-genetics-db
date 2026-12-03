@@ -139,6 +139,8 @@ def _panel_genes(db: Any) -> set[str]:
         .distinct()
         .all()
     )
+    if hasattr(db, "commit"):
+        db.commit()  # release read TX before downstream network/thread work
     return {symbol for (symbol,) in rows}
 
 

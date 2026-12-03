@@ -70,11 +70,11 @@ async def initialize_database(db: Session) -> dict:
         else:
             await logger.info("All annotation sources already exist")
 
-        # Step 3: Clear corrupted cache
-        await logger.info("Clearing cache...")
-        cache_cleared = await clear_cache(db)
+        # Step 3: Prune only expired cache entries (preserve valid L2 entries across restarts)
+        await logger.info("Pruning expired cache entries...")
+        cache_cleared = await prune_expired_cache(db)
         status["cache_cleared"] = cache_cleared
-        await logger.info(f"Cache cleared: {cache_cleared} entries removed")
+        await logger.info(f"Expired cache pruned: {cache_cleared} entries removed")
 
         # Step 4: Check if we need to run evidence aggregation
         await logger.info("Checking if evidence aggregation is needed...")
@@ -282,6 +282,36 @@ async def seed_annotation_sources(db: Session) -> int:
         db.rollback()
         await logger.error(
             "Error seeding annotation sources",
+            error=str(e),
+            error_type=type(e).__name__,
+        )
+        return 0
+
+
+async def prune_expired_cache(db: Session) -> int:
+    """
+    Remove only expired L2 cache entries on startup so valid cached entries survive restarts.
+
+    Args:
+        db: Database session
+
+    Returns:
+        int: Number of expired cache entries removed
+    """
+    try:
+        result = db.execute(
+            text("DELETE FROM cache_entries WHERE expires_at IS NOT NULL AND expires_at <= NOW()")
+        )
+        count = int(result.rowcount or 0)
+        db.commit()
+        if count > 0:
+            await logger.info("Pruned expired cache entries", count=count)
+        return count
+
+    except Exception as e:
+        db.rollback()
+        await logger.error(
+            "Error pruning expired cache entries",
             error=str(e),
             error_type=type(e).__name__,
         )

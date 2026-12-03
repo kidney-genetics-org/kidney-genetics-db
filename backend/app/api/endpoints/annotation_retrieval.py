@@ -7,10 +7,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.dependencies import require_admin
 from app.core.exceptions import GeneNotFoundError
 from app.core.logging import get_logger
 from app.models.gene import Gene
 from app.models.gene_annotation import AnnotationSource, GeneAnnotation
+from app.models.user import User
 
 router = APIRouter()
 logger = get_logger(__name__)
@@ -286,7 +288,10 @@ async def get_annotation_statistics(db: Session = Depends(get_db)) -> dict[str, 
 
 
 @router.get("/pipeline/status")
-async def get_pipeline_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+async def get_pipeline_status(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict[str, Any]:
     """
     Get annotation pipeline status.
 
@@ -309,7 +314,9 @@ async def get_pipeline_status(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/scheduler/jobs")
-async def get_scheduled_jobs() -> dict[str, Any]:
+async def get_scheduled_jobs(
+    _: User = Depends(require_admin),
+) -> dict[str, Any]:
     """
     Get list of scheduled annotation update jobs.
 

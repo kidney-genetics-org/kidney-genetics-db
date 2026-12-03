@@ -1,10 +1,11 @@
 """
 Automated maintenance tasks for the logging system.
 
-Provides scheduled tasks for log cleanup, optimization, and monitoring.
+Provides scheduled tasks for log cleanup and monitoring.
 """
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -22,7 +23,6 @@ class LogMaintenance:
         self,
         retention_days: int = 30,
         cleanup_interval_hours: int = 24,
-        optimization_interval_days: int = 7,
     ):
         """
         Initialize log maintenance configuration.
@@ -30,11 +30,9 @@ class LogMaintenance:
         Args:
             retention_days: Number of days to retain logs
             cleanup_interval_hours: Hours between cleanup runs
-            optimization_interval_days: Days between table optimization
         """
         self.retention_days = retention_days
         self.cleanup_interval_hours = cleanup_interval_hours
-        self.optimization_interval_days = optimization_interval_days
         self._cleanup_task: asyncio.Task[None] | None = None
         self._monitor_task: asyncio.Task[None] | None = None
 
@@ -84,14 +82,8 @@ class LogMaintenance:
             except Exception as e:
                 await logger.error("Monitor loop error", error=e)
 
-    async def cleanup_old_logs(self) -> dict[str, Any]:
-        """
-        Clean up logs older than retention period.
-
-        Returns:
-            Statistics about the cleanup operation
-        """
-        # Import here to avoid circular import
+    def _cleanup_old_logs_sync(self) -> tuple[int, datetime]:
+        """Run log retention cleanup synchronously (intended for asyncio.to_thread)."""
         from app.core.database import get_db_context
 
         with get_db_context() as db:
@@ -115,12 +107,12 @@ class LogMaintenance:
 
             # Count logs to be deleted
             count_query = "SELECT COUNT(*) FROM system_logs WHERE timestamp < :cutoff"
-            count_result = db.execute(text(count_query), {"cutoff": cutoff_time}).scalar()
+            count_result = db.execute(text(count_query), {"cutoff": cutoff_time}).scalar() or 0
 
+            total_deleted = 0
             if count_result > 0:
                 # Delete old logs in batches to avoid locking
                 batch_size = 1000
-                total_deleted = 0
 
                 while True:
                     delete_query = """
@@ -136,38 +128,42 @@ class LogMaintenance:
                         text(delete_query), {"cutoff": cutoff_time, "batch_size": batch_size}
                     )
 
-                    deleted = result.rowcount
+                    deleted = result.rowcount or 0
                     total_deleted += deleted
                     db.commit()
 
                     if deleted < batch_size:
                         break
 
-                    await asyncio.sleep(0.1)  # Brief pause between batches
+                    time.sleep(0.1)  # Brief pause between batches
 
-                await logger.info(
-                    "Log cleanup completed",
-                    logs_deleted=total_deleted,
-                    cutoff_date=cutoff_time.isoformat(),
-                )
+            return total_deleted, cutoff_time
 
-                return {"logs_deleted": total_deleted, "cutoff_date": cutoff_time.isoformat()}
-            else:
-                await logger.debug("No logs to cleanup", cutoff_date=cutoff_time.isoformat())
-                return {"logs_deleted": 0}
-
-    async def monitor_log_volume(self) -> dict[str, Any]:
+    async def cleanup_old_logs(self) -> dict[str, Any]:
         """
-        Monitor log volume and alert if growing too fast.
+        Clean up logs older than retention period.
 
         Returns:
-            Current log volume statistics
+            Statistics about the cleanup operation
         """
-        # Import here to avoid circular import
+        total_deleted, cutoff_time = await asyncio.to_thread(self._cleanup_old_logs_sync)
+
+        if total_deleted > 0:
+            await logger.info(
+                "Log cleanup completed",
+                logs_deleted=total_deleted,
+                cutoff_date=cutoff_time.isoformat(),
+            )
+            return {"logs_deleted": total_deleted, "cutoff_date": cutoff_time.isoformat()}
+
+        await logger.debug("No logs to cleanup", cutoff_date=cutoff_time.isoformat())
+        return {"logs_deleted": 0}
+
+    def _query_log_volume_sync(self) -> dict[str, Any]:
+        """Query system_logs volume statistics synchronously (intended for asyncio.to_thread)."""
         from app.core.database import get_db_context
 
         with get_db_context() as db:
-            # Get current statistics
             stats_query = """
                 SELECT
                     COUNT(*) as total_logs,
@@ -179,44 +175,44 @@ class LogMaintenance:
             """
 
             result = db.execute(text(stats_query)).first()
-
-            stats = {
+            return {
                 "total_logs": result.total_logs,
                 "last_hour": result.last_hour,
                 "last_day": result.last_day,
                 "errors_last_hour": result.errors_last_hour,
+                "table_size_bytes": result.table_size_bytes,
                 "table_size_mb": round(result.table_size_bytes / 1024 / 1024, 2),
             }
 
-            # Check for anomalies
-            if result.last_hour > 10000:
-                await logger.warning("High log volume detected", logs_last_hour=result.last_hour)
-
-            if result.errors_last_hour > 100:
-                await logger.warning(
-                    "High error rate detected", errors_last_hour=result.errors_last_hour
-                )
-
-            if result.table_size_bytes > 1024 * 1024 * 1024:  # 1GB
-                await logger.warning("Large log table size", size_mb=stats["table_size_mb"])
-
-            return stats
-
-    async def optimize_log_table(self) -> None:
+    async def monitor_log_volume(self) -> dict[str, Any]:
         """
-        Optimize the log table for better performance.
+        Monitor log volume and alert if growing too fast.
 
-        Runs VACUUM and ANALYZE on the system_logs table.
+        Returns:
+            Current log volume statistics
         """
-        # Import here to avoid circular import
-        from app.core.database import get_db_context
+        raw = await asyncio.to_thread(self._query_log_volume_sync)
+        stats = {
+            "total_logs": raw["total_logs"],
+            "last_hour": raw["last_hour"],
+            "last_day": raw["last_day"],
+            "errors_last_hour": raw["errors_last_hour"],
+            "table_size_mb": raw["table_size_mb"],
+        }
 
-        with get_db_context() as db:
-            # Note: VACUUM cannot run in a transaction
-            db.execute(text("COMMIT"))  # End any existing transaction
-            db.execute(text("VACUUM ANALYZE system_logs"))
+        # Check for anomalies
+        if raw["last_hour"] > 10000:
+            await logger.warning("High log volume detected", logs_last_hour=raw["last_hour"])
 
-            await logger.info("Log table optimized")
+        if raw["errors_last_hour"] > 100:
+            await logger.warning(
+                "High error rate detected", errors_last_hour=raw["errors_last_hour"]
+            )
+
+        if raw["table_size_bytes"] > 1024 * 1024 * 1024:  # 1GB
+            await logger.warning("Large log table size", size_mb=stats["table_size_mb"])
+
+        return stats
 
 
 # Global instance

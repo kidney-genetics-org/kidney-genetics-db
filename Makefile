@@ -95,8 +95,8 @@ help:
 	@echo "  make prod-logs       - Show production Docker logs"
 	@echo "  make prod-restart    - Restart production services"
 	@echo "  make prod-down       - Stop production"
-	@echo "  make npm-network-create - Create shared npm_proxy_network"
-	@echo "  make npm-network-check  - Check shared npm_proxy_network"
+	@echo "  make npm-network-create - Create shared $(NPM_SHARED_NETWORK_NAME)"
+	@echo "  make npm-network-check  - Check shared $(NPM_SHARED_NETWORK_NAME)"
 
 # ════════════════════════════════════════════════════════════════════
 # HYBRID DEVELOPMENT MODE (DB in Docker, API/Frontend local)
@@ -131,6 +131,7 @@ hybrid-down:
 # Start all services in Docker
 dev-up:
 	@echo "Starting full Docker development environment..."
+	@mkdir -p backend/.cache backend/data
 	@$(DOCKER_COMPOSE) up -d
 	@echo "⏳ Waiting for services to be ready..."
 	@sleep 5
@@ -915,7 +916,7 @@ prod-build:
 
 prod-up:
 	@echo "🚀 Starting production deployment (NPM mode)..."
-	@echo "⚠️  Requires 'npm_proxy_network' network to exist!"
+	@echo "⚠️  Requires '$(NPM_SHARED_NETWORK_NAME)' network to exist!"
 	@$(MAKE) npm-network-check
 	$(DOCKER_COMPOSE) -f docker-compose.prod.yml up -d
 
@@ -938,7 +939,7 @@ prod-test-up:
 	@echo "🧪 Starting production TEST mode (ports exposed)..."
 	@echo "Access:"
 	@echo "  - Frontend: http://localhost:8080"
-	@echo "  - Backend API: http://localhost:8001/api/health"
+	@echo "  - Backend API: http://localhost:8001/health"
 	@echo "  - Database: localhost:5433"
 	$(DOCKER_COMPOSE) -f docker-compose.prod.test.yml up -d
 
@@ -953,16 +954,18 @@ prod-test-health:
 	@echo "=== Test Mode Health Check ==="
 	@echo "Frontend: http://localhost:8080"
 	@echo -n "Backend API: "
-	@curl -sf http://localhost:8001/api/health >/dev/null && echo "✅ Healthy" || echo "❌ Unhealthy"
+	@curl -sf http://localhost:8001/health >/dev/null && echo "✅ Healthy" || echo "❌ Unhealthy"
 	@echo ""
 	@docker ps --filter "name=kidney_genetics" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 
-# Network management
+# Network management (aligned with docker-compose.prod.yml)
+NPM_SHARED_NETWORK_NAME ?= npm_default
+
 npm-network-create:
-	@echo "🌐 Creating shared npm_proxy_network..."
-	@docker network create npm_proxy_network 2>/dev/null || echo "✅ Network already exists"
+	@echo "🌐 Creating shared $(NPM_SHARED_NETWORK_NAME)..."
+	@docker network create $(NPM_SHARED_NETWORK_NAME) 2>/dev/null || echo "✅ Network already exists"
 
 npm-network-check:
-	@docker network inspect npm_proxy_network >/dev/null 2>&1 || \
-	(echo "❌ npm_proxy_network missing! Run: make npm-network-create" && exit 1)
-	@echo "✅ npm_proxy_network exists"
+	@docker network inspect $(NPM_SHARED_NETWORK_NAME) >/dev/null 2>&1 || \
+	(echo "❌ $(NPM_SHARED_NETWORK_NAME) missing! Run: make npm-network-create" && exit 1)
+	@echo "✅ $(NPM_SHARED_NETWORK_NAME) exists"

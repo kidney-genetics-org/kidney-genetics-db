@@ -78,3 +78,41 @@ def test_unlisted_paths_denied(path: str) -> None:
     assert is_allowed("GET", path) is False
     with pytest.raises(PermissionError):
         assert_allowed("GET", path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/genes/..",
+        "/api/genes/.",
+        "/api/genes/../admin/users",
+        "/api/genes/PKD1?admin=1",
+        "/api/genes/PKD1#frag",
+        "/api/genes/PKD1%2F..%2Fadmin",
+        "/api/genes/PKD1\\admin",
+        "/api/genes/PKD1\n",
+        "/api/genes/PKD1 extra",
+        "/api/genes/PKD1\x00",
+        "/api/genes/-invalid",
+        "/api/genes/-invalid/evidence",
+        "/api/genes/..%2Fadmin/evidence",
+    ],
+)
+def test_traversal_and_special_chars_denied(path: str) -> None:
+    assert is_allowed("GET", path) is False
+    with pytest.raises(PermissionError):
+        assert_allowed("GET", path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/genes/HLA-A",
+        "/api/genes/IGH@",
+        "/api/genes/C5orf42/evidence",
+        "/api/genes/MT-CO1.1",
+    ],
+)
+def test_valid_symbol_characters_allowed(path: str) -> None:
+    assert is_allowed("GET", path) is True
+    assert_allowed("GET", path)

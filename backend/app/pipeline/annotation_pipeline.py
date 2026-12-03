@@ -307,8 +307,8 @@ class AnnotationPipeline:
             log_resource_checkpoint("pipeline.phase1_start")
             if "hgnc" in sources_to_update:
                 logger.sync_info("Processing HGNC first (dependency for other sources)")
-                if await run_alone("hgnc"):
-                    sources_to_update.remove("hgnc")
+                await run_alone("hgnc")
+                sources_to_update.remove("hgnc")
                 log_resource_checkpoint("pipeline.phase1_hgnc_done")
 
             # MONDO maps the disease IDs other sources store (HPO), so it runs last (#28)
@@ -418,9 +418,14 @@ class AnnotationPipeline:
             if self.progress_tracker:
                 # The checkpoint has been consumed; a later fresh run must not resume it.
                 self.progress_tracker.progress_record.progress_metadata = {}
-                self.progress_tracker.complete(
-                    operation=f"Update completed in {duration:.1f} seconds"
-                )
+                if errors and not results:
+                    self.progress_tracker.error(
+                        error_message=f"All annotation sources failed ({len(errors)} errors)"
+                    )
+                else:
+                    self.progress_tracker.complete(
+                        operation=f"Update completed in {duration:.1f} seconds"
+                    )
 
             log_resource_checkpoint("pipeline.complete")
             logger.sync_info("Annotation update completed", **summary)
@@ -911,183 +916,201 @@ class AnnotationPipeline:
 
         source_class = self.sources[source_name]
         source = source_class(source_db)  # Source gets the dedicated session
-        source.batch_mode = True
-
-        total_genes = len(genes)
-        successful = 0
-        failed = 0
-        failed_genes: list[Gene] = []
-
-        # Phase 1: Batch fetch
-        self._report(source_name, "fetching")
-
-        batch_data: dict[int, dict[str, Any]] = {}
-        fetch_failed = False
         try:
-            batch_data = await source.fetch_batch(genes)
-            if batch_data is None:
-                batch_data = {}
-            log_resource_checkpoint(
-                f"source.{source_name}.fetch_done", extra={"fetched": len(batch_data)}
-            )
-            logger.sync_info(
-                f"Batch fetch complete for {source_name}",
-                fetched=len(batch_data),
-                total=total_genes,
-            )
-        except Exception as e:
-            fetch_failed = True
-            logger.sync_warning(
-                f"Batch fetch failed for {source_name}, falling back to per-gene: {e}",
-            )
+            source.batch_mode = True
 
-        # Phase 2: Bulk upsert using the source-local session
-        if batch_data:
-            self._report(source_name, f"writing {len(batch_data)}")
+            total_genes = len(genes)
+            successful = 0
+            failed = 0
+            failed_genes: list[Gene] = []
 
-            # JSON-encoding and inserting thousands of rows must not block the event loop (#363);
-            # source_db is only used by this coroutine, which waits for the thread.
-            upsert_count = await asyncio.to_thread(
-                self._bulk_upsert_annotations_with_session,
-                source_name,
-                source.version,
-                batch_data,
-                source_db,
-            )
-            successful = upsert_count
-            log_resource_checkpoint(
-                f"source.{source_name}.upsert_done", extra={"upserted": upsert_count}
-            )
-            logger.sync_info(
-                f"Bulk upsert complete for {source_name}",
-                upserted=upsert_count,
-            )
+            # Phase 1: Batch fetch
+            self._report(source_name, "fetching")
 
-        source_db.commit()  # Release between phases
-
-        # Phase 3: Per-gene fallback
-        missed_genes = [g for g in genes if g.id not in batch_data]
-        if missed_genes:
-            logger.sync_info(
-                f"Per-gene fallback for {source_name}",
-                missed=len(missed_genes),
-            )
-            for i, gene in enumerate(missed_genes):
-                if i % 100 == 0:
-                    self._report(source_name, f"per-gene {i}/{len(missed_genes)}")
-                try:
-                    if await source.update_gene(gene):
-                        successful += 1
-                    else:
-                        failed_genes.append(gene)
-                        failed += 1
-                except Exception as e:
-                    logger.sync_warning(f"Failed to update {gene.approved_symbol}: {e}")
-                    failed_genes.append(gene)
-                    failed += 1
-
+            batch_data: dict[int, dict[str, Any]] = {}
+            fetch_failed = False
             try:
-                source_db.commit()
+                batch_data = await source.fetch_batch(genes)
+                if batch_data is None:
+                    batch_data = {}
+                log_resource_checkpoint(
+                    f"source.{source_name}.fetch_done", extra={"fetched": len(batch_data)}
+                )
+                logger.sync_info(
+                    f"Batch fetch complete for {source_name}",
+                    fetched=len(batch_data),
+                    total=total_genes,
+                )
             except Exception as e:
-                logger.sync_error(f"Fallback commit failed for {source_name}: {e}")
-                source_db.rollback()
-                raise  # same as the bulk path: fail the source, keep freshness (#294)
+                fetch_failed = True
+                logger.sync_warning(
+                    f"Batch fetch failed for {source_name}, falling back to per-gene: {e}",
+                )
 
-        # Phase 4: Retry failed genes
-        if failed_genes:
-            logger.sync_info(f"Retrying {len(failed_genes)} failed genes with backoff")
-            retry_config = RetryConfig(
-                max_retries=3, initial_delay=2.0, exponential_base=2.0, max_delay=30.0
+            # Phase 2: Bulk upsert using the source-local session
+            if batch_data:
+                self._report(source_name, f"writing {len(batch_data)}")
+
+                # JSON-encoding and inserting thousands of rows must not block the event loop (#363);
+                # source_db is only used by this coroutine, which waits for the thread.
+                upsert_count = await asyncio.to_thread(
+                    self._bulk_upsert_annotations_with_session,
+                    source_name,
+                    source.version,
+                    batch_data,
+                    source_db,
+                )
+                successful = upsert_count
+                log_resource_checkpoint(
+                    f"source.{source_name}.upsert_done", extra={"upserted": upsert_count}
+                )
+                logger.sync_info(
+                    f"Bulk upsert complete for {source_name}",
+                    upserted=upsert_count,
+                )
+
+            source_db.commit()  # Release between phases
+
+            # Dataset-level load errors (Descartes/Mondo/Ensembl/HPO) cannot succeed per gene
+            load_error = (
+                getattr(source, "_load_error", None)
+                or getattr(source, "_bulk_load_error", None)
+                or getattr(source, "_clinical_classifier_error", None)
             )
+            if fetch_failed and load_error is not None:
+                logger.sync_warning(
+                    f"Skipping per-gene fallback and retries for {source_name} due to dataset load error: {load_error}"
+                )
+            else:
+                # Phase 3: Per-gene fallback
+                source._bypass_cache = force or fetch_failed
+                missed_genes = [g for g in genes if g.id not in batch_data]
+                if missed_genes:
+                    logger.sync_info(
+                        f"Per-gene fallback for {source_name}",
+                        missed=len(missed_genes),
+                    )
+                    for i, gene in enumerate(missed_genes):
+                        if i % 100 == 0:
+                            self._report(source_name, f"per-gene {i}/{len(missed_genes)}")
+                        try:
+                            if await source.update_gene(gene):
+                                successful += 1
+                            else:
+                                failed_genes.append(gene)
+                                failed += 1
+                        except Exception as e:
+                            logger.sync_warning(f"Failed to update {gene.approved_symbol}: {e}")
+                            failed_genes.append(gene)
+                            failed += 1
 
-            @retry_with_backoff(config=retry_config)
-            async def retry_gene(gene: Gene) -> bool:
-                return await source.update_gene(gene)
+                    try:
+                        source_db.commit()
+                    except Exception as e:
+                        logger.sync_error(f"Fallback commit failed for {source_name}: {e}")
+                        source_db.rollback()
+                        raise  # same as the bulk path: fail the source, keep freshness (#294)
 
-            for gene in failed_genes:
-                try:
-                    if await retry_gene(gene):
-                        successful += 1
-                        failed -= 1
-                        logger.sync_info(f"Successfully retried {gene.approved_symbol}")
-                except Exception as e:
-                    logger.sync_error(f"Failed to retry {gene.approved_symbol}: {e}")
+                # Phase 4: Retry failed genes
+                if failed_genes:
+                    logger.sync_info(f"Retrying {len(failed_genes)} failed genes with backoff")
+                    retry_config = RetryConfig(
+                        max_retries=3, initial_delay=2.0, exponential_base=2.0, max_delay=30.0
+                    )
 
-        source.batch_mode = False
+                    @retry_with_backoff(config=retry_config)
+                    async def retry_gene(gene: Gene) -> bool:
+                        return await source.update_gene(gene)
 
-        # Clear caches in background using a dedicated session
-        try:
-            from app.core.cache_service import get_cache_service
-            from app.services.network_analysis_service import network_service
+                    for gene in failed_genes:
+                        try:
+                            if await retry_gene(gene):
+                                successful += 1
+                                failed -= 1
+                                logger.sync_info(f"Successfully retried {gene.approved_symbol}")
+                        except Exception as e:
+                            logger.sync_error(f"Failed to retry {gene.approved_symbol}: {e}")
 
-            def clear_cache_sync() -> None:
-                thread_db = SessionLocal()
-                try:
-                    # Drop in-process graphs too, else a stale graph is re-cached (#336).
-                    # ponytail: a /build already in flight during this clear can still re-cache
-                    # pre-update data for up to ~2 h (graph TTL, then a fresh response TTL on top);
-                    # add a cache generation if refreshes get frequent.
-                    network_service.clear_cache()
-                    cache_service = get_cache_service(thread_db)
-                    if cache_service:
-                        cache_service.clear_namespace_sync(source_name.lower())
-                        cache_service.clear_namespace_sync("annotations")
-                        # Network/enrichment responses are built from annotations (#336)
-                        cache_service.clear_namespace_sync("network_analysis")
-                        # Gene-list clinical groups (genes.py HPO_CACHE_NAMESPACE, 1 h TTL)
-                        cache_service.clear_namespace_sync("hpo_classifications")
-                        logger.sync_debug(f"Cleared cache for {source_name}")
-                finally:
-                    thread_db.close()
+            source.batch_mode = False
 
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(get_thread_pool_executor(), clear_cache_sync)
-        except Exception as e:
-            logger.sync_debug(f"Cache clear failed: {e}")
+            # Clear caches in background using a dedicated session
+            try:
+                from app.core.cache_service import get_cache_service
+                from app.services.network_analysis_service import network_service
 
-        if total_genes and successful == 0:
-            # An outage (fetch raised, or genes that had data now get none) fails the source and
-            # keeps it due; genes the source simply has no data for must not (#360).
-            had_data = (
-                source_db.query(GeneAnnotation.id)
-                .filter(GeneAnnotation.source == source_name, GeneAnnotation.gene_id.in_(gene_ids))
-                .first()
-            )
+                def clear_cache_sync() -> None:
+                    thread_db = SessionLocal()
+                    try:
+                        # Drop in-process graphs too, else a stale graph is re-cached (#336).
+                        # ponytail: a /build already in flight during this clear can still re-cache
+                        # pre-update data for up to ~2 h (graph TTL, then a fresh response TTL on top);
+                        # add a cache generation if refreshes get frequent.
+                        network_service.clear_cache()
+                        cache_service = get_cache_service(thread_db)
+                        if cache_service:
+                            cache_service.clear_namespace_sync(source_name.lower())
+                            cache_service.clear_namespace_sync("annotations")
+                            # Network/enrichment responses are built from annotations (#336)
+                            cache_service.clear_namespace_sync("network_analysis")
+                            # Gene-list clinical groups (genes.py HPO_CACHE_NAMESPACE, 1 h TTL)
+                            cache_service.clear_namespace_sync("hpo_classifications")
+                            logger.sync_debug(f"Cleared cache for {source_name}")
+                    finally:
+                        thread_db.close()
+
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(get_thread_pool_executor(), clear_cache_sync)
+            except Exception as e:
+                logger.sync_debug(f"Cache clear failed: {e}")
+
+            if total_genes and successful == 0:
+                # An outage (fetch raised, or genes that had data now get none) fails the source and
+                # keeps it due; genes the source simply has no data for must not (#360).
+                had_data = (
+                    source_db.query(GeneAnnotation.id)
+                    .filter(
+                        GeneAnnotation.source == source_name, GeneAnnotation.gene_id.in_(gene_ids)
+                    )
+                    .first()
+                )
+                source_db.commit()
+                if fetch_failed or had_data:
+                    raise RuntimeError(f"{source_name}: 0/{total_genes} genes updated")
+
+            # Always update source metadata after a run so the scheduler
+            # advances next_update even when no genes needed updating (avoids
+            # the source being perpetually "due" with nothing to do).
+            source_record = source.source_record
+            # Remembered for the next run's time-remaining estimate
+            source_record.config = {
+                **(source_record.config or {}),
+                "last_run_seconds": round(time.monotonic() - started),
+            }
+            source_record.last_update = datetime.utcnow()
+            source_record.next_update = datetime.utcnow() + timedelta(days=source.cache_ttl_days)
             source_db.commit()
-            if fetch_failed or had_data:
-                raise RuntimeError(f"{source_name}: 0/{total_genes} genes updated")
 
-        # Always update source metadata after a run so the scheduler
-        # advances next_update even when no genes needed updating (avoids
-        # the source being perpetually "due" with nothing to do).
-        source_record = source.source_record
-        # Remembered for the next run's time-remaining estimate
-        source_record.config = {
-            **(source_record.config or {}),
-            "last_run_seconds": round(time.monotonic() - started),
-        }
-        source_record.last_update = datetime.utcnow()
-        source_record.next_update = datetime.utcnow() + timedelta(days=source.cache_ttl_days)
-        source_db.commit()
+            stale = self._stale_gene_ids(source_name, source_db)
+            stale_left = stale.count() if stale is not None else 0
+            if stale_left:
+                symbols = stale.join(Gene, Gene.id == GeneAnnotation.gene_id).with_entities(
+                    Gene.approved_symbol
+                )
+                logger.sync_warning(
+                    f"{source_name}: {stale_left} annotations still stale after the run",
+                    genes=[symbol for (symbol,) in symbols.limit(20)],
+                )
+                source_db.commit()
 
-        stale = self._stale_gene_ids(source_name, source_db)
-        stale_left = stale.count() if stale is not None else 0
-        if stale_left:
-            symbols = stale.join(Gene, Gene.id == GeneAnnotation.gene_id).with_entities(
-                Gene.approved_symbol
-            )
-            logger.sync_warning(
-                f"{source_name}: {stale_left} annotations still stale after the run",
-                genes=[symbol for (symbol,) in symbols.limit(20)],
-            )
-            source_db.commit()
-
-        return {
-            "successful": successful,
-            "failed": failed,
-            "total": total_genes,
-            "recovery_attempted": len(failed_genes) > 0,
-        }
+            return {
+                "successful": successful,
+                "failed": failed,
+                "total": total_genes,
+                "recovery_attempted": len(failed_genes) > 0,
+            }
+        finally:
+            if hasattr(source, "aclose"):
+                await source.aclose()
 
     def _bulk_upsert_annotations_with_session(
         self,

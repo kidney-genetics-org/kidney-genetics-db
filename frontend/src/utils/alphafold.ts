@@ -49,23 +49,34 @@ async function fetchCanonicalModel(accession: string): Promise<AlphaFoldEntry | 
 export type AlphaFoldModel = { entry: AlphaFoldEntry; file: Blob } | null
 
 // Per page session: the 3D tab remounts on every visit and EBI serves files with max-age=0
+const MAX_CACHED_MODELS = 8
 const modelCache = new Map<string, Promise<AlphaFoldModel>>()
 
 /**
  * Metadata plus the mmCIF model file, fetched once per session per accession (null: no
- * prediction). A failed load is evicted so Retry fetches again.
+ * prediction). Bounded LRU cache; a failed load is evicted so Retry fetches again.
  */
 export function fetchModel(accession: string): Promise<AlphaFoldModel> {
-  let model = modelCache.get(accession)
-  if (!model) {
-    model = fetchCanonicalModel(accession).then(async entry => {
-      if (!entry) return null
-      const res = await fetch(entry.cifUrl)
-      if (!res.ok) throw new Error(`AlphaFold DB model download responded ${res.status}`)
-      return { entry, file: await res.blob() }
-    })
-    model.catch(() => modelCache.delete(accession))
-    modelCache.set(accession, model)
+  const cached = modelCache.get(accession)
+  if (cached) {
+    // Refresh Map insertion order so recently used models stay hot
+    modelCache.delete(accession)
+    modelCache.set(accession, cached)
+    return cached
+  }
+  const model = fetchCanonicalModel(accession).then(async entry => {
+    if (!entry) return null
+    const res = await fetch(entry.cifUrl)
+    if (!res.ok) throw new Error(`AlphaFold DB model download responded ${res.status}`)
+    return { entry, file: await res.blob() }
+  })
+  model.catch(() => {
+    if (modelCache.get(accession) === model) modelCache.delete(accession)
+  })
+  modelCache.set(accession, model)
+  if (modelCache.size > MAX_CACHED_MODELS) {
+    const oldestKey = modelCache.keys().next().value
+    if (oldestKey !== undefined) modelCache.delete(oldestKey)
   }
   return model
 }
@@ -183,7 +194,12 @@ export function residuesByCategory(variants: MissenseVariant[]): Map<string, num
   const groups = new Map<string, number[]>()
   for (const [residue, rank] of [...best].sort((a, b) => a[0] - b[0])) {
     const key = CATEGORY_ORDER[rank]!
-    groups.set(key, [...(groups.get(key) ?? []), residue])
+    let list = groups.get(key)
+    if (!list) {
+      list = []
+      groups.set(key, list)
+    }
+    list.push(residue)
   }
   return groups
 }

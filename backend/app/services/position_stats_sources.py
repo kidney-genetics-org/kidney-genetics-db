@@ -207,7 +207,7 @@ async def fetch_alphafold_model(
         cif = await _download_cif(client, entry["cifUrl"])
         if cif is None:
             return {}
-        model["residues"] = parse_ca_atoms(cif)
+        model["residues"] = await run_in_threadpool(parse_ca_atoms, cif)
     return model
 
 
@@ -264,11 +264,15 @@ def _load_gene(db: Session, symbol: str) -> dict[str, Any]:
 async def get_position_statistics(db: Session, symbol: str, min_stars: int) -> dict[str, Any]:
     """Position statistics for a gene; raises GeneNotFoundError, LookupError or UpstreamError."""
     g = await run_in_threadpool(_load_gene, db, symbol)
+    # Release DB connection before external HTTP requests unless inside a test savepoint
+    if not db.in_nested_transaction():
+        db.close()
     accession = g["uniprot"].get("accession")
     if not accession:
         raise LookupError(f"No UniProt accession for {g['symbol']}")
     # UniProt timestamp too: a domain refresh changes the domain tests.
     key = f"v{STATS_VERSION}:{g['symbol']}:{min_stars}:{g['clinvar_at']}:{g['uniprot_at']}"
+    # CacheService uses db_session only as the L2 enablement flag and opens short-lived sessions
     cache = get_cache_service(db)
     hit = await cache.get(key, namespace="position_stats")
     if hit is not None:

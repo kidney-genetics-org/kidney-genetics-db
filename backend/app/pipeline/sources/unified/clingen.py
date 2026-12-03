@@ -115,6 +115,9 @@ class ClinGenUnifiedSource(UnifiedDataSource):
             raise RuntimeError("HTTP client not initialized")
 
         self.kidney_index = await load_kidney_assertion_index(getattr(self, "db_session", None))
+        db_session = getattr(self, "db_session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            db_session.commit()  # no transaction may idle across the 60s CSV download
         response = await self.http_client.get(self.csv_url, timeout=60)
         response.raise_for_status()
         reader = csv.reader(io.StringIO(response.text))

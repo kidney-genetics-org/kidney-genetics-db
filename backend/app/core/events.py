@@ -19,9 +19,9 @@ class EventBus:
     Implements pub/sub pattern to eliminate database polling.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, maxsize: int = 1000) -> None:
         self._subscribers: dict[str, list[Callable[..., Any]]] = defaultdict(list)
-        self._queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=maxsize)
         self._running = False
         self._processor_task: asyncio.Task[None] | None = None
 
@@ -50,8 +50,9 @@ class EventBus:
                 # Wait for events with a timeout to allow checking _running flag
                 event_type, data = await asyncio.wait_for(self._queue.get(), timeout=1.0)
 
-                # Call all subscribers for this event type
-                subscribers = self._subscribers.get(event_type, [])
+                # Call a snapshot of subscribers for this event type so concurrent
+                # subscribe/unsubscribe cannot mutate the list during iteration.
+                subscribers = list(self._subscribers.get(event_type, []))
                 for callback in subscribers:
                     try:
                         if asyncio.iscoroutinefunction(callback):
@@ -77,7 +78,24 @@ class EventBus:
             event_type: Type of event (e.g., 'progress_update', 'task_complete')
             data: Event data to send to subscribers
         """
-        await self._queue.put((event_type, data))
+        item = (event_type, data)
+        try:
+            self._queue.put_nowait(item)
+        except asyncio.QueueFull:
+            try:
+                dropped_type, _ = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                dropped_type = "unknown"
+            logger.sync_warning(
+                "EventBus queue full, dropping oldest event",
+                dropped_event_type=dropped_type,
+                new_event_type=event_type,
+                maxsize=self._queue.maxsize,
+            )
+            try:
+                self._queue.put_nowait(item)
+            except asyncio.QueueFull:
+                pass
         logger.sync_debug("Published event", event_type=event_type)
 
     def subscribe(self, event_type: str, callback: Callable[..., Any]) -> None:

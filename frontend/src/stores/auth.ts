@@ -17,6 +17,10 @@ function extractErrorDetail(err: unknown, fallback: string): string {
   return apiErr.response?.data?.error?.detail ?? apiErr.response?.data?.detail ?? fallback
 }
 
+// Module-level references to deduplicate window listeners across Pinia instances / HMR
+let _activeLogoutHandler: (() => void) | null = null
+let _activeRefreshHandler: ((_e: Event) => void) | null = null
+
 export const useAuthStore = defineStore('auth', () => {
   // State - using refs for reactivity
   // Access token is memory-only (not persisted to localStorage)
@@ -92,14 +96,20 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  let _loggingOut = false
+
   /**
    * Logout current user
    * @param redirectTo - Page to load after local state is cleared
    */
   async function logout(redirectTo = '/'): Promise<void> {
+    if (_loggingOut) return
+    _loggingOut = true
     try {
-      // Call logout endpoint (will invalidate refresh token on server)
-      await authApi.logout()
+      // Call logout endpoint only when we hold an access token
+      if (accessToken.value) {
+        await authApi.logout()
+      }
     } catch (err: unknown) {
       // Continue with logout even if request fails
       window.logService.error('Logout request failed:', err)
@@ -109,6 +119,7 @@ export const useAuthStore = defineStore('auth', () => {
       accessToken.value = null
       refreshToken.value = null
       localStorage.removeItem('user')
+      _loggingOut = false
 
       window.location.href = redirectTo
     }
@@ -171,22 +182,6 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       // Signal that initialization is complete (router guard awaits this)
       _initResolve?.()
-    }
-  }
-
-  /**
-   * Refresh access token using HttpOnly cookie
-   */
-  async function refreshAccessToken(): Promise<boolean> {
-    try {
-      const response = await authApi.refreshToken()
-      accessToken.value = response.access_token
-      return true
-    } catch (err: unknown) {
-      window.logService.error('Token refresh failed:', err)
-      // Refresh failed, logout user
-      await logout()
-      return false
     }
   }
 
@@ -319,14 +314,35 @@ export const useAuthStore = defineStore('auth', () => {
     error.value = null
   }
 
-  // Sync access token to API client module-level variable
-  watch(accessToken, newToken => {
-    setClientAccessToken(newToken)
-  })
+  // Sync access token to API client module-level variable immediately (before next tick)
+  watch(
+    accessToken,
+    newToken => {
+      setClientAccessToken(newToken)
+    },
+    { flush: 'sync' }
+  )
 
-  // Listen for logout event from API client
+  // Listen for token-refresh and logout events from API client (deduplicated per window)
   if (typeof window !== 'undefined') {
-    window.addEventListener('auth:logout', () => logout())
+    if (_activeLogoutHandler) {
+      window.removeEventListener('auth:logout', _activeLogoutHandler)
+    }
+    if (_activeRefreshHandler) {
+      window.removeEventListener('auth:token-refreshed', _activeRefreshHandler)
+    }
+    _activeLogoutHandler = () => {
+      accessToken.value = null
+      void logout()
+    }
+    _activeRefreshHandler = (event: Event) => {
+      const token = (event as CustomEvent<string>).detail
+      if (typeof token === 'string') {
+        accessToken.value = token
+      }
+    }
+    window.addEventListener('auth:logout', _activeLogoutHandler)
+    window.addEventListener('auth:token-refreshed', _activeRefreshHandler)
   }
 
   // Return store properties and methods
@@ -353,7 +369,6 @@ export const useAuthStore = defineStore('auth', () => {
     fetchCurrentUser,
     initialize,
     initReady,
-    refreshAccessToken,
     requestPasswordReset,
     resetPassword,
     changePassword,

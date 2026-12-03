@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..config import get_settings
 from ..contract import GENES_BY_GENE_SYMBOL_EVIDENCE
 from .resolve import symbol_for
 from .shaping import apply_budget, sample_with_signal
@@ -137,7 +137,7 @@ async def get_gene_evidence(
 
     # Enforce the advertised char budget (evidence_data JSONB can be large even
     # after sampling, especially in standard/full).
-    max_chars = Settings().mode_char_budgets.get(response_mode, 12000)
+    max_chars = get_settings().mode_char_budgets.get(response_mode, 12000)
     result, dropped = apply_budget(result, max_chars)
     if dropped is not None:
         result["_dropped"] = dropped

@@ -256,8 +256,14 @@ class HGNCAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
                 api_fallback=len(api_fallback_genes),
             )
 
-            # API fallback with async parallelism
-            tasks = [self._fetch_via_api(gene) for gene in api_fallback_genes]
+            # API fallback with bounded async parallelism
+            sem = asyncio.Semaphore(5)
+
+            async def _bounded_fetch(gene: Gene) -> dict[str, Any] | None:
+                async with sem:
+                    return await self._fetch_via_api(gene)
+
+            tasks = [_bounded_fetch(gene) for gene in api_fallback_genes]
             annotations = await asyncio.gather(*tasks, return_exceptions=True)
 
             for gene, annotation in zip(api_fallback_genes, annotations, strict=False):

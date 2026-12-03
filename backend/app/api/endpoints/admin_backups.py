@@ -7,7 +7,7 @@ Provides endpoints for creating, restoring, and managing database backups.
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -42,28 +42,9 @@ class RestoreBackupRequest(BaseModel):
     run_analyze: bool = Field(default=True, description="Run ANALYZE after restore")
 
 
-class BackupJobResponse(BaseModel):
-    """Response model for backup job"""
-
-    id: int
-    filename: str
-    file_size_mb: float
-    status: str
-    created_at: str
-    completed_at: str | None
-    duration_seconds: int | None
-    description: str | None
-    trigger_source: str
-    checksum_sha256: str | None
-
-    class Config:
-        from_attributes = True
-
-
 @router.post("/create")
 async def create_backup(
     request: CreateBackupRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -78,14 +59,17 @@ async def create_backup(
     """
     service = BackupService(db)
 
-    backup_job = await service.create_backup(
-        user_id=current_user.id,
-        description=request.description,
-        include_logs=request.include_logs,
-        include_cache=request.include_cache,
-        compression_level=request.compression_level,
-        parallel_jobs=request.parallel_jobs,
-    )
+    try:
+        backup_job = await service.create_backup(
+            user_id=current_user.id,
+            description=request.description,
+            include_logs=request.include_logs,
+            include_cache=request.include_cache,
+            compression_level=request.compression_level,
+            parallel_jobs=request.parallel_jobs,
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
     return {
         "id": backup_job.id,
@@ -115,13 +99,16 @@ async def restore_backup(
     """
     service = BackupService(db)
 
-    result = await service.restore_backup(
-        backup_id=backup_id,
-        user_id=current_user.id,
-        create_safety_backup=request.create_safety_backup,
-        drop_existing=request.drop_existing,
-        run_analyze=request.run_analyze,
-    )
+    try:
+        result = await service.restore_backup(
+            backup_id=backup_id,
+            user_id=current_user.id,
+            create_safety_backup=request.create_safety_backup,
+            drop_existing=request.drop_existing,
+            run_analyze=request.run_analyze,
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
     return result
 

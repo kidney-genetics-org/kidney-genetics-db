@@ -17,6 +17,7 @@ from starlette.types import ASGIApp
 
 from app.core.logging import get_logger
 from app.core.logging.context import bind_context, clear_context, extract_context_from_request
+from app.core.rate_limit import get_client_ip
 
 
 class LoggingMiddleware(BaseHTTPMiddleware):
@@ -89,16 +90,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
 
     def _extract_client_info(self, request: Request) -> dict[str, str]:
         """Extract client information from request."""
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            client_ip = forwarded_for.split(",")[0].strip()
-        elif hasattr(request, "client") and request.client:
-            client_ip = request.client.host
-        else:
-            client_ip = "unknown"
-
         return {
-            "ip_address": client_ip,
+            "ip_address": get_client_ip(request),
             "user_agent": request.headers.get("User-Agent", "unknown"),
             "referer": request.headers.get("Referer", ""),
         }

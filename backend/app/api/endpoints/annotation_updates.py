@@ -1,6 +1,8 @@
 """POST/PUT/DELETE endpoints for gene annotations — write operations and pipeline management."""
 
+import inspect
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
@@ -109,6 +111,7 @@ async def _update_single_source(gene_id: int, source_name: str, source_class: ty
     from app.core.database import SessionLocal
 
     db = SessionLocal()
+    source_instance = None
     try:
         gene = db.query(Gene).filter(Gene.id == gene_id).first()
         if not gene:
@@ -122,9 +125,11 @@ async def _update_single_source(gene_id: int, source_name: str, source_class: ty
         success = await source_instance.update_gene(gene)
 
         if success:
-            # Invalidate cache for this gene
+            # Invalidate exact cache keys for this gene
             cache_service = get_cache_service(db)
-            await cache_service.delete(f"{gene_id}:*", namespace="annotations")
+            await cache_service.delete(f"{gene_id}:all", namespace="annotations")
+            await cache_service.delete(f"{gene_id}:{source_name}", namespace="annotations")
+            await cache_service.delete(f"summary:{gene_id}", namespace="annotations")
 
             await logger.info(
                 f"{source_name} annotation updated for gene",
@@ -142,7 +147,14 @@ async def _update_single_source(gene_id: int, source_name: str, source_class: ty
             gene_id=gene_id,
         )
     finally:
-        db.close()
+        try:
+            aclose = getattr(source_instance, "aclose", None)
+            if callable(aclose):
+                close_result = aclose()
+                if inspect.isawaitable(close_result):
+                    await close_result
+        finally:
+            db.close()
 
 
 @router.post("/refresh-view", dependencies=[Depends(require_admin)])
@@ -396,7 +408,9 @@ async def update_new_genes(
     request: Request,
     response: Response,
     background_tasks: BackgroundTasks,
-    days_back: int = Query(7, description="Number of days to look back for new genes"),
+    days_back: int = Query(
+        7, ge=1, le=365, description="Number of days to look back for new genes"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -424,11 +438,13 @@ async def update_new_genes(
     # Query genes without annotations, ordered by clinical importance
     from app.models.gene import GeneCuration
 
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
+
     new_genes = (
         db.query(Gene)
         .outerjoin(GeneAnnotation, Gene.id == GeneAnnotation.gene_id)
         .outerjoin(GeneCuration, Gene.id == GeneCuration.gene_id)
-        .filter(GeneAnnotation.id.is_(None))
+        .filter(GeneAnnotation.id.is_(None), Gene.created_at >= cutoff)
         .order_by(func.coalesce(GeneCuration.evidence_score, 0).desc(), Gene.id)
         .all()
     )
@@ -607,6 +623,8 @@ async def reset_gene_annotations(
     Returns:
         Dictionary with deletion confirmation and statistics
     """
+    _refuse_if_pipeline_running(db)
+
     task_id = str(uuid.uuid4())
 
     await logger.warning(

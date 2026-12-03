@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Any, cast
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
-from app.core.database import get_thread_pool_executor
+from app.core.database import SessionLocal, get_thread_pool_executor
 from app.core.logging import get_logger
 from app.db.safe_sql import refresh_score_views
 from app.models.data_release import DataRelease
@@ -221,7 +222,7 @@ class ReleaseService:
         Raises:
             ValueError: If release not found or already published
         """
-        release_result = self.db.query(DataRelease).get(release_id)
+        release_result = self.db.get(DataRelease, release_id)
         if not release_result:
             raise ValueError(f"Release {release_id} not found")
         release = cast(DataRelease, release_result)
@@ -229,74 +230,95 @@ class ReleaseService:
         if release.status == "published":
             raise ValueError(f"Release {release.version} already published")
 
+        version = release.version
+        release_notes = release.release_notes or ""
+
         await logger.info(
-            "Publishing release", version=release.version, release_id=release_id, user_id=user_id
+            "Publishing release", version=version, release_id=release_id, user_id=user_id
         )
 
         # Use timezone-aware timestamp
         publish_time = datetime.now(timezone.utc)
 
         try:
-            # Step 1: Export current genes (valid_to = 'infinity')
-            loop = asyncio.get_event_loop()
+            # Step 1: Refresh score views and read export payload off the event loop
+            # (keep inline on self.db only inside a test savepoint so uncommitted rows stay visible)
+            loop = asyncio.get_running_loop()
             logger.sync_info(
                 "Exporting current genes",
-                version=release.version,
+                version=version,
                 publish_time=publish_time.isoformat(),
             )
+            if self._in_savepoint():
+                (
+                    export_data,
+                    gene_count,
+                    association_count,
+                    no_association_count,
+                ) = self._fetch_export_payload(self.db, version, publish_time)
+            else:
+                self.db.commit()
 
-            (
-                export_path,
-                gene_count,
-                association_count,
-                no_association_count,
-            ) = await loop.run_in_executor(
-                self._executor, self._export_release_sync, release.version, publish_time
-            )
+                def _fetch_in_session() -> tuple[dict[str, Any], int, int, int]:
+                    with SessionLocal() as db:
+                        return self._fetch_export_payload(db, version, publish_time)
 
-            # Step 2: Calculate checksum in thread pool
-            checksum = await loop.run_in_executor(
-                self._executor, self._calculate_checksum, export_path
+                (
+                    export_data,
+                    gene_count,
+                    association_count,
+                    no_association_count,
+                ) = await loop.run_in_executor(self._executor, _fetch_in_session)
+
+            # Step 2: Write export JSON, sidecar, and calculate checksum in thread pool
+            export_path, checksum = await loop.run_in_executor(
+                self._executor, self._write_export_files, version, export_data
             )
 
             # Step 2b: Mint DOI via Zenodo (if configured)
+            minted_doi: str | None = None
+            minted_citation: str | None = None
             zenodo = self._get_zenodo_service()
             if zenodo:
                 try:
                     doi_result = await zenodo.mint_doi_for_release(
-                        version=release.version,
+                        version=version,
                         export_file_path=export_path,
                         gene_count=gene_count,
-                        release_notes=release.release_notes or "",
+                        release_notes=release_notes,
                     )
-                    release.doi = doi_result["doi"]
-                    release.citation_text = ZenodoService.generate_citation_text(
-                        version=release.version,
+                    minted_doi = doi_result["doi"]
+                    minted_citation = ZenodoService.generate_citation_text(
+                        version=version,
                         gene_count=gene_count,
-                        doi=doi_result["doi"],
+                        doi=minted_doi,
                         published_at=publish_time.isoformat(),
                     )
                     await logger.info(
                         "DOI minted for release",
-                        version=release.version,
-                        doi=doi_result["doi"],
+                        version=version,
+                        doi=minted_doi,
                     )
                 except Exception as e:
                     # DOI minting failure should NOT block release publish
                     await logger.warning(
                         "Zenodo DOI minting failed, continuing without DOI",
                         error=str(e),
-                        version=release.version,
+                        version=version,
                     )
                 finally:
                     await zenodo.close()
             else:
                 logger.sync_debug(
                     "Zenodo not configured, skipping DOI minting",
-                    version=release.version,
+                    version=version,
                 )
 
-            # Step 3: Update release record
+            # Step 3: Re-fetch and update release record in a fresh commit
+            release = cast(DataRelease, self.db.get(DataRelease, release_id))
+            if minted_doi is not None:
+                release.doi = minted_doi
+                release.citation_text = minted_citation
             release.status = "published"
             release.published_at = publish_time
             release.published_by_id = user_id
@@ -306,7 +328,6 @@ class ReleaseService:
             release.association_count = association_count
             release.no_association_count = no_association_count
 
-            # CRITICAL: Single atomic commit for all operations
             self.db.commit()
             self.db.refresh(release)
 
@@ -325,19 +346,28 @@ class ReleaseService:
             await logger.error(
                 "Release publish failed",
                 error=e,
-                version=release.version,
+                version=version,
                 release_id=release_id,
             )
             raise
 
-    def _curated_by_gene(self) -> tuple[dict[int, list[dict[str, Any]]], dict[int, dict[str, Any]]]:
+    def _in_savepoint(self) -> bool:
+        """True when self.db runs inside a session or external connection savepoint (test harness)."""
+        if self.db.in_nested_transaction():
+            return True
+        bind = getattr(self.db, "bind", None)
+        return isinstance(bind, Connection) and bind.in_transaction()
+
+    def _curated_by_gene(
+        self, db: Session
+    ) -> tuple[dict[int, list[dict[str, Any]]], dict[int, dict[str, Any]]]:
         """Published associations and active no-association assessments by gene id, in the
         public /api/curation/associations shapes; an assessment only for a gene without a
         published association, as the public API shows it (#546)."""
         rows, _ = gda_service.list_records(
-            self.db, published_only=True, gene_symbol=None, status=None, limit=None, offset=0
+            db, published_only=True, gene_symbol=None, status=None, limit=None, offset=0
         )
-        context = gda_service.published_context(self.db, rows) if rows else {}
+        context = gda_service.published_context(db, rows) if rows else {}
         associations: dict[int, list[dict[str, Any]]] = {}
         for r in rows:
             response = AssociationResponse.model_validate(
@@ -345,7 +375,7 @@ class ReleaseService:
             )
             associations.setdefault(r.gene_id, []).append(response.model_dump(mode="json"))
         assessments = (
-            self.db.query(Assessment)
+            db.query(Assessment)
             .options(selectinload(Assessment.gene))
             .filter(Assessment.status == "active")
         )
@@ -358,34 +388,17 @@ class ReleaseService:
         }
         return associations, no_association
 
-    def _export_release_sync(self, version: str, timestamp: datetime) -> tuple[Path, int, int, int]:
-        """
-        Export genes to JSON file (sync version for thread pool).
-
-        Exports all genes with valid_to = 'infinity' (current genes).
-        Also writes the identifiers-only sidecar served by get_release_genes.
-
-        Args:
-            version: Release version
-            timestamp: Timestamp for export metadata
-
-        Returns:
-            tuple: Path to exported JSON file and the numbers of exported genes,
-            curated associations and no-association assessments
-        """
+    def _fetch_export_payload(
+        self, db: Session, version: str, timestamp: datetime
+    ) -> tuple[dict[str, Any], int, int, int]:
+        """Read current genes, scores, evidence, annotations, and curations using ``db``."""
         # Scores are exported next to live evidence and checksummed: they must match (#367)
-        if not refresh_score_views(self.db):
+        if not refresh_score_views(db):
             raise RuntimeError("Could not refresh gene_scores; refusing to export stale scores")
-
-        # Ensure export directory exists
-        self.export_dir.mkdir(exist_ok=True, parents=True)
-        export_file = self.export_dir / f"kidney-genetics-db_{version}.json"
-
-        logger.sync_info("Exporting release to JSON", version=version, file_path=str(export_file))
 
         # Query current genes (valid_to = 'infinity') with comprehensive data
         # Includes scores, evidence, and annotations for research reproducibility
-        result = self.db.execute(
+        result = db.execute(
             text("""
                 SELECT
                     g.id,
@@ -433,7 +446,7 @@ class ReleaseService:
             """)
         )
         genes = result.fetchall()
-        associations, no_association = self._curated_by_gene()
+        associations, no_association = self._curated_by_gene(db)
         exported = [g.id for g in genes]
         association_count = sum(len(associations.get(i, [])) for i in exported)
         no_association_count = sum(i in no_association for i in exported)
@@ -456,9 +469,9 @@ class ReleaseService:
                     "hgnc_id": row.hgnc_id,
                     "aliases": row.aliases,
                     "scores": {
-                        "raw_score": float(row.raw_score) if row.raw_score else None,
+                        "raw_score": float(row.raw_score) if row.raw_score is not None else None,
                         "percentage_score": float(row.percentage_score)
-                        if row.percentage_score
+                        if row.percentage_score is not None
                         else None,
                         "evidence_tier": row.evidence_tier,
                         "evidence_group": row.evidence_group,
@@ -480,20 +493,40 @@ class ReleaseService:
                 for row in genes
             ],
         }
+        return export_data, len(genes), association_count, no_association_count
 
-        # Write to file
+    def _write_export_files(self, version: str, export_data: dict[str, Any]) -> tuple[Path, str]:
+        """Write export JSON + sidecar and compute SHA256 checksum (pure file I/O, thread-safe)."""
+        self.export_dir.mkdir(exist_ok=True, parents=True)
+        export_file = self.export_dir / f"kidney-genetics-db_{version}.json"
+
+        logger.sync_info("Exporting release to JSON", version=version, file_path=str(export_file))
+
         with open(export_file, "w", encoding="utf-8") as f:
             json.dump(export_data, f, indent=2, ensure_ascii=False)
         _write_sidecar(export_file, export_data["genes"])
+        checksum = self._calculate_checksum(export_file)
 
         logger.sync_info(
             "Export completed",
             version=version,
-            gene_count=len(genes),
+            gene_count=export_data["gene_count"],
             file_size_bytes=export_file.stat().st_size,
         )
+        return export_file, checksum
 
-        return export_file, len(genes), association_count, no_association_count
+    def _export_release_sync(self, version: str, timestamp: datetime) -> tuple[Path, int, int, int]:
+        """
+        Export genes to JSON file (synchronous helper; kept directly callable).
+
+        Exports all genes with valid_to = 'infinity' (current genes).
+        Also writes the identifiers-only sidecar served by get_release_genes.
+        """
+        export_data, gene_count, association_count, no_association_count = (
+            self._fetch_export_payload(self.db, version, timestamp)
+        )
+        export_file, _ = self._write_export_files(version, export_data)
+        return export_file, gene_count, association_count, no_association_count
 
     @staticmethod
     def _calculate_checksum(file_path: str | Path) -> str:

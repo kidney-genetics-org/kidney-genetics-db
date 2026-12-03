@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dependencies import require_permission
+from app.core.rate_limit import get_client_ip
 from app.models.system_setting import SettingCategory
 from app.models.user import User
 from app.services.settings_service import SettingsService
@@ -110,7 +111,7 @@ async def update_setting(
             setting_id=setting_id,
             new_value=request_data.value,
             user_id=current_user.id,
-            ip_address=request.client.host if request.client else None,
+            ip_address=get_client_ip(request),
             user_agent=request.headers.get("user-agent"),
             change_reason=request_data.change_reason,
         )

@@ -375,6 +375,10 @@ class RetryableHTTPClient:
         """POST request, retried per ``retry_config``; callers add no retry layer of their own."""
         return await self._send(self.client.post, url, **kwargs)
 
+    async def put(self, url: str, **kwargs: Any) -> httpx.Response:
+        """PUT request, retried per ``retry_config``; callers add no retry layer of their own."""
+        return await self._send(self.client.put, url, **kwargs)
+
     async def _send(self, send: Callable[..., Any], url: str, **kwargs: Any) -> httpx.Response:
         async def attempt() -> httpx.Response:
             response: httpx.Response = await send(url, **kwargs)

@@ -8,6 +8,7 @@ from typing import Any
 import igraph as ig
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_db
 from app.core.cache_decorator import cache
@@ -27,7 +28,11 @@ from app.schemas.network import (
     NetworkClusterResponse,
     SubgraphRequest,
 )
-from app.services.enrichment_service import EnrichmentService
+from app.services.enrichment_service import (
+    EnrichmentService,
+    EnrichrError,
+    EnrichrTimeoutError,
+)
 from app.services.network_analysis_service import network_service
 
 router = APIRouter()
@@ -200,23 +205,31 @@ async def build_network(
             "Network filtering applied", final_nodes=graph.vcount(), final_edges=graph.ecount()
         )
 
-    # Convert to Cytoscape.js format
-    cytoscape_json = igraph_to_cytoscape(graph)
+    # Convert to Cytoscape.js format and compute component count off the event loop
+    def _serialize_build() -> tuple[dict[str, Any], int, int, int]:
+        return (
+            igraph_to_cytoscape(graph),
+            graph.vcount(),
+            graph.ecount(),
+            len(graph.connected_components()),
+        )
+
+    cytoscape_json, nodes, edges, components = await run_in_threadpool(_serialize_build)
 
     elapsed_ms = (time.time() - start_time) * 1000
 
     await logger.info(
         "Network build complete",
-        nodes=graph.vcount(),
-        edges=graph.ecount(),
-        components=len(graph.connected_components()),
+        nodes=nodes,
+        edges=edges,
+        components=components,
         elapsed_ms=round(elapsed_ms, 2),
     )
 
     return NetworkBuildResponse(
-        nodes=graph.vcount(),
-        edges=graph.ecount(),
-        components=len(graph.connected_components()),
+        nodes=nodes,
+        edges=edges,
+        components=components,
         cytoscape_json=cytoscape_json,
         unknown_gene_ids=unknown_gene_ids,
     )
@@ -303,34 +316,49 @@ async def cluster_network(
             gene_to_cluster=gene_to_cluster, session=db, min_cluster_size=body.min_cluster_size
         )
 
-        # CRITICAL: Filter graph to only include genes in filtered clusters
-        genes_in_clusters = set(gene_to_cluster.keys())
-        vertices_to_keep = [v.index for v in graph.vs if v["gene_id"] in genes_in_clusters]
-
-        if vertices_to_keep:
-            graph = graph.subgraph(vertices_to_keep)
-            await logger.info(
-                "Filtered graph to clustered genes only",
-                original_nodes=original_nodes,
-                filtered_nodes=graph.vcount(),
-                removed_nodes=original_nodes - graph.vcount(),
-            )
-        else:
-            await logger.warning("All genes filtered out - returning empty graph")
-            graph = ig.Graph()
-
-    # Copy: the graph may be the service's cached instance, which must stay unannotated
-    graph = graph.copy()
-    for vertex in graph.vs:
-        gene_id = vertex["gene_id"]
-        vertex["cluster_id"] = gene_to_cluster.get(gene_id, -1)
-
     # Calculate cluster colors
     num_clusters = len(set(gene_to_cluster.values()))
     cluster_colors = generate_cluster_colors(num_clusters)
 
-    # Convert to Cytoscape.js with cluster colors
-    cytoscape_json = igraph_to_cytoscape(graph, cluster_colors)
+    def _finalize_clustered_graph() -> tuple[dict[str, Any], int, int, int, bool]:
+        work_graph = graph
+        all_filtered = False
+        if body.min_cluster_size > 1:
+            genes_in_clusters = set(gene_to_cluster.keys())
+            vertices_to_keep = [v.index for v in work_graph.vs if v["gene_id"] in genes_in_clusters]
+            if vertices_to_keep:
+                work_graph = work_graph.subgraph(vertices_to_keep)
+            else:
+                work_graph = ig.Graph()
+                all_filtered = True
+
+        # Copy: the graph may be the service's cached instance, which must stay unannotated
+        annotated = work_graph.copy()
+        for vertex in annotated.vs:
+            gene_id = vertex["gene_id"]
+            vertex["cluster_id"] = gene_to_cluster.get(gene_id, -1)
+
+        return (
+            igraph_to_cytoscape(annotated, cluster_colors),
+            annotated.vcount(),
+            annotated.ecount(),
+            len(annotated.connected_components()),
+            all_filtered,
+        )
+
+    cytoscape_json, nodes, edges, components, all_filtered = await run_in_threadpool(
+        _finalize_clustered_graph
+    )
+    if body.min_cluster_size > 1:
+        if all_filtered:
+            await logger.warning("All genes filtered out - returning empty graph")
+        else:
+            await logger.info(
+                "Filtered graph to clustered genes only",
+                original_nodes=original_nodes,
+                filtered_nodes=nodes,
+                removed_nodes=original_nodes - nodes,
+            )
 
     elapsed_ms = (time.time() - start_time) * 1000
 
@@ -343,9 +371,9 @@ async def cluster_network(
     )
 
     return NetworkClusterResponse(
-        nodes=graph.vcount(),
-        edges=graph.ecount(),
-        components=len(graph.connected_components()),
+        nodes=nodes,
+        edges=edges,
+        components=components,
         clusters=gene_to_cluster,
         num_clusters=num_clusters,
         modularity=round(modularity, 3),
@@ -384,22 +412,30 @@ async def extract_subgraph(
         graph=full_graph, seed_gene_ids=body.seed_gene_ids, session=db, k=body.k
     )
 
-    # Convert to Cytoscape.js
-    cytoscape_json = igraph_to_cytoscape(subgraph)
+    # Convert to Cytoscape.js off the event loop
+    def _serialize_subgraph() -> tuple[dict[str, Any], int, int, int]:
+        return (
+            igraph_to_cytoscape(subgraph),
+            subgraph.vcount(),
+            subgraph.ecount(),
+            len(subgraph.connected_components()),
+        )
+
+    cytoscape_json, nodes, edges, components = await run_in_threadpool(_serialize_subgraph)
 
     elapsed_ms = (time.time() - start_time) * 1000
 
     await logger.info(
         "Subgraph extracted",
-        nodes=subgraph.vcount(),
-        edges=subgraph.ecount(),
+        nodes=nodes,
+        edges=edges,
         elapsed_ms=round(elapsed_ms, 2),
     )
 
     return NetworkBuildResponse(
-        nodes=subgraph.vcount(),
-        edges=subgraph.ecount(),
-        components=len(subgraph.connected_components()),
+        nodes=nodes,
+        edges=edges,
+        components=components,
         cytoscape_json=cytoscape_json,
         unknown_gene_ids=full_graph["unknown_gene_ids"],
     )
@@ -512,15 +548,20 @@ async def enrich_go(
         timeout_seconds=body.timeout_seconds,
     )
 
-    # Perform enrichment
-    results = await enrichment_service.enrich_go_terms(
-        cluster_genes=body.cluster_genes,
-        session=db,
-        gene_set=body.gene_set,
-        fdr_threshold=body.fdr_threshold,
-        timeout_seconds=body.timeout_seconds,
-        background_genes=body.background_genes,
-    )
+    # Perform enrichment; surface upstream failures as HTTP 504/502 so @cache never caches them
+    try:
+        results = await enrichment_service.enrich_go_terms(
+            cluster_genes=body.cluster_genes,
+            session=db,
+            gene_set=body.gene_set,
+            fdr_threshold=body.fdr_threshold,
+            timeout_seconds=body.timeout_seconds,
+            background_genes=body.background_genes,
+        )
+    except EnrichrTimeoutError as e:
+        raise HTTPException(status_code=504, detail=str(e)) from e
+    except EnrichrError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
     elapsed_ms = (time.time() - start_time) * 1000
 

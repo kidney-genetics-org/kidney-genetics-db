@@ -110,21 +110,23 @@ const renderChart = (animate = true) => {
     })
 
     // Show message
-    select(chartContainer.value)
+    const msg = select(chartContainer.value)
       .append('div')
       .style('display', 'flex')
       .style('align-items', 'center')
       .style('justify-content', 'center')
       .style('height', containerHeight + 'px')
       .style('color', 'var(--muted-foreground)')
-      .style('text-align', 'center').html(`
-        <div>
-          <p>Container too small for chart</p>
-          <p style="font-size: 0.875rem; margin-top: 8px;">
-            Minimum: ${minWidth + margin.left + margin.right}px × ${minHeight + margin.top + margin.bottom}px
-          </p>
-        </div>
-      `)
+      .style('text-align', 'center')
+      .append('div')
+    msg.append('p').text('Container too small for chart')
+    msg
+      .append('p')
+      .style('font-size', '0.875rem')
+      .style('margin-top', '8px')
+      .text(
+        `Minimum: ${minWidth + margin.left + margin.right}px × ${minHeight + margin.top + margin.bottom}px`
+      )
     return
   }
 
@@ -287,19 +289,17 @@ const showTooltip = (event, d) => {
 
   tooltip.transition().duration(200).style('opacity', 0.95)
 
-  tooltip
-    .html(
-      `
-    <div>
-      <strong style="display: block; margin-bottom: 4px; font-weight: 600;">
-        ${props.xAxisLabel}: ${d.category}
-      </strong>
-      <div>${props.valueFormatter(d.gene_count)} ${props.valueLabel}</div>
-    </div>
-  `
-    )
-    .style('left', event.pageX + 10 + 'px')
-    .style('top', event.pageY - 28 + 'px')
+  tooltip.text('')
+  const content = tooltip.append('div')
+  content
+    .append('strong')
+    .style('display', 'block')
+    .style('margin-bottom', '4px')
+    .style('font-weight', '600')
+    .text(`${props.xAxisLabel}: ${d.category}`)
+  content.append('div').text(`${props.valueFormatter(d.gene_count)} ${props.valueLabel}`)
+
+  tooltip.style('left', event.pageX + 10 + 'px').style('top', event.pageY - 28 + 'px')
 }
 
 const hideTooltip = () => {

@@ -4,7 +4,7 @@ Statistics API endpoints
 
 import asyncio
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -19,6 +19,27 @@ from app.core.responses import ResponseBuilder
 from app.crud.statistics import statistics_crud
 
 router = APIRouter()
+
+_VALID_TIERS = (
+    "comprehensive_support",
+    "multi_source_support",
+    "established_support",
+    "preliminary_evidence",
+    "minimal_evidence",
+)
+
+
+def _parse_filter_tiers(filter_tier: str | None) -> list[str] | None:
+    if not filter_tier:
+        return None
+    requested_tiers = [t.strip() for t in filter_tier.split(",") if t.strip()]
+    invalid_tiers = [t for t in requested_tiers if t not in _VALID_TIERS]
+    if invalid_tiers:
+        raise ValidationError(
+            field="filter[tier]",
+            reason=f"Invalid tier(s): {', '.join(invalid_tiers)}. Must be one of: {', '.join(_VALID_TIERS)}",
+        )
+    return requested_tiers
 
 
 @router.get("/source-overlaps")
@@ -55,57 +76,29 @@ async def get_source_overlaps(
     """
     start_time = time.time()
 
-    try:
-        # Parse and validate tiers (same pattern as genes endpoint)
-        requested_tiers = None
-        if filter_tier:
-            valid_tiers = [
-                "comprehensive_support",
-                "multi_source_support",
-                "established_support",
-                "preliminary_evidence",
-                "minimal_evidence",
-            ]
-            # Parse comma-separated tiers
-            requested_tiers = [t.strip() for t in filter_tier.split(",") if t.strip()]
+    requested_tiers = _parse_filter_tiers(filter_tier)
 
-            # Validate all requested tiers
-            invalid_tiers = [t for t in requested_tiers if t not in valid_tiers]
-            if invalid_tiers:
-                raise ValidationError(
-                    field="filter[tier]",
-                    reason=f"Invalid tier(s): {', '.join(invalid_tiers)}. Must be one of: {', '.join(valid_tiers)}",
-                )
+    overlap_data = await run_in_threadpool(
+        statistics_crud.get_source_overlaps,
+        db,
+        selected_sources=sources,
+        hide_zero_scores=hide_zero_scores,
+        filter_tiers=requested_tiers,
+        include_genes=detail,
+    )
 
-        overlap_data = statistics_crud.get_source_overlaps(
-            db,
-            selected_sources=sources,
-            hide_zero_scores=hide_zero_scores,
-            filter_tiers=requested_tiers,
-        )
+    query_duration_ms = round((time.time() - start_time) * 1000, 2)
 
-        # Strip gene lists from intersections when detail=False (default) to reduce payload
-        if not detail:
-            for intersection in overlap_data.get("intersections", []):
-                intersection.pop("genes", None)
-
-        query_duration_ms = round((time.time() - start_time) * 1000, 2)
-
-        return ResponseBuilder.build_success_response(
-            data=overlap_data,
-            meta={
-                "description": "Gene intersections between data sources for UpSet plot visualization",
-                "query_duration_ms": query_duration_ms,
-                "data_version": datetime.utcnow().strftime("%Y%m%d"),
-                "visualization_type": "upset_plot",
-                "hide_zero_scores": hide_zero_scores,
-            },
-        )
-
-    except Exception as e:
-        raise ValidationError(
-            field="source_overlaps", reason=f"Failed to calculate source overlaps: {str(e)}"
-        ) from e
+    return ResponseBuilder.build_success_response(
+        data=overlap_data,
+        meta={
+            "description": "Gene intersections between data sources for UpSet plot visualization",
+            "query_duration_ms": query_duration_ms,
+            "data_version": datetime.now(timezone.utc).strftime("%Y%m%d"),
+            "visualization_type": "upset_plot",
+            "hide_zero_scores": hide_zero_scores,
+        },
+    )
 
 
 @router.get("/source-distributions")
@@ -137,51 +130,28 @@ async def get_source_distributions(
     """
     start_time = time.time()
 
-    try:
-        # Parse and validate tiers (same pattern as genes endpoint)
-        requested_tiers = None
-        if filter_tier:
-            valid_tiers = [
-                "comprehensive_support",
-                "multi_source_support",
-                "established_support",
-                "preliminary_evidence",
-                "minimal_evidence",
-            ]
-            # Parse comma-separated tiers
-            requested_tiers = [t.strip() for t in filter_tier.split(",") if t.strip()]
+    requested_tiers = _parse_filter_tiers(filter_tier)
 
-            # Validate all requested tiers
-            invalid_tiers = [t for t in requested_tiers if t not in valid_tiers]
-            if invalid_tiers:
-                raise ValidationError(
-                    field="filter[tier]",
-                    reason=f"Invalid tier(s): {', '.join(invalid_tiers)}. Must be one of: {', '.join(valid_tiers)}",
-                )
+    distribution_data = await run_in_threadpool(
+        statistics_crud.get_source_distributions,
+        db,
+        hide_zero_scores=hide_zero_scores,
+        filter_tiers=requested_tiers,
+    )
 
-        distribution_data = statistics_crud.get_source_distributions(
-            db, hide_zero_scores=hide_zero_scores, filter_tiers=requested_tiers
-        )
+    query_duration_ms = round((time.time() - start_time) * 1000, 2)
 
-        query_duration_ms = round((time.time() - start_time) * 1000, 2)
-
-        return ResponseBuilder.build_success_response(
-            data=distribution_data,
-            meta={
-                "description": "Source count distributions for bar chart visualization",
-                "query_duration_ms": query_duration_ms,
-                "data_version": datetime.utcnow().strftime("%Y%m%d"),
-                "visualization_type": "bar_charts",
-                "source_count": len(distribution_data),
-                "hide_zero_scores": hide_zero_scores,
-            },
-        )
-
-    except Exception as e:
-        raise ValidationError(
-            field="source_distributions",
-            reason=f"Failed to calculate source distributions: {str(e)}",
-        ) from e
+    return ResponseBuilder.build_success_response(
+        data=distribution_data,
+        meta={
+            "description": "Source count distributions for bar chart visualization",
+            "query_duration_ms": query_duration_ms,
+            "data_version": datetime.now(timezone.utc).strftime("%Y%m%d"),
+            "visualization_type": "bar_charts",
+            "source_count": len(distribution_data),
+            "hide_zero_scores": hide_zero_scores,
+        },
+    )
 
 
 @router.get("/evidence-composition")
@@ -216,58 +186,33 @@ async def get_evidence_composition(
     """
     start_time = time.time()
 
-    try:
-        # Parse and validate tiers (same pattern as genes endpoint)
-        requested_tiers = None
-        if filter_tier:
-            valid_tiers = [
-                "comprehensive_support",
-                "multi_source_support",
-                "established_support",
-                "preliminary_evidence",
-                "minimal_evidence",
-            ]
-            # Parse comma-separated tiers
-            requested_tiers = [t.strip() for t in filter_tier.split(",") if t.strip()]
+    requested_tiers = _parse_filter_tiers(filter_tier)
 
-            # Validate all requested tiers
-            invalid_tiers = [t for t in requested_tiers if t not in valid_tiers]
-            if invalid_tiers:
-                raise ValidationError(
-                    field="filter[tier]",
-                    reason=f"Invalid tier(s): {', '.join(invalid_tiers)}. Must be one of: {', '.join(valid_tiers)}",
-                )
+    composition_data = await run_in_threadpool(
+        statistics_crud.get_evidence_composition,
+        db,
+        filter_tiers=requested_tiers,
+        hide_zero_scores=hide_zero_scores,
+    )
 
-        composition_data = statistics_crud.get_evidence_composition(
-            db, filter_tiers=requested_tiers, hide_zero_scores=hide_zero_scores
-        )
+    query_duration_ms = round((time.time() - start_time) * 1000, 2)
 
-        query_duration_ms = round((time.time() - start_time) * 1000, 2)
-
-        return ResponseBuilder.build_success_response(
-            data=composition_data,
-            meta={
-                "description": "Evidence quality and composition analysis using actual evidence tiers",
-                "query_duration_ms": query_duration_ms,
-                "data_version": datetime.utcnow().strftime("%Y%m%d"),
-                "visualization_type": "composition_analysis",
-                "filter_tiers": requested_tiers,
-                "hide_zero_scores": hide_zero_scores,
-            },
-        )
-
-    except Exception as e:
-        raise ValidationError(
-            field="evidence_composition",
-            reason=f"Failed to analyze evidence composition: {str(e)}",
-        ) from e
+    return ResponseBuilder.build_success_response(
+        data=composition_data,
+        meta={
+            "description": "Evidence quality and composition analysis using actual evidence tiers",
+            "query_duration_ms": query_duration_ms,
+            "data_version": datetime.now(timezone.utc).strftime("%Y%m%d"),
+            "visualization_type": "composition_analysis",
+            "filter_tiers": requested_tiers,
+            "hide_zero_scores": hide_zero_scores,
+        },
+    )
 
 
 @router.get("/summary")
 @limiter.limit(LIMIT_STATISTICS)
-async def get_statistics_summary(
-    request: Request, response: Response, db: Session = Depends(get_db)
-) -> dict[str, Any]:
+async def get_statistics_summary(request: Request, response: Response) -> dict[str, Any]:
     """
     Get summary statistics for dashboard overview.
 
@@ -276,77 +221,68 @@ async def get_statistics_summary(
     """
     start_time = time.time()
 
-    try:
-        # Run all three heavy queries in parallel with separate sessions
-        def _get_overlaps() -> dict[str, Any]:
-            with SessionLocal() as s:
-                return statistics_crud.get_source_overlaps(s)
+    # Run all heavy queries in parallel with separate sessions
+    def _get_overlaps() -> dict[str, Any]:
+        with SessionLocal() as s:
+            return statistics_crud.get_source_overlaps(s, include_genes=False)
 
-        def _get_composition() -> dict[str, Any]:
-            with SessionLocal() as s:
-                return statistics_crud.get_evidence_composition(s)
+    def _get_composition() -> dict[str, Any]:
+        with SessionLocal() as s:
+            return statistics_crud.get_evidence_composition(s)
 
-        def _get_distributions() -> dict[str, Any]:
-            with SessionLocal() as s:
-                return statistics_crud.get_source_distributions(s)
+    def _get_distributions() -> dict[str, Any]:
+        with SessionLocal() as s:
+            return statistics_crud.get_source_distributions(s)
 
-        def _get_pairwise_overlaps() -> list[dict[str, Any]]:
-            with SessionLocal() as s:
-                return statistics_crud.get_pairwise_overlaps_from_view(s)
+    def _get_pairwise_overlaps() -> list[dict[str, Any]]:
+        with SessionLocal() as s:
+            return statistics_crud.get_pairwise_overlaps_from_view(s)
 
-        overlap_data, composition_data, distribution_data, pairwise_overlaps = await asyncio.gather(
-            run_in_threadpool(_get_overlaps),
-            run_in_threadpool(_get_composition),
-            run_in_threadpool(_get_distributions),
-            run_in_threadpool(_get_pairwise_overlaps),
-        )
+    overlap_data, composition_data, distribution_data, pairwise_overlaps = await asyncio.gather(
+        run_in_threadpool(_get_overlaps),
+        run_in_threadpool(_get_composition),
+        run_in_threadpool(_get_distributions),
+        run_in_threadpool(_get_pairwise_overlaps),
+    )
 
-        # Extract key summary metrics
-        summary = {
-            "overview": {
-                "total_genes": overlap_data["total_unique_genes"],
-                "active_sources": len(overlap_data["sets"]),
-                "total_intersections": len(overlap_data["intersections"]),
-                "genes_in_all_sources": overlap_data["overlap_statistics"]["genes_in_all_sources"],
-            },
-            "quality": {
-                "avg_sources_per_gene": composition_data["summary_statistics"][
-                    "avg_sources_per_gene"
-                ],
-                "total_evidence_records": composition_data["summary_statistics"][
-                    "total_evidence_records"
-                ],
-                "high_confidence_genes": sum(
-                    item["gene_count"]
-                    for item in composition_data["evidence_quality_distribution"]
-                    if item.get("tier_label", "").startswith("Comprehensive")
-                    or item.get("tier_label", "").startswith("Multi-Source")
-                ),
-            },
-            "coverage": {
-                "single_source_genes": overlap_data["overlap_statistics"][
-                    "single_source_combinations"
-                ],
-                "multi_source_genes": overlap_data["total_unique_genes"]
-                - overlap_data["overlap_statistics"]["single_source_combinations"],
-                "source_distribution_variety": len(distribution_data),
-            },
-            "pairwise_overlaps": pairwise_overlaps,
-        }
+    single_source_genes = overlap_data["overlap_statistics"]["single_source_genes"]
 
-        query_duration_ms = round((time.time() - start_time) * 1000, 2)
+    # Extract key summary metrics
+    summary = {
+        "overview": {
+            "total_genes": overlap_data["total_unique_genes"],
+            "active_sources": len(overlap_data["sets"]),
+            "total_intersections": len(overlap_data["intersections"]),
+            "genes_in_all_sources": overlap_data["overlap_statistics"]["genes_in_all_sources"],
+        },
+        "quality": {
+            "avg_sources_per_gene": composition_data["summary_statistics"]["avg_sources_per_gene"],
+            "total_evidence_records": composition_data["summary_statistics"][
+                "total_evidence_records"
+            ],
+            "high_confidence_genes": sum(
+                item["gene_count"]
+                for item in composition_data["evidence_quality_distribution"]
+                if item.get("tier_label", "").startswith("Comprehensive")
+                or item.get("tier_label", "").startswith("Multi-Source")
+            ),
+        },
+        "coverage": {
+            "single_source_genes": single_source_genes,
+            "multi_source_genes": overlap_data["total_unique_genes"] - single_source_genes,
+            "source_distribution_variety": len(distribution_data),
+        },
+        "pairwise_overlaps": pairwise_overlaps,
+    }
 
-        return ResponseBuilder.build_success_response(
-            data=summary,
-            meta={
-                "description": "Summary statistics for dashboard overview",
-                "query_duration_ms": query_duration_ms,
-                "data_version": datetime.utcnow().strftime("%Y%m%d"),
-                "visualization_type": "summary_dashboard",
-            },
-        )
+    query_duration_ms = round((time.time() - start_time) * 1000, 2)
 
-    except Exception as e:
-        raise ValidationError(
-            field="statistics_summary", reason=f"Failed to generate statistics summary: {str(e)}"
-        ) from e
+    return ResponseBuilder.build_success_response(
+        data=summary,
+        meta={
+            "description": "Summary statistics for dashboard overview",
+            "query_duration_ms": query_duration_ms,
+            "data_version": datetime.now(timezone.utc).strftime("%Y%m%d"),
+            "visualization_type": "summary_dashboard",
+        },
+    )

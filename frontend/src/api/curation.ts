@@ -372,11 +372,15 @@ export const isHttpUrl = (url: string | null | undefined): url is string =>
 /** A link a visitor can open: https on a public host (not a local or private dev Gene Curator) */
 export const isPublicUrl = (url: string | null | undefined): url is string => {
   if (!isHttpUrl(url) || !url.startsWith('https://')) return false
-  const host = new URL(url).hostname
-  return !(
-    /^(localhost|0\.0\.0\.0|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/.test(host) ||
-    /\.(local|localhost|test)$/.test(host)
-  )
+  try {
+    const host = new URL(url).hostname
+    return !(
+      /^(localhost|0\.0\.0\.0|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/.test(host) ||
+      /\.(local|localhost|test)$/.test(host)
+    )
+  } catch {
+    return false
+  }
 }
 
 /** Methodology of an imported ClinGen adoption (backend ADOPTED); other records are our own curation */

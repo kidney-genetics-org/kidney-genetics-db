@@ -27,6 +27,9 @@ const API_BASE_URL = config.apiBaseUrl
 // Module-level token storage (avoids circular dependency with auth store)
 let _accessToken: string | null = null
 
+// Single-flight refresh promise shared by concurrent 401 responses
+let _refreshPromise: Promise<string> | null = null
+
 /** Set the current access token (called by auth store) */
 export function setClientAccessToken(token: string | null): void {
   _accessToken = token
@@ -35,6 +38,41 @@ export function setClientAccessToken(token: string | null): void {
 /** Get the current access token */
 export function getClientAccessToken(): string | null {
   return _accessToken
+}
+
+function refreshAccessTokenOnce(): Promise<string> {
+  if (!_refreshPromise) {
+    _refreshPromise = axios
+      .post<TokenRefreshResponse>(
+        `${API_BASE_URL}/api/auth/refresh`,
+        {},
+        {
+          withCredentials: true,
+          headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        }
+      )
+      .then(response => {
+        const { access_token } = response.data
+        _accessToken = access_token
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: access_token }))
+        }
+        return access_token
+      })
+      .catch(err => {
+        // Refresh failed — clear token and dispatch logout ONCE for all waiters
+        _accessToken = null
+        localStorage.removeItem('user')
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('auth:logout'))
+        }
+        throw err
+      })
+      .finally(() => {
+        _refreshPromise = null
+      })
+  }
+  return _refreshPromise
 }
 
 const apiClient: AxiosInstance = axios.create({
@@ -77,50 +115,19 @@ apiClient.interceptors.response.use(
       originalRequest._retry = true
 
       try {
-        // Cookie is sent automatically with withCredentials
-        const response = await axios.post(
-          `${API_BASE_URL}/api/auth/refresh`,
-          {},
-          {
-            withCredentials: true,
-            headers: { 'X-Requested-With': 'XMLHttpRequest' }
-          }
-        )
-
-        const tokenData: TokenRefreshResponse = response.data
-        const { access_token } = tokenData
-
-        // Update module-level token
-        _accessToken = access_token
+        // Single-flight refresh via HttpOnly cookie (shared by concurrent 401s)
+        const access_token = await refreshAccessTokenOnce()
 
         // Retry original request with new token
         originalRequest.headers.Authorization = `Bearer ${access_token}`
         return apiClient(originalRequest)
       } catch {
-        // Refresh failed — dispatch logout
-        _accessToken = null
-        localStorage.removeItem('user')
-        window.dispatchEvent(new CustomEvent('auth:logout'))
+        // Logout already dispatched once inside refreshAccessTokenOnce
       }
     }
 
     return Promise.reject(error)
   }
 )
-
-/** Normalize response — extract data from JSON:API wrapper if present */
-export function normalizeResponse<T>(response: T | { data: T }): T {
-  if (
-    response &&
-    typeof response === 'object' &&
-    'data' in response &&
-    response.data &&
-    typeof response.data === 'object' &&
-    'type' in (response.data as Record<string, unknown>)
-  ) {
-    return (response as { data: T }).data
-  }
-  return response as T
-}
 
 export default apiClient

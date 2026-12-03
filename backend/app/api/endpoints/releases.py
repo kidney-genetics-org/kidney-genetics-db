@@ -5,10 +5,12 @@ Provides endpoints for managing CalVer versioned data releases.
 Supports creating releases, publishing immutable snapshots, and downloading exports.
 """
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
+from sqlalchemy import Integer, cast, func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -46,7 +48,15 @@ async def list_releases(
         query = query.filter(DataRelease.status == status)
 
     total = query.count()
-    releases = query.order_by(DataRelease.version.desc()).limit(limit).offset(offset).all()
+    releases = (
+        query.order_by(
+            cast(func.split_part(DataRelease.version, ".", 1), Integer).desc(),
+            cast(func.split_part(DataRelease.version, ".", 2), Integer).desc(),
+        )
+        .limit(limit)
+        .offset(offset)
+        .all()
+    )
 
     return {"data": releases, "meta": {"total": total, "limit": limit, "offset": offset}}
 
@@ -143,14 +153,15 @@ async def download_export(version: str, db: Session = Depends(get_db)) -> FileRe
     if not release:
         raise GeneNotFoundError(version)
 
-    if not release.export_file_path:
+    if not release.export_file_path or not Path(release.export_file_path).is_file():
         raise GeneNotFoundError(version)
 
+    headers = {"X-Checksum-SHA256": release.export_checksum} if release.export_checksum else None
     return FileResponse(
         path=release.export_file_path,
         media_type="application/json",
         filename=f"kidney-genetics-db_{version}.json",
-        headers={"X-Checksum-SHA256": release.export_checksum},
+        headers=headers,
     )
 
 

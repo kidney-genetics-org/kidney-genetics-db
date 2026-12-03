@@ -17,6 +17,7 @@ global bucket; that fallback ceiling is per process, not shared across workers.
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Callable
 from typing import Any
@@ -30,6 +31,8 @@ HEAVY_TOOLS: frozenset[str] = frozenset(
 #: generous so normal interactive or test use is never throttled.
 DEFAULT_TOOL_CAPACITY: float = 30.0
 HEAVY_TOOL_CAPACITY: float = 10.0
+DEFAULT_MAX_TOOL_BUCKETS: int = 64
+REDIS_BACKOFF_SECONDS: float = 30.0
 
 
 class _TokenBucket:
@@ -100,6 +103,8 @@ class RateLimiter:
         heavy_tools: frozenset[str] = HEAVY_TOOLS,
         clock: Callable[[], float] = time.monotonic,
         redis_url: str | None = None,
+        known_tools: frozenset[str] | None = None,
+        max_tool_buckets: int = DEFAULT_MAX_TOOL_BUCKETS,
     ) -> None:
         """Initialise the layered rate limiter.
 
@@ -110,6 +115,10 @@ class RateLimiter:
             heavy_tools: Set of tool names treated as heavy.
             clock: Monotonic clock callable (injectable for tests).
             redis_url: Optional Redis URL for the global bucket backend.
+            known_tools: Optional allowlist of registered tool names; unknown
+                names share a single bounded fallback bucket.
+            max_tool_buckets: Hard cap on distinct per-tool buckets retained in
+                memory; overflow tool names share the fallback bucket.
         """
         self._global_rps = global_rps
         self._tool_capacity = tool_capacity
@@ -117,6 +126,8 @@ class RateLimiter:
         self._heavy_tools = heavy_tools
         self._clock = clock
         self._redis_url = redis_url
+        self._known_tools = known_tools
+        self._max_tool_buckets = max(1, max_tool_buckets)
 
         # In-process global bucket (capacity = 2 × rps for burst headroom).
         self._global_bucket = _TokenBucket(
@@ -125,6 +136,12 @@ class RateLimiter:
             clock=clock,
         )
         self._tool_buckets: dict[str, _TokenBucket] = {}
+        self._unknown_bucket = _TokenBucket(
+            capacity=tool_capacity,
+            rate=tool_capacity / 2.0,
+            clock=clock,
+        )
+        self._redis_backoff_until: float = float("-inf")
 
         self._redis: Any = None
         if redis_url:
@@ -156,44 +173,60 @@ class RateLimiter:
             return None
 
     async def _allow_global(self) -> bool:
-        """Check the global limit via Redis INCR+EXPIRE (1-second window).
+        """Check the global limit via Redis INCR+EXPIRE (fixed window).
 
         Returns:
             Whether the request fits the global ceiling. Without Redis, or when a
-            Redis operation fails, the in-process global bucket decides.
+            Redis operation fails (or is in its failure backoff window), the
+            in-process global bucket decides.
         """
-        if self._redis is None:
+        if self._global_rps <= 0:
+            return False
+        if self._redis is None or self._clock() < self._redis_backoff_until:
             return self._global_bucket.consume()
+        window = max(1, math.ceil(1.0 / self._global_rps))
+        limit = max(1, int(self._global_rps * window))
         try:
-            window_key = f"kgdb_mcp:ratelimit:global:{int(time.time())}"
+            window_key = f"kgdb_mcp:ratelimit:global:{int(time.time() // window)}"
             current = await self._redis.incr(window_key)
-            if current == 1:
-                await self._redis.expire(window_key, 2)
-            return int(current) <= int(self._global_rps)
+            await self._redis.expire(window_key, window + 1)
+            return int(current) <= limit
         except Exception:  # noqa: BLE001
+            self._redis_backoff_until = self._clock() + REDIS_BACKOFF_SECONDS
             return self._global_bucket.consume()
 
     def _get_tool_bucket(self, tool_name: str) -> _TokenBucket:
         """Return (or lazily create) the per-tool bucket for *tool_name*.
 
+        Unknown tool names (outside ``known_tools``) or names beyond
+        ``max_tool_buckets`` share a single bounded fallback bucket so
+        attacker-controlled tool names cannot grow memory without bound.
+
         Args:
             tool_name: The MCP tool name.
 
         Returns:
-            The bucket sized for a heavy or standard tool.
+            The bucket sized for a heavy, standard, or fallback tool.
         """
-        if tool_name not in self._tool_buckets:
-            capacity = (
-                self._heavy_tool_capacity
-                if tool_name in self._heavy_tools
-                else self._tool_capacity
-            )
-            self._tool_buckets[tool_name] = _TokenBucket(
-                capacity=capacity,
-                rate=capacity / 2.0,
-                clock=self._clock,
-            )
-        return self._tool_buckets[tool_name]
+        if self._known_tools is not None and tool_name not in self._known_tools:
+            return self._unknown_bucket
+        bucket = self._tool_buckets.get(tool_name)
+        if bucket is not None:
+            return bucket
+        if len(self._tool_buckets) >= self._max_tool_buckets:
+            return self._unknown_bucket
+        capacity = (
+            self._heavy_tool_capacity
+            if tool_name in self._heavy_tools
+            else self._tool_capacity
+        )
+        bucket = _TokenBucket(
+            capacity=capacity,
+            rate=capacity / 2.0,
+            clock=self._clock,
+        )
+        self._tool_buckets[tool_name] = bucket
+        return bucket
 
     async def allow(self, tool_name: str) -> bool:
         """Return whether this request is within the global and per-tool limits.
@@ -233,12 +266,14 @@ class RateLimiter:
         cls,
         global_rps: float,
         redis_url: str | None = None,
+        known_tools: frozenset[str] | None = None,
     ) -> RateLimiter:
         """Construct a :class:`RateLimiter` from server settings parameters.
 
         Args:
             global_rps: Global requests-per-second ceiling from settings.
             redis_url: Optional Redis URL from settings.
+            known_tools: Optional set of known registered tool names.
 
         Returns:
             A configured :class:`RateLimiter` instance.
@@ -248,6 +283,7 @@ class RateLimiter:
             tool_capacity=DEFAULT_TOOL_CAPACITY,
             heavy_tool_capacity=HEAVY_TOOL_CAPACITY,
             redis_url=redis_url,
+            known_tools=known_tools,
         )
 
 

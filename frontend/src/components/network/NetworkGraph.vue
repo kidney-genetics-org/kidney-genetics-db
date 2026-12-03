@@ -685,6 +685,7 @@ let highlightedCluster
 let currentLayout = null
 let renderToken = 0
 let renderedElements = null // the element JSON currently in Cytoscape
+let resizeObserver = null
 
 // Computed
 const graphHeight = computed(() => props.height)
@@ -1519,9 +1520,31 @@ watch(
 onMounted(() => {
   renderToken++
   if (props.networkData) renderNetwork()
+
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.ResizeObserver === 'function' &&
+    cytoscapeContainer.value
+  ) {
+    resizeObserver = new window.ResizeObserver(() => {
+      const el = cytoscapeContainer.value
+      if (
+        el &&
+        el.clientWidth > 0 &&
+        el.clientHeight > 0 &&
+        cyInstance.value &&
+        !cyInstance.value.destroyed()
+      ) {
+        cyInstance.value.resize()
+      }
+    })
+    resizeObserver.observe(cytoscapeContainer.value)
+  }
 })
 
 onUnmounted(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
   if (searchDebounceTimer) {
     clearTimeout(searchDebounceTimer)
     searchDebounceTimer = null
