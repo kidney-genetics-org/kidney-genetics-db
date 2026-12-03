@@ -53,7 +53,7 @@
       v-model:filters="filters"
       v-model:search-query="searchQuery"
       :loading="apiLoading"
-      @apply="loadBackups"
+      @apply="applyFilters"
       @clear="clearFilters"
     />
 
@@ -70,7 +70,7 @@
           </div>
           <div class="flex items-center gap-2">
             <span class="mr-2 text-xs text-muted-foreground">Per page:</span>
-            <Select v-model="itemsPerPage" @update:model-value="loadBackups">
+            <Select v-model="itemsPerPage" @update:model-value="updateItemsPerPage">
               <SelectTrigger aria-label="Per page" class="w-[100px]">
                 <SelectValue />
               </SelectTrigger>
@@ -344,8 +344,7 @@ const dialogs = ref({
 // Filters & Pagination
 const filters = ref({
   status: null,
-  triggerSource: null,
-  timeRange: 'all'
+  triggerSource: null
 })
 
 const searchQuery = ref('')
@@ -491,13 +490,23 @@ const handleCleanupOldBackups = async () => {
   }
 }
 
+const applyFilters = () => {
+  currentPage.value = 1
+  loadBackups()
+}
+
+const updateItemsPerPage = () => {
+  currentPage.value = 1
+  loadBackups()
+}
+
 const clearFilters = () => {
   filters.value = {
     status: null,
-    triggerSource: null,
-    timeRange: 'all'
+    triggerSource: null
   }
   searchQuery.value = ''
+  currentPage.value = 1
   loadBackups()
 }
 

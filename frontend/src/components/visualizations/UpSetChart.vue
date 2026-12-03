@@ -224,7 +224,18 @@ const selectedSources = computed({
 const availableSources = ref([])
 const totalGenes = ref(0)
 let resizeObserver = null
+let resizeRafId = null
+let lastObservedWidth = 0
 let loadSeq = 0
+let sourcesSeq = 0
+
+// Memoize expensive UpSet combination calculation across resize/theme/selection re-renders
+const upsetCombinations = computed(() => {
+  if (!data.value?.intersections?.length) return { sets: [], combinations: [] }
+  return buildUpSetCombinations(
+    data.value.intersections.map(i => ({ ...i, sets: (i.sets || []).map(sourceDisplayName) }))
+  )
+})
 
 // Computed properties
 // Counts are defined by the API; this only labels them
@@ -246,30 +257,36 @@ const availableToAdd = computed(() =>
   availableSources.value.filter(source => !selectedSources.value.includes(source))
 )
 
-// Load available sources
+// Load available sources (returns payload so callers can reuse it when all sources are selected;
+// returns undefined when superseded by a newer request)
 const loadAvailableSources = async () => {
+  const request = ++sourcesSeq
   try {
     const response = await statisticsApi.getSourceOverlaps(
       null,
       props.selectedTiers,
       !props.showInsufficientEvidence
     )
+    if (request !== sourcesSeq) return undefined
     if (response.data?.sets) {
       // Sort by cardinality descending (largest first) to match UpSet.js default
-      const sources = response.data.sets
+      const sources = [...response.data.sets]
         .sort((a, b) => b.cardinality - a.cardinality)
         .map(set => set.name)
       availableSources.value = sources
     }
+    return response.data ?? null
   } catch (err) {
+    if (request !== sourcesSeq) return undefined
     // A failed source list must not leave a blank card
     error.value = err.message || 'Failed to load the data sources'
     window.logService.error('Error loading available sources:', err)
+    return null
   }
 }
 
 // Load data
-const loadData = async () => {
+const loadData = async (preloadedData = null) => {
   // Nothing selected: keep the last data so the source chips stay to re-add from
   if (selectedSources.value.length === 0) {
     loading.value = false
@@ -280,19 +297,24 @@ const loadData = async () => {
   const request = ++loadSeq // a slower earlier response must not overwrite a newer one
 
   try {
-    window.logService.info('Calling API with sources', {
-      sources: selectedSources.value,
-      selectedTiers: props.selectedTiers,
-      hideZeroScores: !props.showInsufficientEvidence
-    })
+    if (preloadedData) {
+      if (request !== loadSeq) return
+      data.value = preloadedData
+    } else {
+      window.logService.info('Calling API with sources', {
+        sources: selectedSources.value,
+        selectedTiers: props.selectedTiers,
+        hideZeroScores: !props.showInsufficientEvidence
+      })
 
-    const response = await statisticsApi.getSourceOverlaps(
-      selectedSources.value,
-      props.selectedTiers,
-      !props.showInsufficientEvidence
-    )
-    if (request !== loadSeq) return
-    data.value = response.data
+      const response = await statisticsApi.getSourceOverlaps(
+        selectedSources.value,
+        props.selectedTiers,
+        !props.showInsufficientEvidence
+      )
+      if (request !== loadSeq) return
+      data.value = response.data
+    }
 
     // Render UpSet plot after data is loaded
     await nextTick()
@@ -304,6 +326,7 @@ const loadData = async () => {
 
     renderUpSetPlot()
   } catch (err) {
+    if (request !== loadSeq) return
     error.value = err.message || 'Failed to load source overlap data'
     window.logService.error('Error loading source overlaps:', err)
   } finally {
@@ -311,12 +334,18 @@ const loadData = async () => {
   }
 }
 
+const loadOrReuseAllSources = async allSourcesData => {
+  const allSelected =
+    selectedSources.value.length > 0 &&
+    selectedSources.value.length === availableSources.value.length
+  await loadData(allSourcesData && allSelected ? allSourcesData : null)
+}
+
 const reload = async () => {
   error.value = null
   loading.value = true
-  await loadTotalGenes()
-  await loadAvailableSources()
-  await loadData()
+  const [, allSourcesData] = await Promise.all([loadTotalGenes(), loadAvailableSources()])
+  if (allSourcesData !== undefined) await loadOrReuseAllSources(allSourcesData)
 }
 
 // Source selection methods
@@ -358,8 +387,8 @@ watch(
       JSON.stringify(newTiers?.slice().sort()) !== JSON.stringify(oldTiers?.slice().sort())
     if (tiersChanged) {
       window.logService.info('Tier filter changed', { from: oldTiers, to: newTiers })
-      await loadAvailableSources()
-      await loadData()
+      const allSourcesData = await loadAvailableSources()
+      if (allSourcesData !== undefined) await loadOrReuseAllSources(allSourcesData)
     }
   },
   { deep: true }
@@ -372,8 +401,8 @@ watch(
     window.logService.info('Insufficient evidence toggle changed', {
       showInsufficientEvidence: props.showInsufficientEvidence
     })
-    await loadAvailableSources()
-    await loadData()
+    const allSourcesData = await loadAvailableSources()
+    if (allSourcesData !== undefined) await loadOrReuseAllSources(allSourcesData)
   }
 )
 
@@ -404,10 +433,11 @@ const renderUpSetPlot = () => {
   }
 
   // Clear any existing plot
-  upsetContainer.value.innerHTML = ''
+  upsetContainer.value.replaceChildren()
 
   // Get container dimensions
   const containerWidth = upsetContainer.value.clientWidth
+  lastObservedWidth = containerWidth
 
   // Narrow screens get the table: the plot's labels collide below this width
   if (containerWidth < 480) {
@@ -415,25 +445,55 @@ const renderUpSetPlot = () => {
       .slice()
       .sort((a, b) => (b.size || 0) - (a.size || 0))
       .slice(0, UPSET_COMBINATION_LIMIT)
-    const rows = topIntersections
-      .map(
-        i =>
-          `<tr><td style="padding:6px 8px;border-bottom:1px solid var(--border);font-size:12px;">${(i.sets || []).map(sourceDisplayName).join(' ∩ ')}</td><td style="padding:6px 8px;border-bottom:1px solid var(--border);text-align:right;font-weight:600;font-size:12px;">${i.size || 0}</td></tr>`
-      )
-      .join('')
-    upsetContainer.value.innerHTML = `
-      <div style="padding:12px 0;">
-        <p style="font-size:13px;font-weight:600;margin-bottom:8px;color:var(--foreground);">Top Source Overlaps</p>
-        <p style="font-size:11px;color:var(--muted-foreground);margin-bottom:12px;">Rotate device for full UpSet plot</p>
-        <table style="width:100%;border-collapse:collapse;color:var(--foreground);">
-          <thead><tr>
-            <th style="padding:6px 8px;text-align:left;font-size:11px;font-weight:500;color:var(--muted-foreground);border-bottom:2px solid var(--border);">Sources</th>
-            <th style="padding:6px 8px;text-align:right;font-size:11px;font-weight:500;color:var(--muted-foreground);border-bottom:2px solid var(--border);">Genes</th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-    `
+
+    const wrapper = document.createElement('div')
+    wrapper.style.padding = '12px 0'
+
+    const heading = document.createElement('p')
+    heading.style.cssText =
+      'font-size:13px;font-weight:600;margin-bottom:8px;color:var(--foreground);'
+    heading.textContent = 'Top Source Overlaps'
+
+    const hint = document.createElement('p')
+    hint.style.cssText = 'font-size:11px;color:var(--muted-foreground);margin-bottom:12px;'
+    hint.textContent = 'Rotate device for full UpSet plot'
+
+    const table = document.createElement('table')
+    table.style.cssText = 'width:100%;border-collapse:collapse;color:var(--foreground);'
+
+    const thead = document.createElement('thead')
+    const headRow = document.createElement('tr')
+    const thSources = document.createElement('th')
+    thSources.style.cssText =
+      'padding:6px 8px;text-align:left;font-size:11px;font-weight:500;color:var(--muted-foreground);border-bottom:2px solid var(--border);'
+    thSources.textContent = 'Sources'
+    const thGenes = document.createElement('th')
+    thGenes.style.cssText =
+      'padding:6px 8px;text-align:right;font-size:11px;font-weight:500;color:var(--muted-foreground);border-bottom:2px solid var(--border);'
+    thGenes.textContent = 'Genes'
+    headRow.append(thSources, thGenes)
+    thead.append(headRow)
+
+    const tbody = document.createElement('tbody')
+    for (const item of topIntersections) {
+      const tr = document.createElement('tr')
+      const tdSources = document.createElement('td')
+      tdSources.style.cssText =
+        'padding:6px 8px;border-bottom:1px solid var(--border);font-size:12px;'
+      tdSources.textContent = (item.sets || []).map(sourceDisplayName).join(' ∩ ')
+
+      const tdGenes = document.createElement('td')
+      tdGenes.style.cssText =
+        'padding:6px 8px;border-bottom:1px solid var(--border);text-align:right;font-weight:600;font-size:12px;'
+      tdGenes.textContent = String(item.size || 0)
+
+      tr.append(tdSources, tdGenes)
+      tbody.append(tr)
+    }
+
+    table.append(thead, tbody)
+    wrapper.append(heading, hint, table)
+    upsetContainer.value.replaceChildren(wrapper)
     return
   }
 
@@ -443,14 +503,14 @@ const renderUpSetPlot = () => {
   const calculatedHeight = Math.max(baseHeight, data.value.sets.length * heightPerSet + 200)
 
   if (data.value.intersections.length === 0) {
-    upsetContainer.value.innerHTML =
-      '<p style="text-align: center; padding: 40px; color: var(--muted-foreground);">No overlaps for the selected sources.</p>'
+    const emptyMsg = document.createElement('p')
+    emptyMsg.style.cssText = 'text-align: center; padding: 40px; color: var(--muted-foreground);'
+    emptyMsg.textContent = 'No overlaps for the selected sources.'
+    upsetContainer.value.replaceChildren(emptyMsg)
     return
   }
 
-  const { sets, combinations } = buildUpSetCombinations(
-    data.value.intersections.map(i => ({ ...i, sets: (i.sets || []).map(sourceDisplayName) }))
-  )
+  const { sets, combinations } = upsetCombinations.value
   // The widget draws SVG: hand it the app's font and resolved theme tokens
   const el = upsetContainer.value
   const token = name => resolveCssColor(`var(${name})`, el)
@@ -523,7 +583,16 @@ const loadTotalGenes = async () => {
 onMounted(() => {
   resizeObserver =
     typeof window.ResizeObserver === 'function'
-      ? new window.ResizeObserver(() => renderUpSetPlot())
+      ? new window.ResizeObserver(() => {
+          const w = upsetContainer.value?.clientWidth ?? 0
+          if (w === lastObservedWidth) return
+          lastObservedWidth = w
+          if (resizeRafId !== null) return
+          resizeRafId = window.requestAnimationFrame(() => {
+            resizeRafId = null
+            renderUpSetPlot()
+          })
+        })
       : null
   reload()
 })
@@ -534,6 +603,10 @@ watch(upsetContainer, (el, old) => {
 })
 
 onUnmounted(() => {
+  if (resizeRafId !== null) {
+    window.cancelAnimationFrame(resizeRafId)
+    resizeRafId = null
+  }
   resizeObserver?.disconnect()
 })
 </script>

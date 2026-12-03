@@ -11,7 +11,7 @@
 export interface DebouncedFunction<T extends (..._args: any[]) => any> {
   (..._args: Parameters<T>): void
   cancel(): void
-  flush(..._args: Parameters<T>): void
+  flush(..._args: Parameters<T> | []): void
 }
 
 /**
@@ -55,8 +55,14 @@ export function debounce<T extends (..._args: any[]) => any>(
 
     // Schedule new execution
     timeoutId = setTimeout(() => {
+      const argsToCall = lastArgs
+      const thisToCall = lastThis
       timeoutId = null
-      fn.apply(lastThis, lastArgs!)
+      lastArgs = null
+      lastThis = null
+      if (argsToCall !== null) {
+        fn.apply(thisToCall, argsToCall)
+      }
     }, delay)
   }
 
@@ -70,56 +76,20 @@ export function debounce<T extends (..._args: any[]) => any>(
     lastThis = null
   }
 
-  // Add flush method to immediately execute with last stored args
-  // Note: passed args are accepted for type compatibility but lastArgs are used internally
-  debounced.flush = function (..._args: Parameters<T>): void {
+  // Add flush method to immediately execute with passed args or last stored args
+  debounced.flush = function (this: unknown, ...args: Parameters<T> | []): void {
     if (timeoutId !== null) {
       clearTimeout(timeoutId)
       timeoutId = null
     }
-    // Execute with last stored args even if no timeout was pending
-    if (lastArgs !== null) {
-      fn.apply(lastThis, lastArgs)
-      lastArgs = null
-      lastThis = null
+    const callArgs = args.length ? (args as Parameters<T>) : lastArgs
+    const callThis = args.length ? this : lastThis
+    lastArgs = null
+    lastThis = null
+    if (callArgs !== null) {
+      fn.apply(callThis, callArgs)
     }
   }
 
   return debounced as DebouncedFunction<T>
-}
-
-/**
- * Create a throttled function that only invokes the provided function
- * at most once per specified delay period.
- *
- * @param fn - The function to throttle
- * @param delay - The delay in milliseconds
- * @returns Throttled function
- *
- * @example
- * const throttledScroll = throttle(() => {
- *   console.log('Scroll event')
- * }, 100)
- *
- * window.addEventListener('scroll', throttledScroll)
- */
-export function throttle<T extends (..._args: any[]) => any>(
-  fn: T,
-  delay: number
-): (..._args: Parameters<T>) => void {
-  let lastCall = 0
-
-  return function (this: unknown, ...args: Parameters<T>): void {
-    const now = Date.now()
-
-    if (now - lastCall >= delay) {
-      lastCall = now
-      fn.apply(this, args)
-    }
-  }
-}
-
-export default {
-  debounce,
-  throttle
 }

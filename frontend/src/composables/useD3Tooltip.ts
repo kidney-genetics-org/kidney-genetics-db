@@ -19,14 +19,27 @@ interface TooltipShowOptions {
   [key: string]: unknown
 }
 
+/** Tooltip content: DOM node/fragment (preferred) or plain text */
+export type TooltipContent = Node | string
+
 /** Return type for useD3Tooltip */
 export interface D3TooltipReturn {
-  show: (_event: MouseEvent, _content: string, _options?: TooltipShowOptions) => void
+  show: (_event: MouseEvent, _content: TooltipContent, _options?: TooltipShowOptions) => void
   hide: () => void
-  pin: (_event: MouseEvent, _content: string) => void
+  pin: (_event: MouseEvent, _content: TooltipContent) => void
   unpin: () => void
   remove: () => void
   isPinned: Ref<boolean>
+}
+
+let nextTooltipId = 0
+
+function mountContent(container: HTMLElement, content: TooltipContent): void {
+  if (typeof content === 'string') {
+    container.textContent = content
+  } else {
+    container.replaceChildren(content)
+  }
 }
 
 /**
@@ -34,8 +47,17 @@ export interface D3TooltipReturn {
  * @returns Tooltip functions: show, hide, pin, unpin, remove, isPinned
  */
 export function useD3Tooltip(): D3TooltipReturn {
+  const clickEventName = `click.tooltip-close-${++nextTooltipId}`
   let tooltip: TooltipSelection | null = null
+  let outsideClickTimer: ReturnType<typeof setTimeout> | null = null
   const isPinned = ref(false)
+
+  const clearOutsideClickTimer = (): void => {
+    if (outsideClickTimer !== null) {
+      clearTimeout(outsideClickTimer)
+      outsideClickTimer = null
+    }
+  }
 
   /**
    * Create tooltip element if it doesn't exist
@@ -63,25 +85,7 @@ export function useD3Tooltip(): D3TooltipReturn {
     return tooltip
   }
 
-  /**
-   * Show tooltip with HTML content
-   * @param event - Mouse event for positioning
-   * @param content - HTML content for tooltip
-   * @param _options - Additional options
-   */
-  const show = (event: MouseEvent, content: string, _options: TooltipShowOptions = {}): void => {
-    if (isPinned.value) return // Don't update if pinned
-
-    const tip = ensureTooltip()
-
-    tip
-      .style('pointer-events', 'none')
-      .html(`<div style="padding: 10px 14px;">${content}</div>`)
-      .transition()
-      .duration(200)
-      .style('opacity', 1)
-
-    // Position tooltip
+  const positionTooltip = (tip: TooltipSelection, event: MouseEvent): void => {
     const tooltipNode = tip.node()
     const rect = tooltipNode?.getBoundingClientRect() ?? new DOMRect()
     let left = event.pageX + 12
@@ -102,61 +106,81 @@ export function useD3Tooltip(): D3TooltipReturn {
   }
 
   /**
+   * Show tooltip with DOM node or plain text content
+   * @param event - Mouse event for positioning
+   * @param content - DOM Node or plain text content for tooltip
+   * @param _options - Additional options
+   */
+  const show = (
+    event: MouseEvent,
+    content: TooltipContent,
+    _options: TooltipShowOptions = {}
+  ): void => {
+    if (isPinned.value) return // Don't update if pinned
+
+    const tip = ensureTooltip()
+    const body = document.createElement('div')
+    body.style.padding = '10px 14px'
+    mountContent(body, content)
+    tip.node()?.replaceChildren(body)
+
+    tip.style('pointer-events', 'none').transition().duration(200).style('opacity', 1)
+
+    positionTooltip(tip, event)
+  }
+
+  /**
    * Pin tooltip with full content (scrollable, with close button)
    * @param event - Mouse event for positioning
-   * @param content - HTML content for tooltip
+   * @param content - DOM Node or plain text content for tooltip
    */
-  const pin = (event: MouseEvent, content: string): void => {
+  const pin = (event: MouseEvent, content: TooltipContent): void => {
+    clearOutsideClickTimer()
+    select('body').on(clickEventName, null)
+
     const tip = ensureTooltip()
     isPinned.value = true
 
-    // Create pinned tooltip with close button and scrollable content
-    const pinnedContent = `
-      <div style="position: relative;">
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--muted); border-radius: 8px 8px 0 0;">
-          <span style="font-weight: 600; font-size: 11px; color: var(--muted-foreground);">VARIANT DETAILS</span>
-          <button class="tooltip-close-btn" style="background: none; border: none; cursor: pointer; font-size: 18px; color: var(--muted-foreground); padding: 0 4px; line-height: 1;">&times;</button>
-        </div>
-        <div style="padding: 10px 14px; max-height: 300px; overflow-y: auto;">
-          ${content}
-        </div>
-      </div>
-    `
+    // Build pinned tooltip with close button and scrollable content
+    const root = document.createElement('div')
+    root.style.position = 'relative'
 
-    tip
-      .style('pointer-events', 'auto')
-      .html(pinnedContent)
-      .transition()
-      .duration(200)
-      .style('opacity', 1)
+    const header = document.createElement('div')
+    header.style.cssText =
+      'display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--muted); border-radius: 8px 8px 0 0;'
 
-    // Add close button handler
-    tip.select('.tooltip-close-btn').on('click', () => {
+    const title = document.createElement('span')
+    title.style.cssText = 'font-weight: 600; font-size: 11px; color: var(--muted-foreground);'
+    title.textContent = 'VARIANT DETAILS'
+
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.className = 'tooltip-close-btn'
+    closeBtn.setAttribute('aria-label', 'Close tooltip')
+    closeBtn.style.cssText =
+      'background: none; border: none; cursor: pointer; font-size: 18px; color: var(--muted-foreground); padding: 0 4px; line-height: 1;'
+    closeBtn.textContent = '\u00d7'
+    closeBtn.addEventListener('click', () => {
       unpin()
     })
 
-    // Position tooltip
-    const tooltipNode = tip.node()
-    const rect = tooltipNode?.getBoundingClientRect() ?? new DOMRect()
-    let left = event.pageX + 12
-    let top = event.pageY - 10
+    header.append(title, closeBtn)
 
-    // Adjust if tooltip would go off screen
-    if (left + rect.width > window.innerWidth - 20) {
-      left = event.pageX - rect.width - 12
-    }
-    if (top + rect.height > window.innerHeight + window.scrollY - 20) {
-      top = event.pageY - rect.height - 10
-    }
-    if (top < window.scrollY + 10) {
-      top = window.scrollY + 10
-    }
+    const body = document.createElement('div')
+    body.style.cssText = 'padding: 10px 14px; max-height: 300px; overflow-y: auto;'
+    mountContent(body, content)
 
-    tip.style('left', left + 'px').style('top', top + 'px')
+    root.append(header, body)
+    tip.node()?.replaceChildren(root)
+
+    tip.style('pointer-events', 'auto').transition().duration(200).style('opacity', 1)
+
+    positionTooltip(tip, event)
 
     // Close on click outside
-    setTimeout(() => {
-      select('body').on('click.tooltip-close', (e: MouseEvent) => {
+    outsideClickTimer = setTimeout(() => {
+      outsideClickTimer = null
+      select('body').on(clickEventName, (e: MouseEvent) => {
         const tooltipEl = tip.node()
         if (tooltipEl && !tooltipEl.contains(e.target as Node)) {
           unpin()
@@ -169,8 +193,9 @@ export function useD3Tooltip(): D3TooltipReturn {
    * Unpin and hide tooltip
    */
   const unpin = (): void => {
+    clearOutsideClickTimer()
     isPinned.value = false
-    select('body').on('click.tooltip-close', null)
+    select('body').on(clickEventName, null)
     hide()
   }
 
@@ -179,7 +204,7 @@ export function useD3Tooltip(): D3TooltipReturn {
    */
   const hide = (): void => {
     if (tooltip && !isPinned.value) {
-      tooltip.transition().duration(300).style('opacity', 0)
+      tooltip.style('pointer-events', 'none').transition().duration(300).style('opacity', 0)
     }
   }
 
@@ -187,8 +212,9 @@ export function useD3Tooltip(): D3TooltipReturn {
    * Remove tooltip from DOM completely
    */
   const remove = (): void => {
+    clearOutsideClickTimer()
     isPinned.value = false
-    select('body').on('click.tooltip-close', null)
+    select('body').on(clickEventName, null)
     if (tooltip) {
       tooltip.remove()
       tooltip = null

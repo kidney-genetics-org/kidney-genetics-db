@@ -17,15 +17,15 @@ const pageUrl = ref('')
 const printDate = ref('')
 // Print is always light: dark: variants hang off the .dark class, so drop it while printing
 let wasDark = false
-window.addEventListener('beforeprint', () => {
+const handleBeforePrint = () => {
   pageUrl.value = window.location.href
   printDate.value = new Date().toISOString().slice(0, 10)
   wasDark = document.documentElement.classList.contains('dark')
   document.documentElement.classList.remove('dark')
-})
-window.addEventListener('afterprint', () => {
+}
+const handleAfterPrint = () => {
   if (wasDark) document.documentElement.classList.add('dark')
-})
+}
 const logStore = useLogStore()
 
 // Admin log viewer loads on first open only; it then stays mounted to keep its filters
@@ -64,12 +64,16 @@ const handleKeyPress = (event: KeyboardEvent) => {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeyPress)
+  window.addEventListener('beforeprint', handleBeforePrint)
+  window.addEventListener('afterprint', handleAfterPrint)
   // Optional video bundle: its entry points appear only when /videos/videos.json exists
   loadVideos()
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyPress)
+  window.removeEventListener('beforeprint', handleBeforePrint)
+  window.removeEventListener('afterprint', handleAfterPrint)
 })
 </script>
 

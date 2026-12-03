@@ -1,3 +1,7 @@
+<script lang="ts">
+let webglSupported: boolean | null = null
+</script>
+
 <script setup lang="ts">
 /**
  * AlphaFold predicted model of the gene's canonical UniProt protein, coloured by pLDDT, with
@@ -23,6 +27,7 @@ import type {
   Stage,
   StructureComponent
 } from 'ngl'
+import { refDebounced, useVirtualList } from '@vueuse/core'
 import { Download, ExternalLink, Eye, EyeOff, FilterX, RotateCcw, Search, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -109,6 +114,7 @@ const colorMode = ref<(typeof COLOR_MODES)[number]['value']>('plddt')
 const selectedCategories = ref<string[]>([...CATEGORY_ORDER])
 const regionKey = ref('all')
 const query = ref('')
+const debouncedQuery = refDebounced(query, 200)
 // Residues of a selected 3D hotspot cluster (from Spatial statistics)
 const residueFilter = ref<number[] | null>(null)
 const focusedKey = ref<string | null>(null)
@@ -140,7 +146,7 @@ const inScope = computed(() => {
   const list = filterVariants(mapping.value.mapped, {
     categories: CATEGORY_ORDER,
     region: region.value,
-    query: query.value
+    query: debouncedQuery.value
   })
   const only = residueFilter.value && new Set(residueFilter.value)
   return only ? list.filter(v => only.has(v.residue)) : list
@@ -157,14 +163,40 @@ const categories = computed(() =>
 const visible = computed(() =>
   inScope.value.filter(v => selectedCategories.value.includes(v.category))
 )
+const {
+  list: virtualVariants,
+  containerProps: variantListContainerProps,
+  wrapperProps: variantListWrapperProps,
+  scrollTo
+} = useVirtualList(visible, { itemHeight: 60, overscan: 8 })
+watch(visible, () => {
+  const el = variantListContainerProps.ref.value
+  if (!el) return
+  el.scrollTop = 0
+  if (typeof el.scrollTo === 'function') scrollTo(0)
+  else variantListContainerProps.onScroll()
+})
 // Pinned variants (one or several, picked in the list): while any are pinned, 3D shows only them
 const pinned = ref<string[]>([])
+const pinnedSet = computed(() => new Set(pinned.value))
 const shown = computed(() =>
   pinned.value.length
-    ? mapping.value.mapped.filter(v => pinned.value.includes(variantKey(v)))
+    ? mapping.value.mapped.filter(v => pinnedSet.value.has(variantKey(v)))
     : visible.value
 )
-const isPinned = (v: MissenseVariant) => pinned.value.includes(variantKey(v))
+const shownByResidue = computed(() => {
+  const byResidue = new Map<number, MissenseVariant[]>()
+  for (const v of shown.value) {
+    let list = byResidue.get(v.residue)
+    if (!list) {
+      list = []
+      byResidue.set(v.residue, list)
+    }
+    list.push(v)
+  }
+  return byResidue
+})
+const isPinned = (v: MissenseVariant) => pinnedSet.value.has(variantKey(v))
 const togglePin = (v: MissenseVariant) => {
   const key = variantKey(v)
   pinned.value = isPinned(v) ? pinned.value.filter(k => k !== key) : [...pinned.value, key]
@@ -225,10 +257,21 @@ function nglColor(css: string): number {
 }
 
 function hasWebGL(): boolean {
+  if (webglSupported !== null) return webglSupported
   try {
     const canvas = document.createElement('canvas')
-    return !!(canvas.getContext('webgl2') ?? canvas.getContext('webgl'))
+    const gl = (canvas.getContext('webgl2') ?? canvas.getContext('webgl')) as {
+      getExtension?: (_name: string) => { loseContext?: () => void } | null
+    } | null
+    if (!gl) {
+      webglSupported = false
+      return false
+    }
+    gl.getExtension?.('WEBGL_lose_context')?.loseContext?.()
+    webglSupported = true
+    return true
   } catch {
+    webglSupported = false
     return false
   }
 }
@@ -300,7 +343,6 @@ function renderMain() {
   const r = region.value
   const muted = nglColor('color-mix(in oklch, var(--muted-foreground) 35%, var(--card))')
   // Function form: NGL's addScheme does not recognise Colormaker subclasses
-  // eslint-disable-next-line no-unused-vars -- TypeScript `this` parameter
   colorScheme = NGL.ColormakerRegistry.addScheme(function (this: Colormaker) {
     this.atomColor = atom => {
       if (r && (atom.resno < r.start || atom.resno > r.end)) return muted
@@ -359,8 +401,7 @@ function renderVariants() {
     })
   )
   if (!pinned.value.length) return
-  const byResidue = new Map<number, MissenseVariant[]>()
-  for (const v of shown.value) byResidue.set(v.residue, [...(byResidue.get(v.residue) ?? []), v])
+  const byResidue = shownByResidue.value
   if (!byResidue.size || byResidue.size > MAX_PINNED_LABELS) return
   const sele = caSelection([...byResidue.keys()])
   const labelText: string[] = [] // sparse, indexed by atom index
@@ -429,7 +470,7 @@ async function exportPng() {
 function onHover(pp: PickingProxy | undefined) {
   const atom = pp?.atom
   if (!pp || !atom) return void (hover.value = null)
-  const here = shown.value.filter(v => v.residue === atom.resno)
+  const here = shownByResidue.value.get(atom.resno) ?? []
   hover.value = {
     x: pp.canvasPosition.x,
     y: pp.canvasPosition.y,
@@ -469,6 +510,10 @@ onBeforeUnmount(() => {
   disposed = true
   abort?.abort()
   resizeObserver?.disconnect()
+  if (colorScheme && NGL) {
+    NGL.ColormakerRegistry.removeScheme(colorScheme)
+    colorScheme = ''
+  }
   stage?.dispose()
   stage = structure = mainRep = focusRep = null
   variantReps = []
@@ -787,59 +832,65 @@ onBeforeUnmount(() => {
             }}
           </p>
         </div>
-        <ul v-else class="max-h-80 min-h-0 flex-1 overflow-y-auto lg:max-h-none">
-          <li
-            v-for="v in visible"
-            :key="variantKey(v)"
-            class="relative border-b py-1.5 pr-10 pl-3 last:border-0"
-            :class="focusedKey === variantKey(v) && 'bg-muted'"
-          >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              class="absolute top-1 right-1"
-              :class="isPinned(v) ? 'text-primary' : 'text-muted-foreground'"
-              :aria-pressed="isPinned(v)"
-              :aria-label="`${isPinned(v) ? 'Unpin' : 'Pin'} ${v.proteinChange} in the 3D view`"
-              :title="isPinned(v) ? 'Unpin from the 3D view' : 'Pin: show in the 3D view'"
-              @click="togglePin(v)"
+        <div
+          v-else
+          v-bind="variantListContainerProps"
+          class="max-h-80 min-h-0 flex-1 overflow-y-auto lg:max-h-none"
+        >
+          <ul v-bind="variantListWrapperProps">
+            <li
+              v-for="{ data: v } in virtualVariants"
+              :key="variantKey(v)"
+              class="relative box-border h-[60px] overflow-hidden border-b py-1.5 pr-10 pl-3 last:border-0"
+              :class="focusedKey === variantKey(v) && 'bg-muted'"
             >
-              <Eye v-if="isPinned(v)" aria-hidden="true" />
-              <EyeOff v-else aria-hidden="true" />
-            </Button>
-            <button
-              type="button"
-              class="flex min-h-6 w-full items-center gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              :aria-current="focusedKey === variantKey(v) ? 'true' : undefined"
-              :title="`Zoom to residue ${v.residue} in the 3D view`"
-              @click="focusVariant(v)"
-            >
-              <span
-                class="size-2.5 shrink-0 rounded-full"
-                :style="{ backgroundColor: significanceColor(v.category) }"
-                aria-hidden="true"
-              />
-              <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ v.proteinChange }}</span>
-              <Chip
-                kind="neutral"
-                :class="STATUS_TONE_CLASSES[SIGNIFICANCE[v.category]?.tone ?? 'neutral']"
-                :label="SIGNIFICANCE[v.category]?.label ?? (v.classification || 'Other')"
-              />
-            </button>
-            <a
-              v-if="v.accession"
-              :href="ontologyUrl(v.accession, 'ClinVar') ?? undefined"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="ml-4.5 inline-flex min-h-6 items-center gap-1 rounded-sm font-mono text-xs text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {{ v.accession }}
-              <ExternalLink class="size-3" aria-hidden="true" />
-              <span class="sr-only">(ClinVar, opens in a new tab)</span>
-            </a>
-          </li>
-        </ul>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                class="absolute top-1 right-1"
+                :class="isPinned(v) ? 'text-primary' : 'text-muted-foreground'"
+                :aria-pressed="isPinned(v)"
+                :aria-label="`${isPinned(v) ? 'Unpin' : 'Pin'} ${v.proteinChange} in the 3D view`"
+                :title="isPinned(v) ? 'Unpin from the 3D view' : 'Pin: show in the 3D view'"
+                @click="togglePin(v)"
+              >
+                <Eye v-if="isPinned(v)" aria-hidden="true" />
+                <EyeOff v-else aria-hidden="true" />
+              </Button>
+              <button
+                type="button"
+                class="flex min-h-6 w-full items-center gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                :aria-current="focusedKey === variantKey(v) ? 'true' : undefined"
+                :title="`Zoom to residue ${v.residue} in the 3D view`"
+                @click="focusVariant(v)"
+              >
+                <span
+                  class="size-2.5 shrink-0 rounded-full"
+                  :style="{ backgroundColor: significanceColor(v.category) }"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ v.proteinChange }}</span>
+                <Chip
+                  kind="neutral"
+                  :class="STATUS_TONE_CLASSES[SIGNIFICANCE[v.category]?.tone ?? 'neutral']"
+                  :label="SIGNIFICANCE[v.category]?.label ?? (v.classification || 'Other')"
+                />
+              </button>
+              <a
+                v-if="v.accession"
+                :href="ontologyUrl(v.accession, 'ClinVar') ?? undefined"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="ml-4.5 inline-flex min-h-6 items-center gap-1 rounded-sm font-mono text-xs text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                {{ v.accession }}
+                <ExternalLink class="size-3" aria-hidden="true" />
+                <span class="sr-only">(ClinVar, opens in a new tab)</span>
+              </a>
+            </li>
+          </ul>
+        </div>
       </aside>
     </div>
 

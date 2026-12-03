@@ -20,6 +20,14 @@ declare module 'vue-router' {
   }
 }
 
+/**
+ * Validate a post-login or recovery redirect target so only same-origin relative
+ * paths (starting with a single `/`, never `//` or `/\`) are allowed.
+ */
+export function safeRedirectPath(raw: unknown): string {
+  return typeof raw === 'string' && /^\/(?![/\\])/.test(raw) ? raw : '/'
+}
+
 export const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -156,7 +164,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/profile',
     name: 'profile',
     component: () => import('../views/Profile.vue'),
-    meta: { title: 'Profile', noindex: true }
+    meta: { requiresAuth: true, title: 'Profile', noindex: true }
   },
   // Admin routes (protected)
   {

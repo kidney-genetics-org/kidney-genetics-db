@@ -5,6 +5,7 @@ import { toTypedSchema } from '@vee-validate/zod'
 import { useForm } from 'vee-validate'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
+import { safeRedirectPath } from '@/router'
 import KidneyGeneticsLogo from '@/components/KidneyGeneticsLogo.vue'
 import FormAlert from '@/components/auth/FormAlert.vue'
 import PasswordInput from '@/components/auth/PasswordInput.vue'
@@ -40,20 +41,20 @@ const onSubmit = handleSubmit(
     const success = await authStore.login(values.username, values.password)
 
     if (success) {
-      const redirectTo = (route.query.redirect as string) || '/'
-      router.push(redirectTo)
+      router.push(safeRedirectPath(route.query.redirect))
     }
   },
   () => focusFirstInvalid(formRef.value)
 )
 
-// If already authenticated, redirect home
-onMounted(() => {
+// If already authenticated, redirect to target (after initReady resolves)
+onMounted(async () => {
   if (route.query.reason === 'password_changed') {
     toast.success('Password changed. Please sign in again.', { duration: 5000 })
   }
+  await authStore.initReady
   if (authStore.isAuthenticated) {
-    router.push('/')
+    router.replace(safeRedirectPath(route.query.redirect))
   }
 })
 </script>

@@ -227,6 +227,15 @@ export function sanitizeForLogging(obj: unknown, maxDepth = 5): unknown {
     return sanitizeValue(obj as string | number | boolean)
   }
 
+  // Handle Error instances before Object.entries (Error properties are non-enumerable)
+  if (obj instanceof Error) {
+    return {
+      name: sanitizeValue(obj.name),
+      message: sanitizeValue(obj.message),
+      ...(obj.stack ? { stack: sanitizeValue(obj.stack) } : {})
+    }
+  }
+
   // Handle arrays
   if (Array.isArray(obj)) {
     return obj.map(item => sanitizeForLogging(item, maxDepth - 1))
@@ -339,6 +348,50 @@ export interface SanitizedLogEntry {
   data: unknown
 }
 
+const SENSITIVE_URL_PARAMS = [
+  'token',
+  'key',
+  'secret',
+  'password',
+  'passwd',
+  'pwd',
+  'jwt',
+  'auth',
+  'bearer',
+  'credential'
+]
+
+/**
+ * Redact sensitive query parameters (e.g. password-reset tokens, API keys) from a URL.
+ */
+export function sanitizeUrl(raw: string): string {
+  if (!raw) return raw
+  try {
+    const isAbsolute = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)
+    const parsed = new URL(raw, 'http://localhost')
+    let changed = false
+
+    if (parsed.password) {
+      parsed.password = 'REDACTED'
+      changed = true
+    }
+
+    for (const key of new Set(parsed.searchParams.keys())) {
+      const norm = key.toLowerCase().replace(/[_-]/g, '')
+      if (SENSITIVE_URL_PARAMS.some(param => norm.includes(param))) {
+        parsed.searchParams.set(key, 'REDACTED')
+        changed = true
+      }
+    }
+
+    if (!changed) return raw
+    return isAbsolute ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    const q = raw.indexOf('?')
+    return q === -1 ? raw : `${raw.slice(0, q)}?[REDACTED]`
+  }
+}
+
 /**
  * Sanitizes log entry message and data
  *
@@ -354,115 +407,4 @@ export function sanitizeLogEntry(
     message: sanitizeValue(message || '') as string,
     data: data ? sanitizeForLogging(data) : null
   }
-}
-
-/**
- * Quick check to determine if a value contains potentially sensitive data
- * Used for performance optimization
- *
- * @param value - Value to check
- * @returns True if value might contain sensitive data
- */
-export function containsSensitiveData(value: unknown): boolean {
-  if (!value) return false
-
-  const str = typeof value === 'string' ? value : JSON.stringify(value)
-  const lowerStr = str.toLowerCase()
-
-  // Quick check for common sensitive patterns
-  const quickPatterns = [
-    'patient',
-    'email',
-    'phone',
-    'password',
-    'token',
-    'variant',
-    'mutation',
-    'hgvs',
-    'diagnosis',
-    'symptom'
-  ]
-
-  return (
-    quickPatterns.some(pattern => lowerStr.includes(pattern)) ||
-    SENSITIVE_VALUE_PATTERNS.some(pattern => pattern.test(str))
-  )
-}
-
-/**
- * Development helper to add custom sensitive keys
- * Only works in development mode
- *
- * @param keys - Additional sensitive keys to add
- */
-export function addSensitiveKeys(keys: string[]): void {
-  if (import.meta.env.DEV) {
-    SENSITIVE_KEYS.push(...keys.map(k => k.toLowerCase()))
-    window.logService?.info('Added sensitive keys for development:', keys)
-  }
-}
-
-/** Summary of what would be redacted from an object (development only) */
-export interface RedactionSummary {
-  sensitiveKeys: string[]
-  redactedValues: Array<{ path: string; pattern: string }>
-  geneticData: Array<{ path: string; type: string }>
-}
-
-/**
- * Get a summary of redacted items for debugging
- * Only available in development mode
- *
- * @param obj - Object to analyze
- * @returns Summary of what would be redacted, or null in production
- */
-export function getRedactionSummary(obj: unknown): RedactionSummary | null {
-  if (!import.meta.env.DEV) {
-    return null
-  }
-
-  const summary: RedactionSummary = {
-    sensitiveKeys: [],
-    redactedValues: [],
-    geneticData: []
-  }
-
-  const analyze = (item: unknown, path = ''): void => {
-    if (!item || typeof item !== 'object') return
-
-    Object.entries(item as Record<string, unknown>).forEach(([key, value]) => {
-      const fullPath = path ? `${path}.${key}` : key
-      const lowerKey = key.toLowerCase().replace(/[_-]/g, '')
-
-      if (SENSITIVE_KEYS.some(sk => lowerKey.includes(sk.toLowerCase().replace(/[_-]/g, '')))) {
-        summary.sensitiveKeys.push(fullPath)
-      }
-
-      if (typeof value === 'string') {
-        SENSITIVE_VALUE_PATTERNS.forEach(pattern => {
-          if (pattern.test(value)) {
-            summary.redactedValues.push({ path: fullPath, pattern: pattern.toString() })
-          }
-        })
-
-        if (value.match(/\b[cp]\.\d+/)) {
-          summary.geneticData.push({ path: fullPath, type: 'HGVS notation' })
-        }
-      }
-
-      if (typeof value === 'object' && value !== null) {
-        analyze(value, fullPath)
-      }
-    })
-  }
-
-  analyze(obj)
-  return summary
-}
-
-// Export for testing
-export const _testing = {
-  SENSITIVE_KEYS,
-  SENSITIVE_VALUE_PATTERNS,
-  GENETIC_PATTERNS
 }

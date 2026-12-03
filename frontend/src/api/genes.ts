@@ -158,7 +158,7 @@ export const geneApi = {
    */
   async getGene(symbol: string): Promise<Gene> {
     const response = await apiClient.get<{ data: JsonApiItem<Omit<Gene, 'id'>> }>(
-      `/api/genes/${symbol}`
+      `/api/genes/${encodeURIComponent(symbol)}`
     )
 
     // Transform JSON:API response
@@ -175,7 +175,7 @@ export const geneApi = {
     const response = await apiClient.get<{
       data: JsonApiItem<Record<string, unknown>>[]
       meta: Record<string, unknown>
-    }>(`/api/genes/${symbol}/evidence`)
+    }>(`/api/genes/${encodeURIComponent(symbol)}/evidence`)
 
     // Transform JSON:API response
     return {

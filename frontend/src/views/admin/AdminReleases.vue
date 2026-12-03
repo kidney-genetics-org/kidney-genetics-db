@@ -35,7 +35,7 @@
         />
       </div>
       <div class="flex justify-end items-end">
-        <Button @click="showCreateDialog = true">
+        <Button @click="openCreateDialog">
           <PlusCircle class="size-4 mr-2" />
           Create Release
         </Button>
@@ -71,7 +71,7 @@
                     : 'No releases yet. A release freezes the current gene list as a citable CalVer snapshot with an export and checksum.'
                 }}
               </p>
-              <Button v-if="!search" size="sm" @click="showCreateDialog = true">
+              <Button v-if="!search" size="sm" @click="openCreateDialog">
                 <PlusCircle class="size-4" aria-hidden="true" />
                 Create first release
               </Button>
@@ -144,7 +144,14 @@
     </Card>
 
     <!-- Create/Edit Release Dialog -->
-    <Dialog v-model:open="showCreateDialog">
+    <Dialog
+      v-model:open="showCreateDialog"
+      @update:open="
+        open => {
+          if (!open) closeCreateDialog()
+        }
+      "
+    >
       <DialogContent class="max-w-[600px]">
         <DialogHeader>
           <DialogTitle>{{ editingRelease ? 'Edit Release' : 'Create New Release' }}</DialogTitle>
@@ -188,7 +195,8 @@
           <AlertDialogTitle>Delete Release?</AlertDialogTitle>
           <AlertDialogDescription>
             Are you sure you want to delete draft release
-            <strong>{{ deletingRelease?.version }}</strong>? This action cannot be undone.
+            <strong>{{ deletingRelease?.version }}</strong
+            >? This action cannot be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -565,6 +573,15 @@ const createRelease = async () => {
   } finally {
     creating.value = false
   }
+}
+
+const openCreateDialog = () => {
+  editingRelease.value = null
+  releaseFormData.value = {
+    version: '',
+    release_notes: ''
+  }
+  showCreateDialog.value = true
 }
 
 const closeCreateDialog = () => {

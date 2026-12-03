@@ -64,7 +64,7 @@ import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import { Download, ZoomIn, ZoomOut, SearchX } from 'lucide-vue-next'
 import { useAppTheme } from '@/composables/useAppTheme'
 import { Button } from '@/components/ui/button'
-import { select, selectAll } from 'd3-selection'
+import { select } from 'd3-selection'
 import { scaleLinear } from 'd3-scale'
 import { axisBottom } from 'd3-axis'
 import { zoom, zoomIdentity } from 'd3-zoom'
@@ -78,10 +78,15 @@ import {
   effectColor,
   significanceColor
 } from '@/components/gene/variantColors'
+import {
+  buildVariantTooltip as createVariantTooltip,
+  makeEl
+} from '@/components/gene/variantTooltip'
 
 const { isDark } = useAppTheme()
 const chartContainer = ref(null)
 let resizeObserver = null
+let zoomRafId = null
 
 const {
   show: showTooltip,
@@ -157,18 +162,49 @@ const isSplice = v =>
   v.effect_category === 'splice_region' ||
   (v.molecular_consequences ?? []).some(m => /splice/i.test(m))
 
-// One marker per genomic position; its most severe variant leads (colour, shape, label)
+// One marker per genomic position, pre-sorted by position with static geometry & a11y labels
 const markerGroups = computed(() => {
   const byPos = new Map()
   for (const v of filteredVariants.value) {
     if (v.genomic_start === null || v.genomic_start === undefined) continue
-    if (!byPos.has(v.genomic_start)) byPos.set(v.genomic_start, [])
-    byPos.get(v.genomic_start).push(v)
+    let list = byPos.get(v.genomic_start)
+    if (!list) {
+      list = []
+      byPos.set(v.genomic_start, list)
+    }
+    list.push(v)
   }
-  return [...byPos].map(([pos, vs]) => {
-    const variants = [...vs].sort((a, b) => severity(b.category) - severity(a.category))
-    return { pos, variants, lead: variants[0] }
-  })
+  const chromosome = props.ensemblData?.chromosome
+  return [...byPos]
+    .sort((a, b) => a[0] - b[0])
+    .map(([pos, vs]) => {
+      const variants = [...vs].sort((a, b) => severity(b.category) - severity(a.category))
+      const lead = variants[0]
+      const count = variants.length
+      const r = count > 1 ? MARKER_R + Math.min(Math.log2(count), 2.5) : MARKER_R
+      const splice = isSplice(lead)
+      const sev = severity(lead.category)
+      const ariaLabel = [
+        lead.protein_change || lead.cdna_change || 'Variant',
+        SIGNIFICANCE[lead.category]?.label ?? lead.classification ?? 'unclassified',
+        EFFECTS[lead.effect_category]?.label ?? 'other effect',
+        `chr${chromosome}:${pos.toLocaleString()}`,
+        count > 1 ? `${count - 1} more at this position` : null
+      ]
+        .filter(Boolean)
+        .join(', ')
+      return {
+        pos,
+        variants,
+        lead,
+        count,
+        r,
+        splice,
+        path: shapePath(splice, r),
+        severity: sev,
+        ariaLabel
+      }
+    })
 })
 const shownVariantCount = computed(() =>
   markerGroups.value.reduce((n, m) => n + m.variants.length, 0)
@@ -265,53 +301,40 @@ const zoomOut = () =>
 const resetZoom = () =>
   zoomBehavior && svgSel()?.transition().duration(300).call(zoomBehavior.transform, zoomIdentity)
 
-// Variant tooltip content (for both hover and pinned)
-const buildVariantTooltip = (variants, isPinned = false) => {
-  const count = variants.length
-  let tooltipContent = `
-    <div style="font-weight: 600; margin-bottom: 4px;">
-      ${count} variant${count > 1 ? 's' : ''} at chr${props.ensemblData.chromosome}:${variants[0].genomic_start?.toLocaleString()}
-    </div>
-  `
-
-  // Show all variants if pinned, otherwise limit to 3
-  const displayVariants = isPinned ? variants : variants.slice(0, 3)
-
-  displayVariants.forEach(v => {
-    const color = c(significanceColor(v.category))
-    const variantEffectColor = c(effectColor(v.effect_category))
-    const clinvarId = v.accession ? v.accession.replace('VCV', '').replace(/^0+/, '') : ''
-
-    tooltipContent += `
-      <div style="border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); padding-top: 6px; margin-top: 6px;">
-        <div style="font-weight: 600;">${v.protein_change || 'No protein change'}</div>
-        ${v.cdna_change ? `<div style="font-size: 11px; opacity: 0.75;">${v.cdna_change}</div>` : ''}
-        <div style="font-size: 11px; margin-top: 2px;">
-          <span style="font-weight: 500;"><span style="display: inline-block; width: 8px; height: 8px; border-radius: 9999px; margin-right: 4px; background: ${color};"></span>${v.classification || 'Unknown'}</span>
-          <span style="margin-left: 8px;"><span style="display: inline-block; width: 8px; height: 8px; ${isSplice(v) ? 'transform: rotate(45deg) scale(0.85);' : 'border-radius: 9999px;'} margin-right: 4px; background: ${variantEffectColor};"></span>${EFFECTS[v.effect_category]?.label ?? 'Other'}</span>
-        </div>
-        <div style="font-size: 10px; opacity: 0.75; margin-top: 2px;">
-          ${v.review_status || ''} ${clinvarId ? '•' : ''}
-          ${clinvarId ? `<a href="https://www.ncbi.nlm.nih.gov/clinvar/variation/${clinvarId}/" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: underline;">${v.accession}</a>` : ''}
-        </div>
-      </div>
-    `
+// Variant tooltip content as safe DOM nodes (for both hover and pinned)
+const buildVariantTooltip = (variants, pinned = false) =>
+  createVariantTooltip(variants, {
+    title: `${variants.length} variant${variants.length > 1 ? 's' : ''} at chr${props.ensemblData.chromosome}:${variants[0].genomic_start?.toLocaleString()}`,
+    pinned,
+    resolveColor: c,
+    emptyProteinLabel: 'No protein change',
+    isDiamond: isSplice,
+    moreHint: count => `Click or press Enter to see all ${count} variants`
   })
 
-  if (!isPinned && count > 3) {
-    tooltipContent += `<div style="font-size: 11px; opacity: 0.75; margin-top: 6px; font-style: italic;">Click or press Enter to see all ${count} variants</div>`
-  }
-
-  return tooltipContent
+const exonTooltip = exon => {
+  const frag = document.createDocumentFragment()
+  frag.append(
+    makeEl(
+      'div',
+      'font-weight: 600; margin-bottom: 4px;',
+      `Exon ${exon.transcript_order} of ${exons.value.length}`
+    ),
+    makeEl('div', 'font-family: ui-monospace, monospace; font-size: 11px;', exon.exon_id ?? ''),
+    makeEl(
+      'div',
+      '',
+      `chr${props.ensemblData.chromosome}:${exon.start?.toLocaleString()}-${exon.end?.toLocaleString()}`
+    ),
+    makeEl('div', '', `${(exon.length ?? exon.end - exon.start + 1).toLocaleString()} bp`),
+    makeEl(
+      'div',
+      'font-size: 10px; opacity: 0.75; margin-top: 4px;',
+      'Numbered in transcript order (5′ to 3′)'
+    )
+  )
+  return frag
 }
-
-const exonTooltip = exon => `
-  <div style="font-weight: 600; margin-bottom: 4px;">Exon ${exon.transcript_order} of ${exons.value.length}</div>
-  <div style="font-family: ui-monospace, monospace; font-size: 11px;">${exon.exon_id ?? ''}</div>
-  <div>chr${props.ensemblData.chromosome}:${exon.start?.toLocaleString()}-${exon.end?.toLocaleString()}</div>
-  <div>${(exon.length ?? exon.end - exon.start + 1).toLocaleString()} bp</div>
-  <div style="font-size: 10px; opacity: 0.75; margin-top: 4px;">Numbered in transcript order (5′ to 3′)</div>
-`
 
 // A keyboard event has no pointer position; anchor the tooltip to the element instead
 const anchorOf = el => {
@@ -322,13 +345,20 @@ const anchorOf = el => {
 // Mb tick labels with just enough decimals for the current tick step
 const mbFormatter = scale => {
   const ticks = scale.ticks(tickCount(scale))
-  const step = ticks.length > 1 ? ticks[1] - ticks[0] : 1e6
-  const decimals = Math.max(0, Math.ceil(-Math.log10(step / 1e6)))
+  const step = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : 1e6
+  const decimals =
+    step > 0 && Number.isFinite(step)
+      ? Math.min(8, Math.max(0, Math.ceil(-Math.log10(step / 1e6))))
+      : 0
   return d => (d / 1e6).toFixed(decimals)
 }
 const tickCount = scale => Math.max(3, Math.floor((scale.range()[1] - scale.range()[0]) / 110))
 
 const renderChart = () => {
+  if (zoomRafId !== null) {
+    window.cancelAnimationFrame(zoomRafId)
+    zoomRafId = null
+  }
   if (!chartContainer.value || exons.value.length === 0) return
 
   const containerWidth = chartContainer.value.clientWidth
@@ -581,10 +611,13 @@ const renderChart = () => {
     stemsGroup.selectAll('*').remove()
     markersGroup.selectAll('*').remove()
 
-    const placed = markerGroups.value
-      .map(m => ({ ...m, x: scale(m.pos) }))
-      .filter(m => m.x >= -MARKER_R && m.x <= width + MARKER_R)
-      .sort((a, b) => a.x - b.x)
+    const placed = []
+    for (const m of markerGroups.value) {
+      const x = scale(m.pos)
+      if (x >= -MARKER_R && x <= width + MARKER_R) {
+        placed.push({ ...m, x })
+      }
+    }
 
     // Stack nearby markers: lowest level whose previous marker is at least MARKER_GAP away
     const lastX = Array(LEVELS).fill(-Infinity)
@@ -596,9 +629,7 @@ const renderChart = () => {
     }
 
     // Draw the least severe first so pathogenic markers end up on top
-    const ordered = [...placed].sort(
-      (a, b) => severity(a.lead.category) - severity(b.lead.category) || a.x - b.x
-    )
+    const ordered = [...placed].sort((a, b) => a.severity - b.severity || a.x - b.x)
     for (const m of ordered) {
       stemsGroup
         .append('line')
@@ -612,32 +643,20 @@ const renderChart = () => {
     }
 
     // Keyboard order follows the axis; one tab stop, arrow keys move between markers
-    const byX = [...placed]
+    const byX = placed
     ordered.forEach(m => {
       const { lead, variants } = m
-      const count = variants.length
-      const r = count > 1 ? MARKER_R + Math.min(Math.log2(count), 2.5) : MARKER_R
-      const label = [
-        lead.protein_change || lead.cdna_change || 'Variant',
-        SIGNIFICANCE[lead.category]?.label ?? lead.classification ?? 'unclassified',
-        EFFECTS[lead.effect_category]?.label ?? 'other effect',
-        `chr${chromosome}:${m.pos.toLocaleString()}`,
-        count > 1 ? `${count - 1} more at this position` : null
-      ]
-        .filter(Boolean)
-        .join(', ')
-
       const node = markersGroup
         .append('path')
-        .attr('class', `variant-marker${isSplice(lead) ? ' splice' : ''}`)
-        .attr('d', shapePath(isSplice(lead), r))
+        .attr('class', `variant-marker${m.splice ? ' splice' : ''}`)
+        .attr('d', m.path)
         .attr('transform', `translate(${m.x},${m.y})`)
         .attr('fill', getVariantColor(lead))
         .attr('stroke', colors.background)
         .attr('stroke-width', 1)
         .attr('role', 'button')
         .attr('tabindex', m === byX[0] ? 0 : -1)
-        .attr('aria-label', label)
+        .attr('aria-label', m.ariaLabel)
         .attr('data-x', m.x)
         .style('cursor', 'pointer')
         .on(
@@ -677,7 +696,7 @@ const renderChart = () => {
     })
   }
 
-  draw(xScale)
+  draw(currentTransform !== zoomIdentity ? currentTransform.rescaleX(xScale) : xScale)
 
   zoomBehavior = zoom()
     .scaleExtent([1, MAX_ZOOM])
@@ -692,12 +711,24 @@ const renderChart = () => {
     .on('zoom', event => {
       currentTransform = event.transform
       zoomLevel.value = event.transform.k
-      draw(event.transform.rescaleX(xScale))
+      if (zoomRafId === null) {
+        zoomRafId = window.requestAnimationFrame(() => {
+          zoomRafId = null
+          draw(currentTransform.rescaleX(xScale))
+        })
+      }
     })
 
   // Double-click resets instead of zooming in (the buttons and wheel zoom in)
   svg.call(zoomBehavior).on('dblclick.zoom', null).on('dblclick', resetZoom)
-  if (currentTransform !== zoomIdentity) svg.call(zoomBehavior.transform, currentTransform)
+  if (currentTransform !== zoomIdentity) {
+    svg.call(zoomBehavior.transform, currentTransform)
+    if (zoomRafId !== null) {
+      window.cancelAnimationFrame(zoomRafId)
+      zoomRafId = null
+    }
+    draw(currentTransform.rescaleX(xScale))
+  }
 }
 
 // Circle or (splice) diamond centred on 0,0; paths so both take the same focus styling
@@ -716,9 +747,12 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (zoomRafId !== null) {
+    window.cancelAnimationFrame(zoomRafId)
+    zoomRafId = null
+  }
   resizeObserver?.disconnect()
   removeTooltip()
-  selectAll('.visualization-tooltip').remove()
 })
 
 // Re-render on data, filter, colour mode or theme changes
@@ -728,12 +762,9 @@ watch(
     currentTransform = zoomIdentity
     zoomLevel.value = 1
     nextTick(renderChart)
-  },
-  { deep: true }
+  }
 )
-watch([selectedClassifications, selectedEffects, colorBy, isDark], () => nextTick(renderChart), {
-  deep: true
-})
+watch([selectedClassifications, selectedEffects, colorBy, isDark], () => nextTick(renderChart))
 </script>
 
 <style scoped>

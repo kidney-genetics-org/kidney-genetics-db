@@ -210,7 +210,8 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import apiClient, { getClientAccessToken } from '@/api/client'
+import { getClientAccessToken } from '@/api/client'
+import * as pipelineApi from '@/api/admin/pipeline'
 import { config } from '@/config'
 import {
   RefreshCw,
@@ -305,7 +306,7 @@ const toggleAutoRefresh = () => {
 
 const fetchStatus = async () => {
   try {
-    const response = await apiClient.get('/api/progress/status')
+    const response = await pipelineApi.getAllStatus()
     sources.value = response.data.data
     lastUpdate.value = new Date()
 
@@ -318,6 +319,7 @@ const fetchStatus = async () => {
 }
 
 const startPolling = () => {
+  if (ws.value?.readyState === WebSocket.OPEN) return
   stopPolling()
 
   pollInterval.value = setInterval(() => {
@@ -347,6 +349,7 @@ const connectWebSocket = () => {
 
   ws.value.onopen = () => {
     if (unmounted) return
+    stopPolling()
     // Authenticate in the first message: a token in the URL would land in request logs
     ws.value.send(JSON.stringify({ type: 'auth', token: getClientAccessToken() }))
     window.logService.info('WebSocket connected for progress updates')
@@ -374,6 +377,11 @@ const connectWebSocket = () => {
         sources.value[index] = message.data
       }
     }
+
+    lastUpdate.value = new Date()
+    if (summary.value.running > 0 && !expanded.value) {
+      expanded.value = true
+    }
   }
 
   ws.value.onerror = error => {
@@ -383,6 +391,9 @@ const connectWebSocket = () => {
   ws.value.onclose = () => {
     if (unmounted) return
     window.logService.info('WebSocket disconnected')
+    if (autoRefresh.value) {
+      startPolling()
+    }
     if (!reconnectInterval.value) {
       reconnectInterval.value = setInterval(() => {
         window.logService.info('Attempting to reconnect WebSocket...')
@@ -395,7 +406,7 @@ const connectWebSocket = () => {
 const triggerUpdate = async sourceName => {
   triggering.value[sourceName] = true
   try {
-    await apiClient.post(`/api/progress/trigger/${sourceName}`)
+    await pipelineApi.triggerUpdate(sourceName)
   } catch (error) {
     window.logService.error(`Failed to trigger ${sourceName}:`, error)
   } finally {
@@ -405,7 +416,7 @@ const triggerUpdate = async sourceName => {
 
 const pauseSource = async sourceName => {
   try {
-    await apiClient.post(`/api/progress/pause/${sourceName}`)
+    await pipelineApi.pauseSource(sourceName)
   } catch (error) {
     window.logService.error(`Failed to pause ${sourceName}:`, error)
   }
@@ -413,7 +424,7 @@ const pauseSource = async sourceName => {
 
 const resumeSource = async sourceName => {
   try {
-    await apiClient.post(`/api/progress/resume/${sourceName}`)
+    await pipelineApi.resumeSource(sourceName)
   } catch (error) {
     window.logService.error(`Failed to resume ${sourceName}:`, error)
   }

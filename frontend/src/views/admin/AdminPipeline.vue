@@ -298,7 +298,7 @@ onUnmounted(() => {
   unsubscribers.forEach(unsub => unsub())
 
   // Disconnect WebSocket
-  disconnect(false)
+  disconnect()
 })
 </script>
 

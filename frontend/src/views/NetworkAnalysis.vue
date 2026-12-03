@@ -527,7 +527,7 @@
     </Card>
 
     <!-- Main content: Tabs for Network / Enrichment -->
-    <Tabs v-model="activeTab">
+    <Tabs v-model="activeTab" :unmount-on-hide="false">
       <TabsList v-if="displayNetwork" class="mb-3">
         <TabsTrigger value="network">
           <NetworkIcon class="size-4 mr-1.5" />

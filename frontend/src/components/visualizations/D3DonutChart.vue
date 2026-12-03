@@ -101,14 +101,18 @@ const ariaLabel = computed(
 )
 
 const legendItems = computed(() =>
-  props.data.map(d => ({
-    category: d.category,
-    color: d.color || FALLBACK_COLOR,
-    icon: d.icon,
-    value: props.isPercentage
-      ? `${props.valueFormatter(d.gene_count)}%`
-      : `${props.valueFormatter(d.gene_count)} (${((d.gene_count / computedTotal.value) * 100).toFixed(1)}%)`
-  }))
+  props.data.map(d => {
+    const pct =
+      computedTotal.value > 0 ? ((d.gene_count / computedTotal.value) * 100).toFixed(1) : '0.0'
+    return {
+      category: d.category,
+      color: d.color || FALLBACK_COLOR,
+      icon: d.icon,
+      value: props.isPercentage
+        ? `${props.valueFormatter(d.gene_count)}%`
+        : `${props.valueFormatter(d.gene_count)} (${pct}%)`
+    }
+  })
 )
 
 // Animate only when the data changes: a resize (even a scrollbar appearing) redraws in place
@@ -135,21 +139,21 @@ const renderChart = (animate = true) => {
     })
 
     // Show message
-    select(chartContainer.value)
+    const msg = select(chartContainer.value)
       .append('div')
       .style('display', 'flex')
       .style('align-items', 'center')
       .style('justify-content', 'center')
       .style('height', containerHeight + 'px')
       .style('color', 'var(--muted-foreground)')
-      .style('text-align', 'center').html(`
-        <div>
-          <p>Container too small for chart</p>
-          <p style="font-size: 0.875rem; margin-top: 8px;">
-            Minimum: ${minSize}px × ${minSize}px
-          </p>
-        </div>
-      `)
+      .style('text-align', 'center')
+      .append('div')
+    msg.append('p').text('Container too small for chart')
+    msg
+      .append('p')
+      .style('font-size', '0.875rem')
+      .style('margin-top', '8px')
+      .text(`Minimum: ${minSize}px × ${minSize}px`)
     return
   }
 
@@ -344,23 +348,22 @@ const showTooltip = (event, d) => {
     valueDisplay = `${props.valueFormatter(d.data.gene_count)}%`
   } else {
     // Values are counts - show count + calculated percentage
-    const percentage = ((d.data.gene_count / computedTotal.value) * 100).toFixed(1)
+    const percentage =
+      computedTotal.value > 0 ? ((d.data.gene_count / computedTotal.value) * 100).toFixed(1) : '0.0'
     valueDisplay = `${props.valueFormatter(d.data.gene_count)} ${props.valueLabel} (${percentage}%)`
   }
 
-  tooltip
-    .html(
-      `
-    <div>
-      <strong style="display: block; margin-bottom: 4px; font-weight: 600;">
-        ${d.data.category}
-      </strong>
-      <div>${valueDisplay}</div>
-    </div>
-  `
-    )
-    .style('left', event.pageX + 10 + 'px')
-    .style('top', event.pageY - 28 + 'px')
+  tooltip.text('')
+  const content = tooltip.append('div')
+  content
+    .append('strong')
+    .style('display', 'block')
+    .style('margin-bottom', '4px')
+    .style('font-weight', '600')
+    .text(d.data.category)
+  content.append('div').text(valueDisplay)
+
+  tooltip.style('left', event.pageX + 10 + 'px').style('top', event.pageY - 28 + 'px')
 }
 
 const hideTooltip = () => {
