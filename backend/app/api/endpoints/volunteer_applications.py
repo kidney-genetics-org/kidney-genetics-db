@@ -1,8 +1,6 @@
 """Public volunteer-curator applications; an admin decision creates or links the account."""
 
-import re
-import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
@@ -14,11 +12,6 @@ from app.core.database import get_db
 from app.core.dependencies import require_admin
 from app.core.email import email_enabled
 from app.core.rate_limit import LIMIT_VOLUNTEER_APPLICATION, limiter
-from app.core.security import (
-    generate_password_reset_token,
-    get_password_hash,
-    hash_reset_token,
-)
 from app.models.gene import Gene
 from app.models.user import User
 from app.models.volunteer_application import VolunteerApplication
@@ -29,11 +22,11 @@ from app.schemas.volunteer_application import (
     ApplicationResponse,
     DecisionResponse,
 )
-from app.services import notifications
+from app.services import notifications, user_invites
 
 router = APIRouter()
 
-INVITE_VALID_DAYS = 7
+INVITE_VALID_DAYS = user_invites.INVITE_VALID_DAYS
 
 
 def _to_response(application: VolunteerApplication) -> dict[str, Any]:
@@ -42,15 +35,6 @@ def _to_response(application: VolunteerApplication) -> dict[str, Any]:
         **{c: getattr(application, c) for c in fields},
         "gene_symbol": application.gene.approved_symbol,
     }
-
-
-def _unique_username(db: Session, email: str) -> str:
-    base = (re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower()) or "curator")[:40]
-    name, n = base, 1
-    while db.query(User.id).filter(User.username == name).first():
-        n += 1
-        name = f"{base}{n}"
-    return name
 
 
 @router.post("/", status_code=202)
@@ -168,35 +152,15 @@ def decide_application(
     symbol = application.gene.approved_symbol
     invite_token = None
     if body.decision == "approved":
-        user = db.query(User).filter(func.lower(User.email) == application.email.lower()).first()
-        if user is None:
-            # Pre-verified like /auth/register; the password is unusable, the applicant sets
-            # their own through the reset link.
-            invite_token = generate_password_reset_token()
-            user = User(
-                email=application.email,
-                username=_unique_username(db, application.email),
-                hashed_password=get_password_hash(secrets.token_urlsafe(32)),
-                full_name=application.name,
-                orcid=application.orcid,
-                affiliation=application.affiliation,
-                role=body.role,
-                is_active=True,
-                is_verified=True,
-                is_admin=False,
-                password_reset_token=hash_reset_token(invite_token),
-                password_reset_expires=datetime.now(timezone.utc)
-                + timedelta(days=INVITE_VALID_DAYS),
-            )
-            db.add(user)
-            db.flush()
-        else:
-            if user.role == "viewer" and body.role in ("curator", "reviewer"):
-                user.role = body.role
-            if application.orcid and not user.orcid:
-                user.orcid = application.orcid
-            if application.affiliation and not user.affiliation:
-                user.affiliation = application.affiliation
+        user, invite_token, _ = user_invites.create_or_update_invited_user(
+            db,
+            email=application.email,
+            full_name=application.name,
+            role=body.role,
+            orcid=application.orcid,
+            affiliation=application.affiliation,
+            fallback_username="curator",
+        )
         application.user_id = user.id
     application.status = body.decision
     application.decided_by = admin.id

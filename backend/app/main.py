@@ -28,6 +28,7 @@ from app.api.endpoints import (
     client_logs,
     curation_reports,
     datasources,
+    expert_reviews,
     gene_disease_associations,
     gene_staging,
     genes,
@@ -345,6 +346,11 @@ app.include_router(
     prefix="/api/volunteer-applications",
     tags=["Core Resources - Curated Associations"],
 )
+app.include_router(
+    expert_reviews.router,
+    prefix="/api/reviews",
+    tags=["Core Resources - Expert Review"],
+)
 
 # 3. Data Pipeline - Ingestion and processing operations
 app.include_router(gene_staging.router, prefix="/api/staging", tags=["Pipeline - Staging"])
@@ -377,6 +383,11 @@ app.include_router(
     admin_gene_curator.router,
     prefix="/api/admin/gene-curator",
     tags=["Administration - Gene Curator Import"],
+)
+app.include_router(
+    expert_reviews.admin_router,
+    prefix="/api/admin/reviews",
+    tags=["Administration - Expert Review"],
 )
 
 

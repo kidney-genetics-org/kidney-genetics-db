@@ -1,0 +1,215 @@
+"""Schemas for expert review invitations, queues, review submission, and admin dashboard."""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.core.orcid import validate_orcid
+from app.schemas.auth import ClinicalGroupKey
+
+ReviewDecisionType = Literal[
+    "release",
+    "release_minor_edits",
+    "do_not_release",
+    "outside_expertise",
+]
+ReviewStateType = Literal["in_review", "changes_requested", "under_discussion"]
+
+
+class InviteReviewerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str = Field(..., min_length=1, max_length=255)
+    email: EmailStr
+    orcid: str | None = Field(None, max_length=19)
+    affiliation: str | None = Field(None, max_length=300)
+    clinical_groups: list[ClinicalGroupKey] = Field(..., min_length=1)
+
+    @field_validator("full_name", "affiliation")
+    @classmethod
+    def _strip(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
+    @field_validator("full_name")
+    @classmethod
+    def _non_empty_name(cls, v: str | None) -> str:
+        if not v:
+            raise ValueError("Full name is required")
+        return v
+
+    @field_validator("orcid")
+    @classmethod
+    def _check_orcid(cls, v: str | None) -> str | None:
+        return validate_orcid(v)
+
+
+class InviteReviewerResponse(BaseModel):
+    user_id: int
+    email: str
+    username: str
+    full_name: str | None
+    role: str
+    orcid: str | None
+    affiliation: str | None
+    clinical_groups: list[str]
+    created: bool
+    invite_url: str | None = None
+
+
+class ReviewChecks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity: bool = False
+    evidence: bool = False
+    classification: bool = False
+    kidney_phenotype: bool = False
+    summary: bool = False
+
+
+class SubmitReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_updated_at: datetime
+    checks: ReviewChecks
+    score: int | None = Field(None, ge=0, le=10)
+    decision: ReviewDecisionType
+    comment: str | None = Field(None, max_length=5000)
+    time_spent_seconds: int | None = Field(None, ge=0, le=86400)
+
+
+class SubmittedReviewResponse(BaseModel):
+    id: int
+    association_id: int
+    assignment_id: int | None
+    score: int | None
+    decision: ReviewDecisionType
+    comment: str | None
+    checks: ReviewChecks
+    time_spent_seconds: int | None
+    created_at: datetime
+    association_updated_at: datetime
+    review_state: ReviewStateType | None
+    human_reviewed_at: datetime | None
+    assignment_state: str
+
+
+class PullBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clinical_group: ClinicalGroupKey | None = None
+
+
+class BatchAssignResponse(BaseModel):
+    batch_number: int
+    clinical_group: str
+    reviewer_id: int
+    reviewer_name: str
+    assigned_count: int
+    gene_symbols: list[str]
+    due_at: datetime
+
+
+class QueueAssociationItem(BaseModel):
+    association_id: int
+    disease_id: str
+    disease_name: str
+    evidence_strength: str
+    approval_kind: Literal["human", "ai"] | None = None
+    approval_model: str | None = None
+    human_reviewed_at: datetime | None = None
+    human_reviewer_name: str | None = None
+    review_state: ReviewStateType | None = None
+    your_score: int | None = None
+    your_decision: ReviewDecisionType | None = None
+
+
+class QueueGeneRow(BaseModel):
+    assignment_id: int
+    gene_id: int
+    gene_symbol: str
+    state: Literal["assigned", "completed", "declined"]
+    assigned_at: datetime
+    due_at: datetime
+    completed_at: datetime | None = None
+    associations: list[QueueAssociationItem]
+
+
+class MyQueueResponse(BaseModel):
+    batch_number: int | None = None
+    clinical_group: str | None = None
+    total_genes: int = 0
+    done_genes: int = 0
+    open_genes: int = 0
+    can_pull_next: bool = False
+    available_groups: list[str] = []
+    rows: list[QueueGeneRow] = []
+
+
+class OpenCountResponse(BaseModel):
+    open_genes: int
+
+
+class ExistingReviewSummary(BaseModel):
+    id: int
+    association_id: int
+    checks: ReviewChecks
+    score: int | None
+    decision: ReviewDecisionType
+    comment: str | None
+    created_at: datetime
+
+
+class GeneReviewContextResponse(BaseModel):
+    assigned: bool
+    assignment_id: int | None = None
+    batch_number: int | None = None
+    batch_position: int | None = None
+    batch_total: int | None = None
+    clinical_group: str | None = None
+    assignment_state: str | None = None
+    reviews_by_association: dict[int, ExistingReviewSummary] = {}
+
+
+class AdminReviewStats(BaseModel):
+    total_ai_associations: int
+    total_ai_genes: int
+    human_reviewed: int
+    under_discussion: int
+    open_batches: int
+    open_genes: int
+
+
+class NeedsAttentionItem(BaseModel):
+    association_id: int
+    gene_symbol: str
+    disease_id: str
+    disease_name: str
+    approval_kind: Literal["human", "ai"] | None = None
+    approval_model: str | None = None
+    human_reviewed_at: datetime | None = None
+    human_reviewer_name: str | None = None
+    review_state: ReviewStateType
+    score: int | None = None
+    reviewer_name: str | None = None
+    comment: str | None = None
+    reviewed_at: datetime | None = None
+
+
+class AdminGroupRow(BaseModel):
+    clinical_group: str
+    reviewers: list[str]
+    records: int
+    genes: int
+    released: int
+    open_batches: int
+    unassigned_genes: int
+
+
+class AdminReviewOverviewResponse(BaseModel):
+    stats: AdminReviewStats
+    needs_attention: list[NeedsAttentionItem]
+    groups: list[AdminGroupRow]
