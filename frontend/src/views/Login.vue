@@ -30,7 +30,7 @@ const displayError = computed(() => authStore.error || oauthError.value)
 
 function resolvePostLoginTarget(raw: unknown): string {
   const safe = safeRedirectPath(raw)
-  if (safe !== '/' || raw === '/') return safe
+  if (safe !== '/') return safe
   return authStore.isReviewer ? '/reviews' : '/'
 }
 

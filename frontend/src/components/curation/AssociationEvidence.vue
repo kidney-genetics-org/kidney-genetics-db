@@ -401,11 +401,11 @@ function formatCell(val: unknown): string {
             <MessageSquarePlus class="size-3.5" aria-hidden="true" />
           </button>
         </div>
-        <div class="rounded-lg border border-border">
-          <Table>
+        <div class="overflow-x-auto rounded-lg border border-border">
+          <Table class="min-w-[34rem]">
             <TableHeader>
               <TableRow>
-                <TableHead v-for="col in sec.columns" :key="col" class="text-xs">
+                <TableHead v-for="col in sec.columns" :key="col" class="whitespace-nowrap text-xs">
                   {{ humanize(col) }}
                 </TableHead>
                 <TableHead v-if="commentable" class="w-9 text-right text-xs">
@@ -418,7 +418,16 @@ function formatCell(val: unknown): string {
                 <TableCell
                   v-for="col in sec.columns"
                   :key="col"
-                  class="align-top text-xs whitespace-normal [overflow-wrap:anywhere]"
+                  :class="[
+                    'align-top text-xs',
+                    col === 'pmid' ||
+                    col === 'points' ||
+                    col === 'score' ||
+                    col === 'odds_ratio' ||
+                    col === 'p_value'
+                      ? 'whitespace-nowrap'
+                      : 'whitespace-normal [overflow-wrap:anywhere]'
+                  ]"
                 >
                   <OntologyTerm
                     v-if="col === 'pmid' && row[col]"

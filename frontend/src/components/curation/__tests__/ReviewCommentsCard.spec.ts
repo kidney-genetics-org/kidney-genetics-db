@@ -86,7 +86,7 @@ describe('ReviewCommentsCard', () => {
     expect(mockListComments).toHaveBeenCalledWith(42)
     expect(w.text()).toContain('Internal review discussion')
     expect(w.text()).toContain('Internal only')
-    expect(w.text()).toContain('2 open · 1 resolved')
+    expect(w.text()).toContain('1 open · 1 resolved')
     expect(w.text()).toContain('Polycystic kidney disease 3 (MONDO:0010916)')
 
     const thread1 = w.get('[data-testid="comment-thread-1"]')

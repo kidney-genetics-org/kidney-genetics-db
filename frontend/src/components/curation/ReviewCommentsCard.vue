@@ -147,13 +147,11 @@ const threads = computed<CommentThread[]>(() => {
 
 const visibleThreads = computed<CommentThread[]>(() => {
   if (filter.value === 'all') return threads.value
-  return threads.value.filter(
-    t => t.root.status === 'open' || t.replies.some(r => r.status === 'open')
-  )
+  return threads.value.filter(t => t.root.status === 'open')
 })
 
-const openCount = computed(() => comments.value.filter(c => c.status === 'open').length)
-const resolvedCount = computed(() => comments.value.filter(c => c.status === 'resolved').length)
+const openCount = computed(() => threads.value.filter(t => t.root.status === 'open').length)
+const resolvedCount = computed(() => threads.value.filter(t => t.root.status === 'resolved').length)
 
 const activeAnchor = computed<string | null>(() => {
   if (props.selectedAnchor) return props.selectedAnchor
@@ -518,26 +516,6 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
                 >
                   {{ formatTimestamp(reply.created_at) }}
                 </time>
-                <Badge
-                  v-if="reply.anchor_path"
-                  variant="secondary"
-                  :class="[
-                    'text-foreground',
-                    formatAnchor(reply.anchor_path).mono ? 'font-mono' : ''
-                  ]"
-                >
-                  {{ formatAnchor(reply.anchor_path).label }}
-                </Badge>
-                <Badge
-                  variant="outline"
-                  :class="
-                    reply.status === 'resolved'
-                      ? 'border-success/30 bg-success-subtle text-success'
-                      : 'border-warning/30 bg-warning-subtle text-warning'
-                  "
-                >
-                  {{ reply.status === 'resolved' ? 'Resolved' : 'Open' }}
-                </Badge>
                 <span
                   v-if="reply.external_comment_id"
                   class="inline-flex items-center gap-1 text-muted-foreground"
@@ -576,9 +554,11 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
                 {{ reply.body }}
               </p>
 
-              <div v-if="editingId !== reply.id" class="flex flex-wrap items-center gap-1">
+              <div
+                v-if="editingId !== reply.id && reply.can_edit"
+                class="flex flex-wrap items-center gap-1"
+              >
                 <Button
-                  v-if="reply.can_edit"
                   type="button"
                   variant="ghost"
                   size="sm"
@@ -587,22 +567,6 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
                 >
                   <Pencil class="size-3.5" aria-hidden="true" />
                   Edit
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                  :disabled="togglingStatusId === reply.id"
-                  @click="toggleStatus(reply)"
-                >
-                  <CheckCircle2
-                    v-if="reply.status === 'open'"
-                    class="size-3.5"
-                    aria-hidden="true"
-                  />
-                  <RotateCcw v-else class="size-3.5" aria-hidden="true" />
-                  {{ reply.status === 'open' ? 'Resolve' : 'Reopen' }}
                 </Button>
               </div>
             </li>

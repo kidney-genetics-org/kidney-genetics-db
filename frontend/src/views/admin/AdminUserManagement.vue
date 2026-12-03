@@ -738,10 +738,17 @@ onMounted(() => {
         </div>
 
         <DialogFooter>
-          <Button variant="outline" @click="closeGcDialog">
-            {{ gcResult ? 'Done' : 'Cancel' }}
+          <Button
+            :variant="gcResult && !isGcIssue(gcResult.status) ? 'default' : 'outline'"
+            @click="closeGcDialog"
+          >
+            {{ gcResult && !isGcIssue(gcResult.status) ? 'Done' : 'Cancel' }}
           </Button>
-          <Button :disabled="gcProvisioning" @click="submitProvisionGeneCurator">
+          <Button
+            v-if="!gcResult || isGcIssue(gcResult.status)"
+            :disabled="gcProvisioning"
+            @click="submitProvisionGeneCurator"
+          >
             <Loader2 v-if="gcProvisioning" class="size-4 mr-2 animate-spin" aria-hidden="true" />
             Assign Gene Curator account
           </Button>
