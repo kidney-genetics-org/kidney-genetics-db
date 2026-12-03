@@ -15,7 +15,7 @@ from fastmcp import FastMCP
 from pydantic import Field
 
 from kidney_genetics_mcp.client.api_client import ApiClient
-from kidney_genetics_mcp.contract import EvidenceGroup, EvidenceTier, GeneSortField
+from kidney_genetics_mcp.contract import EvidenceGroup, EvidenceTier
 from kidney_genetics_mcp.services import dataclass
 from kidney_genetics_mcp.services import evidence as evidence_service
 from kidney_genetics_mcp.services import genes as genes_service
@@ -97,8 +97,10 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         group: EvidenceGroup | None = None,
         min_score: float | None = None,
         max_score: float | None = None,
+        min_count: Annotated[int | None, Field(ge=0)] = None,
+        max_count: Annotated[int | None, Field(ge=0)] = None,
         source: str | None = None,
-        sort: GeneSortField | None = None,
+        sort: str | None = None,
         page: int = 1,
         page_size: int = 20,
         response_mode: ResponseMode | None = None,
@@ -117,6 +119,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             group: Filter by evidence group (an ``EvidenceGroup`` value).
             min_score: Minimum evidence score (0–100).
             max_score: Maximum evidence score (0–100).
+            min_count: Minimum number of contributing evidence sources (>= 0).
+            max_count: Maximum number of contributing evidence sources (>= 0).
             source: Restrict to genes with evidence from this source name.
             sort: Sort field (a ``GeneSortField`` value, optionally
                 ``-``-prefixed for descending, e.g. ``-evidence_score``).
@@ -140,6 +144,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 group=group,
                 min_score=min_score,
                 max_score=max_score,
+                min_count=min_count,
+                max_count=max_count,
                 source=source,
                 sort=sort,
                 page=page,

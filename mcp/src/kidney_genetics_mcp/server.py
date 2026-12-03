@@ -31,6 +31,7 @@ from kidney_genetics_mcp.client.api_client import _FIELD_ALLOWED, ApiClient
 from kidney_genetics_mcp.config import Settings, get_settings
 from kidney_genetics_mcp.server_ratelimit import RateLimiter, set_limiter
 from kidney_genetics_mcp.services import resources
+from kidney_genetics_mcp.services.capabilities import _TOOLS
 from kidney_genetics_mcp.services.errors import McpToolError
 from kidney_genetics_mcp.services.safe_tool import SOURCE
 from kidney_genetics_mcp.tools import register_all
@@ -314,6 +315,7 @@ def build_app(settings: Settings | None = None) -> FastMCP:
     limiter = RateLimiter.from_settings_params(
         global_rps=settings.rate_limit_global_rps,
         redis_url=settings.redis_url,
+        known_tools=frozenset(t["name"] for t in _TOOLS),
     )
     set_limiter(limiter)
 
@@ -322,7 +324,10 @@ def build_app(settings: Settings | None = None) -> FastMCP:
         try:
             yield
         finally:
-            await limiter.aclose()
+            try:
+                await client.aclose()
+            finally:
+                await limiter.aclose()
 
     mcp: FastMCP = FastMCP(
         SERVER_NAME,

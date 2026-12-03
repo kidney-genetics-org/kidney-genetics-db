@@ -10,7 +10,11 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
+from ..config import get_settings
 from .resolve import symbol_for
+from .shaping import apply_budget
+
+_HARD_CAP = 80_000
 
 #: Public list endpoint (allowlisted, read-only).
 _LIST_PATH = "/api/curation/associations/"
@@ -85,4 +89,11 @@ async def list_curated_associations(
     out: dict[str, Any] = {"associations": rows, "total": len(rows)}
     if resolved_from:
         out["resolved_from"] = resolved_from
+    max_chars = min(
+        get_settings().mode_char_budgets.get(response_mode, 12000),
+        _HARD_CAP,
+    )
+    out, dropped = apply_budget(out, max_chars)
+    if dropped is not None:
+        out["_dropped"] = dropped
     return out

@@ -164,7 +164,7 @@ _CANONICAL_WORKFLOWS: list[str] = [
 
 #: Server-enforced limits (pagination + token budget cap).
 _LIMITS: dict[str, int] = {
-    "default_page_size": 25,
+    "default_page_size": 20,
     "genes_page_size_max": 100,
     "interaction_partners_limit_max": 100,
     "max_response_chars_cap": 80000,

@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..config import get_settings
 from ..contract import ANNOTATION_SOURCE_VALUES
 from ..contract._generated_paths import (
     ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS,
@@ -169,7 +169,7 @@ async def get_gene_annotations(
         "uri": f"kidney-genetics://gene/{gene.get('symbol')}",
     }
 
-    settings = Settings()
+    settings = get_settings()
     max_chars = min(settings.mode_char_budgets.get(response_mode, 12000), _HARD_CAP)
     # Each annotation source is its own list; flatten to per-source list keys so
     # apply_budget can trim the largest source list first while keeping at least

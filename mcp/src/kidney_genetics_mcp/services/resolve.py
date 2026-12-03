@@ -19,6 +19,7 @@ from .errors import McpToolError, ambiguous_query, invalid_input
 #: resolver: HGNC, Ensembl gene and NCBI Gene ids.
 _PREFIXED_ID = re.compile(r"(?i)^(hgnc:\d+|ensg\d+(\.\d+)?|ncbigene:\d+)$")
 _BARE_NUMBER = re.compile(r"^\d+$")
+_VALID_SYMBOL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 
 
 async def symbol_for(
@@ -54,7 +55,18 @@ async def symbol_for(
             _meta={"next_commands": [{"tool": "resolve_gene"}]},
         )
     if not _PREFIXED_ID.match(value):
-        return gene_symbol, None
+        if not _VALID_SYMBOL.fullmatch(value):
+            raise McpToolError(
+                "invalid_input",
+                "gene_symbol must be a valid approved gene symbol or prefixed"
+                " identifier",
+                field="gene_symbol",
+                hint=(
+                    "provide an approved symbol like PKD1, or resolve an"
+                    " identifier with resolve_gene first"
+                ),
+            )
+        return value, None
     query = value.split(":", 1)[1] if value.lower().startswith("ncbigene:") else value
     gene = (await resolve_gene(client, query))["gene"]
     symbol = str(gene["approved_symbol"])

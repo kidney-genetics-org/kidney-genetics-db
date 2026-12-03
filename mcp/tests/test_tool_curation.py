@@ -131,3 +131,32 @@ async def test_minimal_omits_diagnostics_full_keeps_them() -> None:
     }
     assert full["associations"][0]["diagnostics"] == _MENDELIAN["diagnostics"]
     assert full["associations"][0]["citations"] == ["PMID:1"]
+
+
+@respx.mock
+async def test_large_curation_list_is_budget_trimmed() -> None:
+    many = [
+        {
+            **_MENDELIAN,
+            "id": i,
+            "gene_symbol": f"GENE{i}",
+            "disease_name": "polycystic kidney disease " + ("x" * 200),
+        }
+        for i in range(60)
+    ]
+    respx.get(LIST).mock(
+        return_value=httpx.Response(200, json={"data": many, "meta": {"total": 60}})
+    )
+    mcp, client = _make()
+    res = unwrap(
+        (
+            await mcp.call_tool(
+                "list_curated_associations", {"response_mode": "minimal"}
+            )
+        ).structured_content
+    )
+    await client.aclose()
+
+    assert len(res["associations"]) < len(many)
+    assert res["meta"]["truncated"] is True
+    assert res["meta"]["dropped_summary"]["dropped_records"] > 0
