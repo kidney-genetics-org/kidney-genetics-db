@@ -267,7 +267,11 @@ def submit_review(
     """Validate and record an expert review decision with stale-edit protection and event log."""
     record = gda_service._locked(db, association_id)
     gda_service._require_status(record, "published")
-    if record.approval_kind != "ai" or record.human_reviewed_at is not None:
+    if (
+        record.approval_kind != "ai"
+        or record.human_reviewed_at is not None
+        or record.review_state != "in_review"
+    ):
         raise ResourceConflictError(
             "Association", "association is not an AI-approved record awaiting expert review"
         )
