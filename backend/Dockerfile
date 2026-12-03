@@ -53,7 +53,7 @@ RUN apt-get update && apt-get upgrade -y && \
 #   Eliminates pip path traversal CVE
 RUN rm -f /usr/local/bin/gosu /usr/local/sbin/gosu && \
     pip uninstall -y pip setuptools 2>/dev/null || true && \
-    rm -rf /usr/lib/python3*/ensurepip
+    rm -rf /usr/local/lib/python3*/ensurepip
 
 # Create non-root user with explicit UID/GID
 RUN groupadd -r -g 1000 kidney-api && \

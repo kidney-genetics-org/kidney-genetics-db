@@ -58,7 +58,6 @@ class MayoClinicScraper(BaseDiagnosticScraper):
                         "--no-first-run",
                         "--no-default-browser-check",
                         "--disable-blink-features=AutomationControlled",
-                        "--disable-web-security",
                         "--disable-features=VizDisplayCompositor"
                     ]
                 )

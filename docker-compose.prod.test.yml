@@ -125,14 +125,12 @@ services:
       - "127.0.0.1:8001:8000"  # Bind to localhost only for local testing
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-kidney_user}:${POSTGRES_PASSWORD}@kidney_genetics_postgres:5432/${POSTGRES_DB:-kidney_genetics}
-      SECRET_KEY: ${SECRET_KEY}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
       REDIS_URL: redis://kidney_genetics_redis:6379/0
       BACKEND_CORS_ORIGINS: '["http://localhost:8080"]'  # Explicit localhost whitelist
-      API_V1_STR: /api/v1
-      PROJECT_NAME: "Kidney Genetics Database"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_FORMAT: ${LOG_FORMAT:-json}
-      ALLOWED_HOSTS: "*"
     depends_on:
       postgres:
         condition: service_healthy
@@ -197,7 +195,7 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/health"]
       interval: 30s
       timeout: 10s
       retries: 3

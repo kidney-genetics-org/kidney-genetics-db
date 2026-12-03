@@ -18,19 +18,41 @@ services:
       timeout: 5s
       retries: 5
 
+  # Redis Cache & ARQ Broker
+  redis:
+    image: redis:7-alpine
+    container_name: kidney_genetics_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # FastAPI Backend
   backend:
     build: ./backend
     container_name: kidney_genetics_api
     environment:
       DATABASE_URL: postgresql://kidney_user:kidney_pass@postgres:5432/kidney_genetics
-      SECRET_KEY: your-secret-key-change-in-production
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kidney_pass}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-key-at-least-32-chars}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-dev-admin-change-me}
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "8000:8000"
     volumes:
       - ./backend:/app
+      - backend_cache:/app/.cache
+      - backend_data:/app/data
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 30
     networks:
@@ -68,3 +90,6 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
+  backend_cache:
+  backend_data:

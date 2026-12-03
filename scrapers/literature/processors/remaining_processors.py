@@ -120,7 +120,11 @@ class PMID29801666Processor(BaseProcessor):
             genes = set()
             for table in tables:
                 for cell in table.get("cells", []):
-                    if cell.get("cell_id") == 1 or cell.get("text") and cell.get("text") != "Gene":
+                    if (
+                        cell.get("col") == 0
+                        and cell.get("text")
+                        and cell.get("text") != "Gene"
+                    ):
                         gene = clean_gene_symbol(cell.get("text", ""))
                         if gene and self._is_valid_gene_symbol(gene):
                             genes.add(gene)
@@ -144,8 +148,10 @@ class PMID31027891Processor(BaseProcessor):
             genes = set()
             for table in tables:
                 for cell in table.get("cells", []):
-                    if cell.get("cell_id") == 8 or (
-                        cell.get("text") and "GENE SYMBOL" not in cell.get("text", "")
+                    if (
+                        cell.get("col") == 7
+                        and cell.get("text")
+                        and "GENE SYMBOL" not in cell.get("text", "")
                     ):
                         text = cell.get("text", "")
                         # Split by comma
