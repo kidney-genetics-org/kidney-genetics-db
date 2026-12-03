@@ -15,6 +15,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAuthStore } from '@/stores/auth'
+import { useReviewsStore } from '@/stores/reviews'
 import { useAppTheme } from '@/composables/useAppTheme'
 import {
   Menu,
@@ -31,7 +32,8 @@ import {
   ListChecks,
   MessageSquareWarning,
   LogOut,
-  BookCheck
+  BookCheck,
+  ClipboardCheck
 } from 'lucide-vue-next'
 // Lazy: keeps the form/validation libraries (vee-validate, zod) off every public page
 const LoginModal = defineAsyncComponent(() => import('@/components/auth/LoginModal.vue'))
@@ -39,7 +41,20 @@ const LoginModal = defineAsyncComponent(() => import('@/components/auth/LoginMod
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const reviewsStore = useReviewsStore()
 const { isDark, toggleTheme } = useAppTheme()
+
+watch(
+  () => authStore.isReviewer,
+  isReviewer => {
+    if (isReviewer) {
+      void reviewsStore.refreshOpenCount()
+    } else {
+      reviewsStore.reset()
+    }
+  },
+  { immediate: true }
+)
 
 const drawerOpen = ref(false)
 const loginModalOpen = ref(false)
@@ -65,6 +80,7 @@ const navLinks = [
 
 const isActive = (path: string) => {
   if (path === '/genes') return route.path.startsWith('/genes')
+  if (path === '/curation/associations') return route.path.startsWith('/curation')
   return route.path === path
 }
 
@@ -127,6 +143,17 @@ const drawerItem =
       </nav>
 
       <div class="hidden items-center gap-2 lg:flex">
+        <Button v-if="authStore.isReviewer" variant="outline" size="sm" as-child>
+          <RouterLink to="/reviews">
+            <ClipboardCheck class="size-4" aria-hidden="true" />
+            My reviews
+            <span
+              class="rounded-md border border-info/30 bg-info-subtle px-1.5 text-xs font-medium text-info tabular-nums"
+            >
+              {{ reviewsStore.openCount }}
+            </span>
+          </RouterLink>
+        </Button>
         <UserMenu v-if="authStore.isAuthenticated" />
         <Button v-else variant="default" size="sm" @click="loginModalOpen = true">
           <LogIn class="mr-2 size-4" aria-hidden="true" />
@@ -191,6 +218,19 @@ const drawerItem =
           <button :class="[drawerItem, 'text-foreground']" @click="navigateMobile('/profile')">
             <CircleUser class="size-4" aria-hidden="true" />
             My Profile
+          </button>
+          <button
+            v-if="authStore.isReviewer"
+            :class="[drawerItem, 'text-foreground']"
+            @click="navigateMobile('/reviews')"
+          >
+            <ClipboardCheck class="size-4" aria-hidden="true" />
+            <span>My reviews</span>
+            <span
+              class="ml-auto rounded-md border border-info/30 bg-info-subtle px-1.5 text-xs font-medium text-info tabular-nums"
+            >
+              {{ reviewsStore.openCount }}
+            </span>
           </button>
           <button
             v-if="authStore.isCurator"

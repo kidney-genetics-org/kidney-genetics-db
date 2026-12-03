@@ -1,0 +1,307 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { CircleX, ClipboardCheck } from 'lucide-vue-next'
+import {
+  CLINICAL_GROUP_LABELS,
+  extractReviewApiError,
+  reviewsApi,
+  type MyQueueResponse,
+  type QueueGeneRow
+} from '@/api/reviews'
+import { useAuthStore } from '@/stores/auth'
+import { useReviewsStore } from '@/stores/reviews'
+import { Chip, DataState, OntologyTerm, PageHeader, PAGE_CONTAINER } from '@/components/shared'
+import ReviewChip from '@/components/curation/ReviewChip.vue'
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator
+} from '@/components/ui/breadcrumb'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
+} from '@/components/ui/table'
+
+const authStore = useAuthStore()
+const reviewsStore = useReviewsStore()
+
+const queue = ref<MyQueueResponse | null>(null)
+const loading = ref(true)
+const error = ref('')
+const pulling = ref(false)
+const pullError = ref('')
+const selectedGroup = ref('')
+
+const headerDescription = computed(() => {
+  if (!queue.value?.batch_number) {
+    return 'Pull a batch of 10 genes from your clinical group to start reviewing.'
+  }
+  const group = queue.value.clinical_group
+  const groupLabel = (group && CLINICAL_GROUP_LABELS[group]) || group || ''
+  return `Batch ${queue.value.batch_number} · ${groupLabel} · ${queue.value.total_genes} genes`
+})
+
+const progressPct = computed(() => {
+  if (!queue.value || queue.value.total_genes <= 0) return 0
+  return Math.round((queue.value.done_genes / queue.value.total_genes) * 100)
+})
+
+const firstAssignedId = computed(
+  () => queue.value?.rows.find(row => row.state === 'assigned')?.assignment_id ?? null
+)
+
+function groupLabel(key: string): string {
+  return CLINICAL_GROUP_LABELS[key] ?? key
+}
+
+function formatScores(row: QueueGeneRow): string {
+  const scores = row.associations
+    .map(assoc => assoc.your_score)
+    .filter((score): score is number => typeof score === 'number')
+  return scores.join(' · ')
+}
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  pullError.value = ''
+  try {
+    const data = await reviewsApi.getMyQueue()
+    queue.value = data
+    if (!selectedGroup.value || !data.available_groups.includes(selectedGroup.value)) {
+      selectedGroup.value = data.clinical_group ?? data.available_groups[0] ?? ''
+    }
+    void reviewsStore.refreshOpenCount()
+  } catch (err: unknown) {
+    error.value = extractReviewApiError(err, 'Could not load your review queue.')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function pullNext() {
+  pullError.value = ''
+  pulling.value = true
+  try {
+    const group = selectedGroup.value || queue.value?.available_groups[0]
+    await reviewsApi.pullNextBatch(group || undefined)
+    await load()
+  } catch (err: unknown) {
+    pullError.value = extractReviewApiError(err, 'Could not pull a new batch.')
+  } finally {
+    pulling.value = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div :class="PAGE_CONTAINER">
+    <PageHeader title="My reviews" :description="headerDescription">
+      <template #breadcrumb>
+        <Breadcrumb>
+          <BreadcrumbList>
+            <BreadcrumbItem>
+              <BreadcrumbLink as-child><RouterLink to="/">Home</RouterLink></BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem><BreadcrumbPage>My reviews</BreadcrumbPage></BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+      </template>
+    </PageHeader>
+
+    <div
+      v-if="pullError"
+      role="alert"
+      class="mb-4 flex items-center gap-3 rounded-lg border border-danger/30 bg-danger-subtle p-4 text-sm"
+    >
+      <CircleX class="size-5 shrink-0 text-danger" aria-hidden="true" />
+      <p class="min-w-0 flex-1 break-words text-foreground">{{ pullError }}</p>
+    </div>
+
+    <div v-if="!loading && !error && queue?.batch_number" class="mb-4 flex flex-col gap-1.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span>
+          <strong class="font-semibold"
+            >{{ queue.done_genes }} of {{ queue.total_genes }} genes</strong
+          >
+          done in batch {{ queue.batch_number }}
+        </span>
+        <span v-if="queue.open_genes > 0" class="text-muted-foreground">
+          The next batch opens when this one is done
+        </span>
+        <div v-else-if="queue.can_pull_next" class="flex flex-wrap items-center gap-2">
+          <Select v-if="queue.available_groups.length > 1" v-model="selectedGroup">
+            <SelectTrigger aria-label="Clinical group" class="min-h-11 w-56">
+              <SelectValue placeholder="Choose a clinical group" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="group in queue.available_groups" :key="group" :value="group">
+                {{ groupLabel(group) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <Button class="min-h-11" :disabled="pulling" @click="pullNext">
+            {{ pulling ? 'Pulling…' : 'Pull next batch' }}
+          </Button>
+        </div>
+      </div>
+      <div
+        role="progressbar"
+        :aria-valuenow="progressPct"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-label="Batch progress"
+        class="h-2 w-full overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          class="h-full rounded-full bg-primary transition-[width] duration-300"
+          :style="{ width: `${progressPct}%` }"
+        />
+      </div>
+    </div>
+
+    <DataState
+      :loading="loading"
+      :error="error"
+      error-title="Could not load your review queue"
+      :empty="!queue || !queue.rows.length"
+      @retry="load"
+    >
+      <template #empty>
+        <ClipboardCheck class="size-6 text-muted-foreground" aria-hidden="true" />
+        <template v-if="queue && !queue.batch_number && queue.can_pull_next">
+          <p class="max-w-[50ch] text-sm text-muted-foreground">
+            Pull a batch of 10 genes from your clinical group to start reviewing.
+          </p>
+          <div class="mt-2 flex flex-wrap items-center justify-center gap-3">
+            <Select v-if="queue.available_groups.length > 1" v-model="selectedGroup">
+              <SelectTrigger aria-label="Clinical group" class="min-h-11 w-56">
+                <SelectValue placeholder="Choose a clinical group" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="group in queue.available_groups" :key="group" :value="group">
+                  {{ groupLabel(group) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <Button class="min-h-11" :disabled="pulling" @click="pullNext">
+              {{ pulling ? 'Pulling…' : 'Pull first batch' }}
+            </Button>
+          </div>
+        </template>
+        <p v-else class="text-sm text-muted-foreground">
+          No genes are currently assigned to your review queue.
+        </p>
+      </template>
+
+      <Card class="gap-0 overflow-hidden py-0">
+        <Table class="min-w-[820px]">
+          <TableHeader>
+            <TableRow class="hover:bg-transparent">
+              <TableHead class="px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                Gene
+              </TableHead>
+              <TableHead class="px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                Disease and AI class
+              </TableHead>
+              <TableHead class="px-4 py-2.5 text-right text-xs font-medium text-muted-foreground">
+                Your score
+              </TableHead>
+              <TableHead class="px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                Status
+              </TableHead>
+              <TableHead class="px-4 py-2.5 text-right">
+                <span class="sr-only">Action</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="row in queue?.rows" :key="row.assignment_id">
+              <TableCell class="px-4 py-3 align-top font-semibold whitespace-nowrap">
+                {{ row.gene_symbol }}
+              </TableCell>
+              <TableCell class="px-4 py-3 align-top whitespace-normal">
+                <div class="space-y-1.5">
+                  <div
+                    v-for="assoc in row.associations"
+                    :key="assoc.association_id"
+                    class="flex flex-wrap items-center gap-2"
+                  >
+                    <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
+                    <Chip :classification="assoc.evidence_strength" />
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell class="px-4 py-3 text-right align-top tabular-nums whitespace-nowrap">
+                <span v-if="formatScores(row)" class="font-semibold">
+                  {{ formatScores(row) }}
+                </span>
+                <span v-else class="text-muted-foreground">–</span>
+              </TableCell>
+              <TableCell class="px-4 py-3 align-top">
+                <div class="flex flex-col gap-1.5">
+                  <ReviewChip
+                    v-for="assoc in row.associations"
+                    :key="assoc.association_id"
+                    :record="assoc"
+                  />
+                </div>
+              </TableCell>
+              <TableCell class="px-4 py-3 text-right align-top whitespace-nowrap">
+                <Button
+                  v-if="row.state === 'assigned' && row.assignment_id === firstAssignedId"
+                  size="sm"
+                  as-child
+                >
+                  <RouterLink :to="`/curation/associations/${row.gene_symbol}`">Review</RouterLink>
+                </Button>
+                <Button v-else-if="row.state === 'assigned'" variant="outline" size="sm" as-child>
+                  <RouterLink :to="`/curation/associations/${row.gene_symbol}`">Review</RouterLink>
+                </Button>
+                <RouterLink
+                  v-else
+                  :to="`/curation/associations/${row.gene_symbol}`"
+                  class="text-sm text-primary underline-offset-4 hover:underline"
+                >
+                  Open
+                </RouterLink>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </Card>
+    </DataState>
+
+    <p class="mt-4 max-w-[70ch] text-sm text-muted-foreground">
+      Not your field? Use “Outside my expertise” on the record; the gene goes back to the pool. Your
+      reviews appear under your name and ORCID once a record is released.<template
+        v-if="!authStore.user?.display_consent"
+      >
+        {{ ' ' }}
+        <RouterLink to="/profile" class="text-primary underline-offset-4 hover:underline">
+          Manage public credit consent in your profile
+        </RouterLink>
+      </template>
+    </p>
+  </div>
+</template>

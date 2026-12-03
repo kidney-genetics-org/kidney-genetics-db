@@ -7,10 +7,7 @@ import type { EvidenceStrength } from './curation'
 
 export type ReviewState = 'in_review' | 'changes_requested' | 'under_discussion'
 export type ReviewDecision =
-  | 'release'
-  | 'release_minor_edits'
-  | 'do_not_release'
-  | 'outside_expertise'
+  'release' | 'release_minor_edits' | 'do_not_release' | 'outside_expertise'
 export type AssignmentState = 'assigned' | 'completed' | 'declined'
 
 export interface ReviewChecks {
@@ -221,6 +218,33 @@ export interface InviteReviewerResponse {
   invite_url: string | null
 }
 
+/** Extract human-readable error messages across KGDB's FastAPI + domain exception shapes. */
+export function extractReviewApiError(err: unknown, fallback: string): string {
+  const data = (
+    err as {
+      response?: {
+        data?: {
+          detail?: string | Array<{ msg?: string }>
+          error?: { message?: string; detail?: string }
+        }
+      }
+    }
+  )?.response?.data
+  if (typeof data?.error?.message === 'string' && data.error.message.trim()) {
+    return data.error.message
+  }
+  if (typeof data?.error?.detail === 'string' && data.error.detail.trim()) {
+    return data.error.detail
+  }
+  if (typeof data?.detail === 'string' && data.detail.trim()) {
+    return data.detail
+  }
+  if (Array.isArray(data?.detail) && typeof data.detail[0]?.msg === 'string') {
+    return data.detail[0].msg
+  }
+  return fallback
+}
+
 export const reviewsApi = {
   async getMyQueue(): Promise<MyQueueResponse> {
     return (await apiClient.get<MyQueueResponse>('/api/reviews/my-queue')).data
@@ -238,9 +262,7 @@ export const reviewsApi = {
 
   async getGeneContext(symbol: string): Promise<GeneReviewContext> {
     return (
-      await apiClient.get<GeneReviewContext>(
-        `/api/reviews/genes/${encodeURIComponent(symbol)}`
-      )
+      await apiClient.get<GeneReviewContext>(`/api/reviews/genes/${encodeURIComponent(symbol)}`)
     ).data
   },
 

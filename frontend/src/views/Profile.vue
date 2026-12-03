@@ -31,6 +31,23 @@
                 <dt class="text-muted-foreground">Full name</dt>
                 <dd class="min-w-0 break-words">{{ fullName }}</dd>
               </template>
+              <template v-if="authStore.user?.orcid">
+                <dt class="text-muted-foreground">ORCID</dt>
+                <dd class="min-w-0 break-all">
+                  <a
+                    :href="`https://orcid.org/${authStore.user.orcid}`"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="font-mono text-primary underline-offset-4 hover:underline"
+                  >
+                    {{ authStore.user.orcid }}
+                  </a>
+                </dd>
+              </template>
+              <template v-if="authStore.user?.affiliation">
+                <dt class="text-muted-foreground">Affiliation</dt>
+                <dd class="min-w-0 break-words">{{ authStore.user.affiliation }}</dd>
+              </template>
               <dt class="text-muted-foreground">Role</dt>
               <dd><Chip kind="neutral" :label="roleLabel" /></dd>
               <dt class="text-muted-foreground">Status</dt>
@@ -45,6 +62,23 @@
             <p class="mt-4 text-sm text-muted-foreground">
               To change your name or email, ask an administrator.
             </p>
+            <div class="mt-4 space-y-2 border-t pt-4">
+              <p class="text-sm font-medium text-foreground">Public reviewer credit</p>
+              <div class="flex items-center justify-between gap-3">
+                <Label for="display-consent" class="text-sm font-normal text-muted-foreground">
+                  Show my name, ORCID and affiliation on released records
+                </Label>
+                <Switch
+                  id="display-consent"
+                  :model-value="Boolean(authStore.user?.display_consent)"
+                  :disabled="savingConsent"
+                  @update:model-value="onConsentChange"
+                />
+              </div>
+              <p v-if="consentError" role="alert" class="text-sm text-destructive">
+                {{ consentError }}
+              </p>
+            </div>
           </CardContent>
         </Card>
 
@@ -137,8 +171,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
+import { toast } from 'vue-sonner'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
 import { useForm } from 'vee-validate'
@@ -159,6 +194,8 @@ import {
 } from '@/components/ui/breadcrumb'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 
 const authStore = useAuthStore()
@@ -178,9 +215,31 @@ const lastLogin = computed(() => extra.value.last_login)
 const ROLE_LABELS: Record<string, string> = {
   admin: 'Administrator',
   curator: 'Curator',
+  reviewer: 'Reviewer',
+  viewer: 'Viewer',
   public: 'Public'
 }
 const roleLabel = computed(() => ROLE_LABELS[authStore.userRole ?? ''] ?? authStore.userRole ?? '')
+
+const savingConsent = ref(false)
+const consentError = ref('')
+
+async function onConsentChange(next: boolean) {
+  consentError.value = ''
+  savingConsent.value = true
+  try {
+    await authStore.updateProfile({ display_consent: next })
+    toast.success(
+      next
+        ? 'Your name, ORCID and affiliation will be shown on released records.'
+        : 'Public reviewer credit turned off.'
+    )
+  } catch {
+    consentError.value = 'Could not update your public credit preference.'
+  } finally {
+    savingConsent.value = false
+  }
+}
 
 const formatDate = (dateString: string | undefined | null) => {
   if (!dateString) return 'Never'
