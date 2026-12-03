@@ -5,6 +5,21 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.35.0] - 2026-12-03
+
+Backend and frontend 0.35.0; MCP server 1.0.1.
+
+### Added
+
+- **Expert review workflow (Phase 0)**: Added single-reviewer gene-disease curation review with `reviewer` role, ISO 7064 ORCID checksum validation, Alembic migration `0031`, shared user invitation flow, batch reviewer assignment, double-review protection, privacy-gated public reviewer attribution with profile opt-in consent, `My reviews` queue with header badge, inline `ReviewPanel` and `ReviewChip` states, and an admin expert review dashboard with reviewer invite dialog.
+- **Full Gene Curator evidence & precuration lumping/splitting**: Added Alembic migration `0032` and extended the Gene Curator importer and UI (`AssociationEvidence`, `AssociationProvenance`, `CuratedGene`) to ingest and display full structured evidence rows (genetic/experimental cases, PMIDs, scores, recuration links) and reviewable precuration lumping/splitting decisions.
+- **Threaded row-anchored internal review comments**: Added Alembic migration `0033`, threaded review comments API, and `ReviewCommentsCard` UI supporting row-anchored internal discussion threads, thread filtering, and PMID wrapping.
+- **Gene Curator OIDC/ORCID federation & dual-account provisioning**: Added federated Gene Curator OAuth/OIDC sign-in, linked external identity management on `Login` and `Profile`, and admin dual-account provisioning across KGDB and Gene Curator in `AdminUserManagement`.
+
+### Changed
+
+- **Curated gene & review UI polish**: Expanded the curation Synopsis to full width with container-aware responsive layout, prevented desktop header overflow with the `My reviews` navigation item, improved SSO reviewer redirect handling and assignment dialog ergonomics, and resolved Lighthouse accessibility findings.
+
 ## [0.34.1] - 2026-12-03
 
 Backend and frontend 0.34.1; MCP server 1.0.1.
