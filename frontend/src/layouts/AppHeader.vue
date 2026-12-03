@@ -111,7 +111,7 @@ const drawerItem =
       <RouterLink
         to="/"
         aria-label="Kidney-Genetics Database home"
-        class="mr-6 flex shrink-0 items-center rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        class="mr-4 flex shrink-0 items-center rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <KGDBLogo
           :size="32"
@@ -124,14 +124,14 @@ const drawerItem =
 
       <!-- Active link: weight + primary underline. The invisible bold ::after copy reserves
            the bold width, so links never shift when the active route changes. -->
-      <nav aria-label="Main" class="hidden h-full flex-1 items-stretch gap-1 lg:flex">
+      <nav aria-label="Main" class="hidden h-full min-w-0 flex-1 items-stretch gap-0.5 lg:flex">
         <RouterLink
           v-for="link in navLinks"
           :key="link.to"
           :to="link.to"
           :data-label="link.label"
           :aria-current="isActive(link.to) ? 'page' : undefined"
-          class="inline-flex flex-col items-center justify-center border-b-2 px-2 pt-0.5 text-sm whitespace-nowrap xl:px-3 transition-colors after:invisible after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-label)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+          class="inline-flex flex-col items-center justify-center border-b-2 px-2 pt-0.5 text-sm whitespace-nowrap transition-colors after:invisible after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-label)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
           :class="
             isActive(link.to)
               ? 'border-primary font-semibold text-foreground'

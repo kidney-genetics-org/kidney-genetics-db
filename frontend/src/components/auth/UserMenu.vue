@@ -51,7 +51,12 @@ const handleLogout = async () => {
         <Avatar class="size-8">
           <AvatarFallback>{{ userInitials }}</AvatarFallback>
         </Avatar>
-        <span class="hidden sm:inline text-sm font-medium">{{ authStore.user?.username }}</span>
+        <span
+          class="hidden max-w-32 truncate text-sm font-medium sm:inline"
+          :title="authStore.user?.username"
+        >
+          {{ authStore.user?.username }}
+        </span>
         <ChevronDown class="size-4 text-muted-foreground" />
       </Button>
     </DropdownMenuTrigger>
