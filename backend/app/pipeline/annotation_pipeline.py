@@ -971,10 +971,15 @@ class AnnotationPipeline:
 
             source_db.commit()  # Release between phases
 
-            # Dataset-level load errors (e.g., Descartes CloudFront 403) cannot succeed per gene
-            if fetch_failed and getattr(source, "_load_error", None) is not None:
+            # Dataset-level load errors (Descartes/Mondo/Ensembl/HPO) cannot succeed per gene
+            load_error = (
+                getattr(source, "_load_error", None)
+                or getattr(source, "_bulk_load_error", None)
+                or getattr(source, "_clinical_classifier_error", None)
+            )
+            if fetch_failed and load_error is not None:
                 logger.sync_warning(
-                    f"Skipping per-gene fallback and retries for {source_name} due to dataset load error: {source._load_error}"
+                    f"Skipping per-gene fallback and retries for {source_name} due to dataset load error: {load_error}"
                 )
             else:
                 # Phase 3: Per-gene fallback
