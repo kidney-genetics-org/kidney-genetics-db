@@ -188,6 +188,7 @@ class NeedsAttentionItem(BaseModel):
     gene_symbol: str
     disease_id: str
     disease_name: str
+    external_url: str | None = None
     approval_kind: Literal["human", "ai"] | None = None
     approval_model: str | None = None
     human_reviewed_at: datetime | None = None

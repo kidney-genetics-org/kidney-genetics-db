@@ -150,6 +150,10 @@ class GeneDiseaseAssociation(Base, TimestampMixin):
             "diagnostics IS NULL OR jsonb_typeof(diagnostics) = 'object'",
             name="ck_gda_diagnostics_object",
         ),
+        CheckConstraint(
+            "evidence_data IS NULL OR jsonb_typeof(evidence_data) = 'object'",
+            name="ck_gda_evidence_data_object",
+        ),
         CheckConstraint(_in("status", STATUSES), name="ck_gda_status"),
         # jsonb renders arrays canonically as ["a", "b"], so one regex checks every element
         CheckConstraint(
@@ -207,6 +211,8 @@ class GeneDiseaseAssociation(Base, TimestampMixin):
     # none_as_null: Python None must be SQL NULL, not JSON null (object checks)
     scores = Column(JSONB(none_as_null=True), nullable=True)
     diagnostics = Column(JSONB(none_as_null=True), nullable=True)  # non-scoring (#439)
+    # Full structured curation evidence (genetic/experimental/association rows + score trace)
+    evidence_data = Column(JSONB(none_as_null=True), nullable=True)
     # curated kidney clinical group: {primary, secondary[], rationale}; never scores
     clinical_group = Column(JSONB(none_as_null=True), nullable=True)
     # A ClinGen classification adopted in Gene Curator instead of curated there

@@ -1,0 +1,463 @@
+<script setup lang="ts">
+/** Collapsible viewer for full Gene Curator structured evidence rows and score trace. */
+import { computed, ref } from 'vue'
+import { ChevronDown, ChevronRight, ExternalLink, TriangleAlert } from 'lucide-vue-next'
+import { isPublicUrl, type Association } from '@/api/curation'
+import { Chip, OntologyTerm } from '@/components/shared'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
+} from '@/components/ui/table'
+
+const props = withDefaults(
+  defineProps<{
+    record: Pick<Association, 'evidence_data' | 'external_url' | 'citations'>
+    defaultOpen?: boolean
+  }>(),
+  { defaultOpen: false }
+)
+
+const open = ref(props.defaultOpen)
+
+interface EvidenceSection {
+  key: string
+  title: string
+  rows: Array<Record<string, unknown>>
+  columns: string[]
+}
+
+const KNOWN_SECTIONS: ReadonlyArray<[string[], string]> = [
+  [['genetic', 'probands'], 'Genetic evidence — Probands'],
+  [['genetic', 'segregation'], 'Genetic evidence — Segregation'],
+  [['genetic', 'cohort'], 'Genetic evidence — Cohort / Case-control'],
+  [['association', 'studies'], 'Association studies'],
+  [['experimental', 'models'], 'Experimental evidence — Models'],
+  [['experimental', 'functional'], 'Experimental evidence — Functional'],
+  [['contradictory_evidence'], 'Contradictory evidence']
+]
+
+const SKIP_COLS = new Set([
+  'id',
+  'row_id',
+  'added_by',
+  'added_at',
+  'changed_by',
+  'changed_at',
+  'record_sha256'
+])
+
+const PREFERRED_COL_ORDER = [
+  'proband_label',
+  'study_label',
+  'family_label',
+  'organism',
+  'assay',
+  'subtype',
+  'variant',
+  'zygosity',
+  'variant_source',
+  'mechanism_fit',
+  'odds_ratio',
+  'p_value',
+  'points',
+  'score',
+  'direction',
+  'pmid',
+  'evidence_quote',
+  'sources'
+]
+
+function humanize(key: string): string {
+  const map: Record<string, string> = {
+    pmid: 'PMID',
+    p_value: 'P-value',
+    odds_ratio: 'Odds ratio',
+    proband_label: 'Proband',
+    study_label: 'Study',
+    family_label: 'Family',
+    evidence_quote: 'Evidence quote',
+    variant_source: 'Variant source',
+    mechanism_fit: 'Mechanism fit'
+  }
+  if (map[key]) return map[key]
+  const spaced = key.replaceAll('_', ' ')
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1)
+}
+
+function getNested(obj: Record<string, unknown>, path: string[]): unknown {
+  let cur: unknown = obj
+  for (const part of path) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return cur
+}
+
+function rowList(val: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(val)) return []
+  return val.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+}
+
+function columnsFor(rows: Array<Record<string, unknown>>): string[] {
+  const keys = new Set<string>()
+  for (const r of rows) {
+    for (const [k, v] of Object.entries(r)) {
+      if (!SKIP_COLS.has(k) && v !== null && v !== undefined && v !== '') keys.add(k)
+    }
+  }
+  const rank = (k: string) => {
+    const idx = PREFERRED_COL_ORDER.indexOf(k)
+    return idx === -1 ? 999 : idx
+  }
+  return [...keys].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
+const data = computed(() => props.record.evidence_data ?? null)
+
+const sections = computed<EvidenceSection[]>(() => {
+  const d = data.value
+  if (!d) return []
+  const out: EvidenceSection[] = []
+  const seenPaths = new Set<string>()
+
+  for (const [path, title] of KNOWN_SECTIONS) {
+    const rows = rowList(getNested(d, path))
+    if (rows.length) {
+      const key = path.join('.')
+      seenPaths.add(key)
+      out.push({ key, title, rows, columns: columnsFor(rows) })
+    }
+  }
+
+  // Catch any additive methodology sections not in KNOWN_SECTIONS
+  const RESERVED = new Set([
+    'score_trace',
+    'evidence_lines',
+    'replicated_over_time',
+    'meets_very_strong',
+    'reported_not_scored',
+    'context_notes',
+    'reviewer_flags'
+  ])
+  for (const [topKey, topVal] of Object.entries(d)) {
+    if (RESERVED.has(topKey)) continue
+    if (Array.isArray(topVal) && !seenPaths.has(topKey)) {
+      const rows = rowList(topVal)
+      if (rows.length) {
+        out.push({ key: topKey, title: humanize(topKey), rows, columns: columnsFor(rows) })
+      }
+    } else if (topVal && typeof topVal === 'object') {
+      for (const [subKey, subVal] of Object.entries(topVal as Record<string, unknown>)) {
+        const key = `${topKey}.${subKey}`
+        if (seenPaths.has(key) || !Array.isArray(subVal)) continue
+        const rows = rowList(subVal)
+        if (rows.length) {
+          out.push({
+            key,
+            title: `${humanize(topKey)} — ${humanize(subKey)}`,
+            rows,
+            columns: columnsFor(rows)
+          })
+        }
+      }
+    }
+  }
+  return out
+})
+
+const totalRows = computed(() => sections.value.reduce((acc, s) => acc + s.rows.length, 0))
+
+interface TraceRow {
+  section: string
+  label: string
+  count: number | null
+  points: number | null
+}
+
+const traceRows = computed<TraceRow[]>(() => {
+  const trace = (data.value?.score_trace as Record<string, unknown> | undefined)?.trace as
+    Record<string, unknown> | undefined
+  const rawSections = Array.isArray(trace?.sections) ? trace.sections : []
+  const out: TraceRow[] = []
+  for (const sec of rawSections) {
+    if (!sec || typeof sec !== 'object') continue
+    const sObj = sec as Record<string, unknown>
+    const secName = String(sObj.name ?? sObj.label ?? sObj.id ?? '')
+    const categories = Array.isArray(sObj.categories) ? sObj.categories : []
+    for (const cat of categories) {
+      if (!cat || typeof cat !== 'object') continue
+      const cObj = cat as Record<string, unknown>
+      const types = Array.isArray(cObj.types) ? cObj.types : []
+      for (const t of types) {
+        if (!t || typeof t !== 'object') continue
+        const tObj = t as Record<string, unknown>
+        out.push({
+          section: humanize(secName),
+          label: humanize(String(tObj.name ?? tObj.path ?? cObj.name ?? '')),
+          count: typeof tObj.count === 'number' ? tObj.count : null,
+          points: typeof tObj.points === 'number' ? tObj.points : null
+        })
+      }
+    }
+  }
+  return out
+})
+
+const scoreWarnings = computed<string[]>(() => {
+  const w = (data.value?.score_trace as Record<string, unknown> | undefined)?.warnings
+  return Array.isArray(w) ? w.map(String).filter(Boolean) : []
+})
+
+const notes = computed(() => {
+  const d = data.value
+  if (!d) return []
+  return [
+    { label: 'Reported, not scored', value: d.reported_not_scored },
+    { label: 'Context notes', value: d.context_notes },
+    { label: 'Reviewer flags', value: d.reviewer_flags }
+  ].filter((n): n is { label: string; value: string } => typeof n.value === 'string' && !!n.value)
+})
+
+const hasEvidence = computed(
+  () =>
+    sections.value.length > 0 ||
+    traceRows.value.length > 0 ||
+    notes.value.length > 0 ||
+    scoreWarnings.value.length > 0 ||
+    Boolean(data.value?.replicated_over_time) ||
+    Boolean(data.value?.meets_very_strong)
+)
+
+const geneCuratorUrl = computed(() =>
+  isPublicUrl(props.record.external_url) ? props.record.external_url : null
+)
+
+function normalizePmid(val: unknown): string {
+  const s = String(val ?? '').trim()
+  return s.toUpperCase().startsWith('PMID:') ? s : `PMID:${s}`
+}
+
+function directionStatus(val: unknown): 'approved' | 'warning' | 'neutral' {
+  const k = String(val ?? '').toLowerCase()
+  if (k === 'supports') return 'approved'
+  if (k === 'disputes') return 'warning'
+  return 'neutral'
+}
+
+interface SourceEntry {
+  label: string
+  url: string | null
+  pmid: string | null
+}
+
+function parseSources(val: unknown): SourceEntry[] {
+  if (!Array.isArray(val)) return []
+  return val
+    .map(item => {
+      if (typeof item === 'string') return { label: item, url: null, pmid: null }
+      if (!item || typeof item !== 'object') return null
+      const obj = item as Record<string, unknown>
+      const kind = String(obj.kind ?? '').toLowerCase()
+      const id = obj.id ? String(obj.id) : ''
+      if (kind === 'pmid' && id) {
+        return { label: id, url: null, pmid: normalizePmid(id) }
+      }
+      const url = typeof obj.url === 'string' && isPublicUrl(obj.url) ? obj.url : null
+      const label = String(obj.citation ?? obj.title ?? id ?? url ?? '').trim()
+      return label ? { label, url, pmid: null } : null
+    })
+    .filter((x): x is SourceEntry => x !== null)
+}
+
+function formatCell(val: unknown): string {
+  if (val === null || val === undefined) return '–'
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No'
+  if (Array.isArray(val)) return val.map(formatCell).join(', ')
+  if (typeof val === 'object') return JSON.stringify(val)
+  return String(val)
+}
+</script>
+
+<template>
+  <div v-if="hasEvidence" class="mt-3 border-t border-border pt-3" data-testid="gda-evidence-panel">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <button
+        type="button"
+        :aria-expanded="open"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        @click="open = !open"
+      >
+        <ChevronDown v-if="open" class="size-4" aria-hidden="true" />
+        <ChevronRight v-else class="size-4" aria-hidden="true" />
+        <span v-if="totalRows > 0">
+          {{ open ? 'Hide' : 'Show' }} {{ totalRows }} scored evidence
+          {{ totalRows === 1 ? 'row' : 'rows' }} and curation details
+        </span>
+        <span v-else>{{ open ? 'Hide' : 'Show' }} full curation details</span>
+      </button>
+      <a
+        v-if="geneCuratorUrl"
+        :href="geneCuratorUrl"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1 rounded-sm text-xs text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        Open in Gene Curator
+        <ExternalLink class="size-3" aria-hidden="true" />
+        <span class="sr-only">(opens in a new tab)</span>
+      </a>
+    </div>
+
+    <div v-if="open" class="mt-3 space-y-4">
+      <div
+        v-if="data?.replicated_over_time || data?.meets_very_strong"
+        class="flex flex-wrap items-center gap-2"
+      >
+        <Chip v-if="data?.replicated_over_time" kind="neutral" label="Replicated over time" />
+        <Chip v-if="data?.meets_very_strong" kind="neutral" label="Meets very strong criteria" />
+      </div>
+
+      <div
+        v-if="scoreWarnings.length"
+        role="status"
+        class="space-y-1 rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning"
+      >
+        <p class="inline-flex items-center gap-1.5 font-medium">
+          <TriangleAlert class="size-3.5" aria-hidden="true" />
+          Scoring notes
+        </p>
+        <ul class="list-disc pl-4 text-foreground">
+          <li v-for="(w, i) in scoreWarnings" :key="i">{{ w }}</li>
+        </ul>
+      </div>
+
+      <div v-if="traceRows.length" class="space-y-1.5">
+        <h5 class="text-xs font-semibold text-muted-foreground">Point breakdown</h5>
+        <div class="rounded-lg border border-border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead class="text-xs">Section</TableHead>
+                <TableHead class="text-xs">Evidence type</TableHead>
+                <TableHead class="text-right text-xs">Rows</TableHead>
+                <TableHead class="text-right text-xs">Points</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow v-for="(tr, idx) in traceRows" :key="idx">
+                <TableCell class="text-xs font-medium">{{ tr.section }}</TableCell>
+                <TableCell class="text-xs">{{ tr.label }}</TableCell>
+                <TableCell class="text-right text-xs tabular-nums">{{ tr.count ?? '–' }}</TableCell>
+                <TableCell class="text-right text-xs font-medium tabular-nums">
+                  {{ tr.points ?? '–' }}
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+
+      <div v-for="sec in sections" :key="sec.key" class="space-y-1.5">
+        <h5 class="text-xs font-semibold text-muted-foreground">
+          {{ sec.title }}
+          <span class="font-normal tabular-nums">({{ sec.rows.length }})</span>
+        </h5>
+        <div class="rounded-lg border border-border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead v-for="col in sec.columns" :key="col" class="text-xs">
+                  {{ humanize(col) }}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow v-for="(row, rIdx) in sec.rows" :key="rIdx">
+                <TableCell
+                  v-for="col in sec.columns"
+                  :key="col"
+                  class="align-top text-xs whitespace-normal [overflow-wrap:anywhere]"
+                >
+                  <OntologyTerm
+                    v-if="col === 'pmid' && row[col]"
+                    :id="normalizePmid(row[col])"
+                    source="PubMed"
+                  />
+                  <Chip
+                    v-else-if="col === 'direction' && row[col]"
+                    kind="status"
+                    :status="directionStatus(row[col])"
+                    :label="humanize(String(row[col]))"
+                  />
+                  <q
+                    v-else-if="col === 'evidence_quote' && row[col]"
+                    class="italic text-muted-foreground"
+                  >
+                    {{ row[col] }}
+                  </q>
+                  <div v-else-if="col === 'sources'" class="flex flex-wrap gap-1.5">
+                    <template v-for="(src, sIdx) in parseSources(row[col])" :key="sIdx">
+                      <OntologyTerm v-if="src.pmid" :id="src.pmid" source="PubMed" />
+                      <a
+                        v-else-if="src.url"
+                        :href="src.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-primary underline-offset-4 hover:underline"
+                      >
+                        {{ src.label }}
+                      </a>
+                      <span v-else class="text-muted-foreground">{{ src.label }}</span>
+                    </template>
+                  </div>
+                  <span
+                    v-else
+                    :class="{
+                      'font-mono': col === 'variant',
+                      'tabular-nums':
+                        col === 'points' ||
+                        col === 'score' ||
+                        col === 'odds_ratio' ||
+                        col === 'p_value'
+                    }"
+                  >
+                    {{ formatCell(row[col]) }}
+                  </span>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+
+      <dl v-if="notes.length" class="space-y-2 text-xs">
+        <div v-for="note in notes" :key="note.label" class="space-y-0.5">
+          <dt class="font-medium text-muted-foreground">{{ note.label }}</dt>
+          <dd class="max-w-prose whitespace-pre-line text-foreground">{{ note.value }}</dd>
+        </div>
+      </dl>
+    </div>
+  </div>
+
+  <div
+    v-else-if="geneCuratorUrl"
+    class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs text-muted-foreground"
+    data-testid="gda-evidence-fallback"
+  >
+    <span>Detailed evidence rows are available in Gene Curator (re-import to view inline).</span>
+    <a
+      :href="geneCuratorUrl"
+      target="_blank"
+      rel="noopener noreferrer"
+      class="inline-flex items-center gap-1 rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      Inspect evidence rows in Gene Curator
+      <ExternalLink class="size-3" aria-hidden="true" />
+      <span class="sr-only">(opens in a new tab)</span>
+    </a>
+  </div>
+</template>

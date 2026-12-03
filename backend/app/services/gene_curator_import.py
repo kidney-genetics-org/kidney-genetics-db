@@ -314,6 +314,44 @@ def _clinical_group(evidence: dict[str, Any], dropped: list[str]) -> dict[str, A
         return None
 
 
+_EXTRACTED_EVIDENCE_KEYS = frozenset(
+    {"diagnostics", "diagnostics_notes", "clinical_group", "evidence_summary"}
+)
+_NOTE_EVIDENCE_KEYS = frozenset({"reported_not_scored", "context_notes", "reviewer_flags"})
+
+
+def _evidence_data(
+    item: dict[str, Any], evidence: dict[str, Any], dropped: list[str]
+) -> dict[str, Any] | None:
+    """Keep the full structured curation evidence rows and score trace for review & display."""
+    out: dict[str, Any] = {}
+    for key, val in evidence.items():
+        if key in _EXTRACTED_EVIDENCE_KEYS:
+            continue
+        if key in _NOTE_EVIDENCE_KEYS and isinstance(val, str):
+            cleaned_note = public_text(val, f"evidence.{key}", dropped)
+            if cleaned_note:
+                out[key] = cleaned_note
+            continue
+        cleaned = _clean(val)
+        if cleaned not in (None, {}, []):
+            out[key] = cleaned
+
+    raw_scores = item.get("scores")
+    if isinstance(raw_scores, dict):
+        cleaned_scores = _clean(raw_scores)
+        if cleaned_scores:
+            out["score_trace"] = cleaned_scores
+
+    evidence_lines = item.get("evidence_lines")
+    if isinstance(evidence_lines, list) and evidence_lines:
+        cleaned_lines = _clean(evidence_lines)
+        if cleaned_lines:
+            out["evidence_lines"] = cleaned_lines
+
+    return out or None
+
+
 def _values(item: dict[str, Any], dropped: list[str]) -> dict[str, Any]:
     """Map an export row to KGDB fields; ValueError for anything KGDB cannot hold as is."""
     if item["scope_name"] != SCOPE:
@@ -394,6 +432,7 @@ def _values(item: dict[str, Any], dropped: list[str]) -> dict[str, Any]:
         "external_reviewer": item.get("reviewer_name") or None,
         "scores": scores if not adopted and any(v is not None for v in scores.values()) else None,
         "diagnostics": _diagnostics(evidence, dropped),
+        "evidence_data": _evidence_data(item, evidence, dropped),
         "clinical_group": _clinical_group(evidence, dropped),
         "citations": item.get("pmids") or [],
         "evidence_summary": summary,

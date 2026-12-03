@@ -103,7 +103,12 @@
         v-if="isReviewMode && activeAssociation"
         class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
       >
-        <GeneCuratedAssociations :records="records" :no-association="noAssociation" standalone />
+        <GeneCuratedAssociations
+          :records="records"
+          :no-association="noAssociation"
+          standalone
+          expand-evidence
+        />
         <ReviewPanel
           :association="activeAssociation"
           :associations="records"

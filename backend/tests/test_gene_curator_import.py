@@ -164,6 +164,14 @@ async def test_upload_creates_drafts_and_reupload_skips(
     }
     assert mendelian.citations[0] == "PMID:31000001" and len(mendelian.citations) == 14
     assert mendelian.evidence_summary.startswith("Ten unrelated")
+    # Full structured curation evidence rows and score trace are preserved
+    assert len(mendelian.evidence_data["genetic"]["probands"]) == 10
+    assert len(mendelian.evidence_data["experimental"]["models"]) == 2
+    assert len(mendelian.evidence_data["experimental"]["functional"]) == 2
+    assert mendelian.evidence_data["replicated_over_time"] is True
+    assert mendelian.evidence_data["score_trace"]["total_score"] == 16
+    assert "diagnostics" not in mendelian.evidence_data
+    assert len(susceptibility.evidence_data["association"]["studies"]) == 2
 
     # Re-upload: nothing changes, every imported curation is reported
     again = (await async_client.post(URL, files=_file([PAGE]), headers=_bearer(admin))).json()

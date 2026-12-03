@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /** Sticky review panel for an assigned domain expert on CuratedGene (Phase 0). */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { CircleCheck, MessageSquare } from 'lucide-vue-next'
-import type { Association } from '@/api/curation'
+import { CircleCheck, ExternalLink, MessageSquare } from 'lucide-vue-next'
+import { isPublicUrl, type Association } from '@/api/curation'
 import {
   REVIEW_CHECK_ITEMS,
   SCORE_ANCHORS,
@@ -180,8 +180,21 @@ async function submit(decision: ReviewDecision): Promise<void> {
     aria-label="Your review"
     class="space-y-5 rounded-xl border border-border bg-card p-5 lg:sticky lg:top-18"
   >
-    <div class="space-y-0.5">
-      <h2 class="text-lg font-semibold">Your review</h2>
+    <div class="space-y-1">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-lg font-semibold">Your review</h2>
+        <a
+          v-if="isPublicUrl(association.external_url)"
+          :href="association.external_url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          Gene Curator
+          <ExternalLink class="size-3" aria-hidden="true" />
+          <span class="sr-only">(opens in a new tab)</span>
+        </a>
+      </div>
       <p class="text-xs text-muted-foreground tabular-nums">
         Updated {{ association.updated_at.slice(0, 10) }}
       </p>

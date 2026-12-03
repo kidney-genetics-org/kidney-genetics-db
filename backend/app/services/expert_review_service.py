@@ -615,6 +615,7 @@ def get_admin_overview(db: Session) -> AdminReviewOverviewResponse:
             gene_symbol=r.gene.approved_symbol,
             disease_id=r.disease_id,
             disease_name=r.disease_name,
+            external_url=r.external_url,
             approval_kind=r.approval_kind,
             approval_model=r.approval_model,
             human_reviewed_at=r.human_reviewed_at,

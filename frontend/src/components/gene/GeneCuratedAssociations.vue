@@ -229,6 +229,7 @@
               </div>
               <AssociationDiagnostics :diagnostics="r.diagnostics" heading="h5" />
             </div>
+            <AssociationEvidence :record="r" :default-open="expandEvidence" />
           </li>
         </ul>
       </section>
@@ -255,6 +256,7 @@ import {
   type NoAssociationAssessment
 } from '@/api/curation'
 import AssociationDiagnostics from '@/components/curation/AssociationDiagnostics.vue'
+import AssociationEvidence from '@/components/curation/AssociationEvidence.vue'
 import AssociationProvenance from '@/components/curation/AssociationProvenance.vue'
 import MoiChip from '@/components/curation/MoiChip.vue'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
@@ -277,6 +279,7 @@ import {
 const props = defineProps<{
   records: Association[]
   standalone?: boolean
+  expandEvidence?: boolean
   noAssociation?: NoAssociationAssessment | null
 }>()
 

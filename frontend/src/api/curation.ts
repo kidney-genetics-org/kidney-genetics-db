@@ -187,6 +187,8 @@ export interface AssociationDetails {
   external_reviewer: string | null
   scores: Scores | null
   diagnostics: Diagnostics | null
+  /** Full structured Gene Curator evidence rows & score trace (imported since migration 0032) */
+  evidence_data?: Record<string, unknown> | null
 }
 export type AssociationStatus = 'draft' | 'in_review' | 'published'
 export type WorkflowAction = 'submit' | 'publish' | 'return-to-draft' | 'human-review'

@@ -274,6 +274,7 @@ class _Provenance(BaseModel):
     external_reviewer: _text(255, 1) | None = None
     scores: Scores | None = None
     diagnostics: Diagnostics | None = None
+    evidence_data: dict[str, Any] | None = None
     clinical_group: ClinicalGroup | None = None
 
 
@@ -370,6 +371,7 @@ class AssociationResponse(BaseModel):
     external_reviewer: str | None = None
     scores: dict[str, Any] | None = None
     diagnostics: dict[str, Any] | None = None
+    evidence_data: dict[str, Any] | None = None
     clinical_group: dict[str, Any] | None = None
     adopted_clingen: dict[str, Any] | None = None
     ai_agents: list[str] | None = None

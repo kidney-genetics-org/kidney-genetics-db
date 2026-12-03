@@ -85,6 +85,17 @@
                 >
                   Open record
                 </RouterLink>
+                <a
+                  v-if="isPublicUrl(item.external_url)"
+                  :href="item.external_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  Recurate in Gene Curator
+                  <ExternalLink class="size-3" aria-hidden="true" />
+                  <span class="sr-only">(opens in a new tab)</span>
+                </a>
               </li>
             </ul>
           </CardContent>
@@ -304,10 +315,12 @@ import {
   CircleCheck,
   Copy,
   Database,
+  ExternalLink,
   Layers,
   MessageSquare,
   UserPlus
 } from 'lucide-vue-next'
+import { isPublicUrl } from '@/api/curation'
 import {
   CLINICAL_GROUP_KEYS,
   CLINICAL_GROUP_LABELS,

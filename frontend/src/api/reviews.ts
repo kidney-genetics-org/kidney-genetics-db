@@ -170,6 +170,7 @@ export interface NeedsAttentionItem {
   gene_symbol: string
   disease_id: string
   disease_name: string
+  external_url?: string | null
   approval_kind?: 'human' | 'ai' | null
   approval_model?: string | null
   human_reviewed_at?: string | null

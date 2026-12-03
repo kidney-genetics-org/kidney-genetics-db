@@ -1,0 +1,92 @@
+import { h } from 'vue'
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import AssociationEvidence from '../AssociationEvidence.vue'
+
+function mountEvidence(props: {
+  record: {
+    evidence_data?: Record<string, unknown> | null
+    external_url?: string | null
+    citations: string[]
+  }
+  defaultOpen?: boolean
+}) {
+  return mount(
+    { render: () => h(TooltipProvider, () => h(AssociationEvidence, props)) },
+    { attachTo: document.body }
+  )
+}
+
+describe('AssociationEvidence', () => {
+  it('renders collapsible scored evidence rows, PubMed OntologyTerm links, and score trace', async () => {
+    const wrapper = mountEvidence({
+      record: {
+        external_url: 'https://gene-curator.org/scopes/abc/curations/def',
+        citations: ['PMID:31000001'],
+        evidence_data: {
+          genetic: {
+            probands: [
+              {
+                proband_label: 'P1',
+                variant: 'c.101G>A',
+                zygosity: 'homozygous',
+                pmid: '31000001',
+                direction: 'supports',
+                evidence_quote: 'Biallelic variant in affected sibling pair.'
+              }
+            ]
+          },
+          experimental: {
+            models: [{ organism: 'mouse', mechanism_fit: 'yes', pmid: '31000020' }]
+          },
+          replicated_over_time: true,
+          context_notes: 'Consistent kidney phenotype across cohorts.',
+          score_trace: {
+            total_score: 16,
+            trace: {
+              sections: [
+                {
+                  name: 'genetic',
+                  categories: [{ name: 'case', types: [{ name: 'probands', count: 1, points: 2 }] }]
+                }
+              ]
+            }
+          }
+        }
+      },
+      defaultOpen: false
+    })
+
+    const toggle = wrapper.get('button[aria-expanded]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.text()).toContain('Show 2 scored evidence rows')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.text()).toContain('Genetic evidence — Probands')
+    expect(wrapper.text()).toContain('c.101G>A')
+    expect(wrapper.text()).toContain('PMID:31000001')
+    expect(wrapper.text()).toContain('Experimental evidence — Models')
+    expect(wrapper.text()).toContain('Point breakdown')
+    expect(wrapper.text()).toContain('Replicated over time')
+    expect(wrapper.text()).toContain('Consistent kidney phenotype across cohorts.')
+    expect(wrapper.get('a[href="https://gene-curator.org/scopes/abc/curations/def"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('shows a direct Gene Curator fallback link when evidence_data has not been imported yet', () => {
+    const wrapper = mountEvidence({
+      record: {
+        external_url: 'https://gene-curator.org/scopes/abc/curations/legacy',
+        citations: ['PMID:1'],
+        evidence_data: null
+      }
+    })
+    expect(wrapper.find('[data-testid="gda-evidence-fallback"]').exists()).toBe(true)
+    expect(
+      wrapper.get('a[href="https://gene-curator.org/scopes/abc/curations/legacy"]').text()
+    ).toContain('Inspect evidence rows in Gene Curator')
+    wrapper.unmount()
+  })
+})
