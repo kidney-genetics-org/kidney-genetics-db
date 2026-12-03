@@ -198,12 +198,16 @@ export interface AdminReviewOverview {
   groups: AdminGroupRow[]
 }
 
+export type GeneCuratorRole = 'reviewer' | 'curator' | 'viewer'
+
 export interface InviteReviewerInput {
   full_name: string
   email: string
   orcid?: string | null
   affiliation?: string | null
   clinical_groups: string[]
+  provision_gene_curator?: boolean
+  gene_curator_role?: GeneCuratorRole
 }
 
 export interface InviteReviewerResponse {
@@ -217,6 +221,44 @@ export interface InviteReviewerResponse {
   clinical_groups: string[]
   created: boolean
   invite_url: string | null
+  gene_curator_status?: string | null
+  gene_curator_user_id?: string | null
+  gene_curator_setup_url?: string | null
+  gene_curator_detail?: string | null
+}
+
+export interface FederationStatus {
+  oauth_enabled: boolean
+  provisioning_enabled: boolean
+  comment_sync_enabled: boolean
+  gene_curator_url: string | null
+}
+
+export interface ProvisionGeneCuratorResponse {
+  user_id: number
+  status: string
+  gc_user_id: string | null
+  created: boolean
+  setup_url: string | null
+  detail: string | null
+}
+
+export type ReviewCommentStatus = 'open' | 'resolved'
+
+export interface ReviewCommentItem {
+  id: number
+  association_id: number
+  parent_id: number | null
+  anchor_path: string | null
+  author_id: number
+  author_name: string
+  author_role: string
+  body: string
+  status: ReviewCommentStatus
+  external_comment_id: string | null
+  can_edit: boolean
+  created_at: string
+  updated_at: string
 }
 
 /** Extract human-readable error messages across KGDB's FastAPI + domain exception shapes. */
@@ -293,5 +335,50 @@ export const reviewsApi = {
 
   async inviteReviewer(input: InviteReviewerInput): Promise<InviteReviewerResponse> {
     return (await apiClient.post<InviteReviewerResponse>('/api/admin/reviews/invite', input)).data
+  },
+
+  async getFederationStatus(): Promise<FederationStatus> {
+    return (await apiClient.get<FederationStatus>('/api/admin/reviews/federation-status')).data
+  },
+
+  async provisionGeneCurator(
+    userId: number,
+    role: GeneCuratorRole = 'reviewer',
+    autoAccept = true
+  ): Promise<ProvisionGeneCuratorResponse> {
+    return (
+      await apiClient.post<ProvisionGeneCuratorResponse>(
+        `/api/admin/reviews/users/${userId}/provision-gene-curator`,
+        { role, auto_accept: autoAccept }
+      )
+    ).data
+  },
+
+  async listComments(associationId: number): Promise<ReviewCommentItem[]> {
+    return (
+      await apiClient.get<ReviewCommentItem[]>(
+        `/api/reviews/associations/${associationId}/comments`
+      )
+    ).data
+  },
+
+  async createComment(
+    associationId: number,
+    input: { body: string; anchor_path?: string | null; parent_id?: number | null }
+  ): Promise<ReviewCommentItem> {
+    return (
+      await apiClient.post<ReviewCommentItem>(
+        `/api/reviews/associations/${associationId}/comments`,
+        input
+      )
+    ).data
+  },
+
+  async updateComment(
+    commentId: number,
+    input: { body?: string; status?: ReviewCommentStatus }
+  ): Promise<ReviewCommentItem> {
+    return (await apiClient.patch<ReviewCommentItem>(`/api/reviews/comments/${commentId}`, input))
+      .data
   }
 }

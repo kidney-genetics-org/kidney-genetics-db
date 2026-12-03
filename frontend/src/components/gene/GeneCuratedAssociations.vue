@@ -229,7 +229,12 @@
               </div>
               <AssociationDiagnostics :diagnostics="r.diagnostics" heading="h5" />
             </div>
-            <AssociationEvidence :record="r" :default-open="expandEvidence" />
+            <AssociationEvidence
+              :record="r"
+              :default-open="expandEvidence"
+              :commentable="commentable"
+              @anchor-comment="path => emit('anchor-comment', r.id, path)"
+            />
           </li>
         </ul>
       </section>
@@ -276,11 +281,19 @@ import {
 // The gene's published records; GeneDetail fetches them before first paint so the card never pops in
 // standalone: the page header and breadcrumb already name the list and link back
 // noAssociation: Gene Curator's "no primary kidney association" assessment, shown without records
-const props = defineProps<{
-  records: Association[]
-  standalone?: boolean
-  expandEvidence?: boolean
-  noAssociation?: NoAssociationAssessment | null
+const props = withDefaults(
+  defineProps<{
+    records: Association[]
+    standalone?: boolean
+    expandEvidence?: boolean
+    commentable?: boolean
+    noAssociation?: NoAssociationAssessment | null
+  }>(),
+  { commentable: false }
+)
+
+const emit = defineEmits<{
+  'anchor-comment': [associationId: number, anchorPath: string]
 }>()
 
 const SOURCE_LABELS: Record<string, string> = {

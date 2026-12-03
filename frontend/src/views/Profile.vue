@@ -82,6 +82,86 @@
           </CardContent>
         </Card>
 
+        <Card>
+          <CardHeader>
+            <CardTitle tag="h2" class="text-base font-semibold">Connected accounts</CardTitle>
+            <CardDescription>Federated sign-in links for this account.</CardDescription>
+          </CardHeader>
+          <CardContent class="space-y-3">
+            <FormAlert v-if="oauthNotice" tone="success">{{ oauthNotice }}</FormAlert>
+            <FormAlert v-if="oauthError">{{ oauthError }}</FormAlert>
+
+            <div
+              v-if="geneCuratorIdentity"
+              class="space-y-3 rounded-md border border-border bg-muted/40 p-3 text-sm"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium text-foreground">Gene Curator</span>
+                <StatusBadge status="active" label="Connected" />
+              </div>
+              <dl class="space-y-1 text-xs text-muted-foreground">
+                <div
+                  v-if="geneCuratorIdentity.email"
+                  class="flex items-center justify-between gap-2"
+                >
+                  <dt class="shrink-0">Email</dt>
+                  <dd class="min-w-0 truncate text-foreground" :title="geneCuratorIdentity.email">
+                    {{ geneCuratorIdentity.email }}
+                  </dd>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <dt class="shrink-0">Subject ID</dt>
+                  <dd
+                    class="min-w-0 truncate font-mono text-foreground"
+                    :title="geneCuratorIdentity.subject"
+                  >
+                    {{ geneCuratorIdentity.subject }}
+                  </dd>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <dt class="shrink-0">Linked</dt>
+                  <dd class="tabular-nums text-foreground">
+                    {{ formatDate(geneCuratorIdentity.linked_at) }}
+                  </dd>
+                </div>
+              </dl>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                class="w-full"
+                :disabled="unlinkingProvider === 'gene_curator'"
+                @click="onUnlink('gene_curator')"
+              >
+                <Unlink class="size-4" aria-hidden="true" />
+                {{ unlinkingProvider === 'gene_curator' ? 'Unlinking…' : 'Unlink' }}
+              </Button>
+            </div>
+
+            <div v-else-if="geneCuratorProvider" class="space-y-3 text-sm">
+              <p class="text-muted-foreground">
+                Link your Gene Curator account to sign in with a single federated identity.
+              </p>
+              <Button
+                v-if="linkGeneCuratorUrl"
+                as="a"
+                :href="linkGeneCuratorUrl"
+                variant="outline"
+                size="sm"
+                class="w-full"
+              >
+                <Link2 class="size-4" aria-hidden="true" />
+                Link Gene Curator account
+              </Button>
+            </div>
+
+            <p v-else-if="!loadingIdentities" class="text-sm text-muted-foreground">
+              An administrator can connect your account to Gene Curator once federation is enabled
+              on this server.
+            </p>
+          </CardContent>
+        </Card>
+
         <Card v-if="authStore.isAdmin">
           <CardHeader>
             <CardTitle tag="h2" class="text-base font-semibold">Administration</CardTitle>
@@ -172,12 +252,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
 import { useForm } from 'vee-validate'
-import { ShieldCheck, Users } from 'lucide-vue-next'
+import { Link2, ShieldCheck, Unlink, Users } from 'lucide-vue-next'
+import * as authApi from '@/api/auth'
+import type { LinkedIdentity, OAuthProviderInfo } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { Chip, PageHeader, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import NotificationPrefsCard from '@/components/auth/NotificationPrefsCard.vue'
@@ -199,10 +281,85 @@ import { Switch } from '@/components/ui/switch'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 
 const authStore = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 const formRef = useTemplateRef('form')
+
+const identities = ref<LinkedIdentity[]>([])
+const oauthProviders = ref<OAuthProviderInfo[]>([])
+const loadingIdentities = ref(false)
+const unlinkingProvider = ref<string | null>(null)
+const oauthNotice = ref<string | null>(null)
+const oauthError = ref<string | null>(null)
+
+const geneCuratorIdentity = computed(
+  () => identities.value.find(item => item.provider === 'gene_curator') ?? null
+)
+const geneCuratorProvider = computed(
+  () => oauthProviders.value.find(item => item.id === 'gene_curator') ?? null
+)
+const linkGeneCuratorUrl = computed(() => {
+  if (!authStore.accessToken) return null
+  return `/api/auth/oauth/gene-curator/start?mode=link&next=/profile&link_token=${encodeURIComponent(authStore.accessToken)}`
+})
+
+async function safeCall<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn()
+  } catch {
+    return fallback
+  }
+}
+
+async function loadConnectedAccounts() {
+  loadingIdentities.value = true
+  try {
+    const [loadedIdentities, loadedProviders] = await Promise.all([
+      safeCall(() => authApi.getLinkedIdentities(), []),
+      safeCall(() => authApi.getOAuthProviders(), [])
+    ])
+    identities.value = Array.isArray(loadedIdentities) ? loadedIdentities : []
+    oauthProviders.value = Array.isArray(loadedProviders) ? loadedProviders : []
+  } finally {
+    loadingIdentities.value = false
+  }
+}
+
+async function onUnlink(provider: string) {
+  oauthError.value = null
+  oauthNotice.value = null
+  unlinkingProvider.value = provider
+  try {
+    await authApi.unlinkIdentity(provider)
+    await loadConnectedAccounts()
+    toast.success('Gene Curator account unlinked.')
+  } catch {
+    oauthError.value = 'Could not unlink the connected account. Please try again.'
+  } finally {
+    unlinkingProvider.value = null
+  }
+}
 
 onMounted(() => {
   authStore.clearError()
+
+  const nextQuery = { ...route.query }
+  let queryChanged = false
+  if (route.query.oauth_linked === 'gene_curator') {
+    oauthNotice.value = 'Gene Curator account linked successfully.'
+    delete nextQuery.oauth_linked
+    queryChanged = true
+  }
+  if (typeof route.query.oauth_error === 'string' && route.query.oauth_error) {
+    oauthError.value = route.query.oauth_error
+    delete nextQuery.oauth_error
+    queryChanged = true
+  }
+  if (queryChanged) {
+    void router.replace({ path: route.path, query: nextQuery })
+  }
+
+  void loadConnectedAccounts()
 })
 
 // Optional fields the API may send beyond the User type

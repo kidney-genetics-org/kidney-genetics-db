@@ -8,12 +8,16 @@ import { formatDateTime } from '@/utils/formatDate'
 import { ref, computed, onMounted, h } from 'vue'
 import { useTable } from '@tanstack/vue-table'
 import { useAuthStore } from '@/stores/auth'
+import { extractReviewApiError, reviewsApi } from '@/api/reviews'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import { toast } from 'vue-sonner'
 import {
+  Check,
   CircleCheck,
   CircleMinus,
+  Copy,
+  Link2,
   Loader2,
   Pencil,
   Search,
@@ -70,6 +74,18 @@ const editingUser = ref(null)
 const deletingUser = ref(null)
 const deactivatingUser = ref(null)
 const showDeactivateDialog = ref(false)
+const showGcDialog = ref(false)
+const gcUser = ref(null)
+const gcRole = ref('reviewer')
+const gcProvisioning = ref(false)
+const gcResult = ref(null)
+const gcError = ref('')
+const copiedGcSetupUrl = ref(false)
+const gcRoles = [
+  { value: 'reviewer', label: 'Reviewer' },
+  { value: 'curator', label: 'Curator' },
+  { value: 'viewer', label: 'Viewer' }
+]
 // Own account: no self-deactivation or self-demotion from the UI
 const isEditingSelf = computed(
   () => !!editingUser.value && editingUser.value.id === authStore.user?.id
@@ -222,6 +238,7 @@ const columns = [
           () => requestToggleUserStatus(user),
           { disabled: self }
         ),
+        iconButton('Assign Gene Curator account', Link2, () => openGcDialog(user)),
         iconButton(`Delete ${user.username}`, Trash2, () => confirmDelete(user), {
           disabled: self,
           danger: true
@@ -229,7 +246,7 @@ const columns = [
       ])
     },
     enableSorting: false,
-    size: 120
+    size: 150
   }
 ]
 
@@ -413,6 +430,64 @@ const closeDialog = () => {
   }
 }
 
+const openGcDialog = user => {
+  gcUser.value = user
+  gcRole.value = user.role === 'curator' || user.role === 'admin' ? 'curator' : 'reviewer'
+  gcResult.value = null
+  gcError.value = ''
+  copiedGcSetupUrl.value = false
+  showGcDialog.value = true
+}
+
+const closeGcDialog = () => {
+  showGcDialog.value = false
+  gcUser.value = null
+  gcResult.value = null
+  gcError.value = ''
+  copiedGcSetupUrl.value = false
+}
+
+const gcStatusMessage = result => {
+  if (!result) return ''
+  switch (result.status) {
+    case 'provisioned':
+      return 'Gene Curator account created & linked'
+    case 'linked_existing':
+      return 'Linked to existing Gene Curator account'
+    case 'already_member':
+      return 'Already a member in Gene Curator'
+    case 'not_configured':
+      return result.detail || 'Gene Curator provisioning is not configured on this server.'
+    case 'error':
+      return result.detail || 'Could not provision Gene Curator account.'
+    default:
+      return result.detail || result.status
+  }
+}
+
+const isGcIssue = status => status === 'not_configured' || status === 'error'
+
+const submitProvisionGeneCurator = async () => {
+  if (!gcUser.value) return
+  gcProvisioning.value = true
+  gcError.value = ''
+  gcResult.value = null
+  copiedGcSetupUrl.value = false
+  try {
+    gcResult.value = await reviewsApi.provisionGeneCurator(gcUser.value.id, gcRole.value, true)
+  } catch (error) {
+    gcError.value = extractReviewApiError(error, 'Could not assign Gene Curator account.')
+  } finally {
+    gcProvisioning.value = false
+  }
+}
+
+const copyGcSetupUrl = async () => {
+  if (!gcResult.value?.setup_url) return
+  await navigator.clipboard?.writeText(gcResult.value.setup_url)
+  copiedGcSetupUrl.value = true
+}
+
 // Lifecycle
 onMounted(() => {
   loadUsers()
@@ -564,6 +639,111 @@ onMounted(() => {
           <Button :disabled="!formValid || saving" @click="saveUser">
             <Loader2 v-if="saving" class="size-4 mr-2 animate-spin" />
             {{ editingUser ? 'Update' : 'Create' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Assign Gene Curator Account Dialog -->
+    <Dialog
+      v-model:open="showGcDialog"
+      @update:open="
+        open => {
+          if (!open) closeGcDialog()
+        }
+      "
+    >
+      <DialogContent class="max-w-[500px]">
+        <DialogHeader>
+          <DialogTitle>Assign Gene Curator account</DialogTitle>
+          <DialogDescription>
+            Create or link a Gene Curator account for this user.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div v-if="gcUser" class="space-y-4">
+          <dl
+            class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md border border-border bg-muted/40 p-3 text-sm"
+          >
+            <dt class="text-muted-foreground">Name</dt>
+            <dd class="font-medium text-foreground">
+              {{ gcUser.full_name || gcUser.username }}
+            </dd>
+            <dt class="text-muted-foreground">Email</dt>
+            <dd class="text-foreground">{{ gcUser.email }}</dd>
+            <dt class="text-muted-foreground">ORCID</dt>
+            <dd
+              :class="gcUser.orcid ? 'font-mono text-xs text-foreground' : 'text-muted-foreground'"
+            >
+              {{ gcUser.orcid || '—' }}
+            </dd>
+          </dl>
+
+          <div class="space-y-2">
+            <Label for="gc-role">Gene Curator role</Label>
+            <Select v-model="gcRole" :disabled="gcProvisioning">
+              <SelectTrigger id="gc-role">
+                <SelectValue placeholder="Select a role" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="item in gcRoles" :key="item.value" :value="item.value">
+                  {{ item.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div
+            v-if="gcError"
+            role="alert"
+            class="rounded-md border border-danger/30 bg-danger-subtle px-3 py-2 text-sm text-danger"
+          >
+            {{ gcError }}
+          </div>
+
+          <div
+            v-if="gcResult"
+            role="status"
+            data-testid="gc-user-provision-result"
+            class="space-y-3 rounded-lg border border-border bg-muted/40 p-4"
+          >
+            <p
+              class="text-sm font-medium"
+              :class="isGcIssue(gcResult.status) ? 'text-danger' : 'text-foreground'"
+            >
+              {{ gcStatusMessage(gcResult) }}
+            </p>
+            <div v-if="gcResult.setup_url" class="space-y-2">
+              <p class="text-sm text-muted-foreground">Gene Curator set-password link:</p>
+              <div class="flex gap-2">
+                <Input
+                  :model-value="gcResult.setup_url"
+                  readonly
+                  aria-label="Gene Curator set-password link"
+                  class="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  class="min-h-11 shrink-0"
+                  @click="copyGcSetupUrl"
+                >
+                  <Check v-if="copiedGcSetupUrl" class="size-4" aria-hidden="true" />
+                  <Copy v-else class="size-4" aria-hidden="true" />
+                  {{ copiedGcSetupUrl ? 'Copied' : 'Copy' }}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" @click="closeGcDialog">
+            {{ gcResult ? 'Done' : 'Cancel' }}
+          </Button>
+          <Button :disabled="gcProvisioning" @click="submitProvisionGeneCurator">
+            <Loader2 v-if="gcProvisioning" class="size-4 mr-2 animate-spin" aria-hidden="true" />
+            Assign Gene Curator account
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -167,6 +167,49 @@ export const deleteUser = async (userId: number): Promise<{ detail: string }> =>
   return response.data
 }
 
+export interface OAuthProviderInfo {
+  id: string
+  name: string
+  authorize_url: string
+}
+
+export interface LinkedIdentity {
+  provider: string
+  subject: string
+  email: string | null
+  linked_at: string
+  external_metadata: Record<string, unknown> | null
+}
+
+/** List enabled federated sign-in providers (public). */
+export const getOAuthProviders = async (): Promise<OAuthProviderInfo[]> => {
+  const response = await apiClient.get<{ providers: OAuthProviderInfo[] }>(
+    '/api/auth/oauth/providers'
+  )
+  return response.data.providers
+}
+
+/** Exchange a short-lived one-time OAuth handoff code for KGDB JWT tokens. */
+export const exchangeOAuthCode = async (code: string): Promise<LoginResponse> => {
+  const response = await apiClient.post<LoginResponse>(
+    '/api/auth/oauth/exchange',
+    { code },
+    { withCredentials: true }
+  )
+  return response.data
+}
+
+/** List linked external accounts for the signed-in user. */
+export const getLinkedIdentities = async (): Promise<LinkedIdentity[]> => {
+  const response = await apiClient.get<LinkedIdentity[]>('/api/auth/oauth/identities')
+  return response.data
+}
+
+/** Unlink an external identity provider from the signed-in user. */
+export const unlinkIdentity = async (provider: string): Promise<void> => {
+  await apiClient.delete(`/api/auth/oauth/identities/${encodeURIComponent(provider)}`)
+}
+
 export default {
   login,
   logout,
@@ -179,5 +222,9 @@ export default {
   registerUser,
   getAllUsers,
   updateUser,
-  deleteUser
+  deleteUser,
+  getOAuthProviders,
+  exchangeOAuthCode,
+  getLinkedIdentities,
+  unlinkIdentity
 }

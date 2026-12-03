@@ -1,4 +1,4 @@
-/* global HTMLButtonElement, HTMLInputElement */
+/* global HTMLButtonElement, HTMLInputElement, HTMLSelectElement */
 import { h } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -77,6 +77,7 @@ vi.mock('@/api/reviews', async importOriginal => {
     reviewsApi: {
       ...actual.reviewsApi,
       getAdminOverview: vi.fn(),
+      getFederationStatus: vi.fn(),
       assignNextBatch: vi.fn(),
       inviteReviewer: vi.fn()
     }
@@ -294,7 +295,7 @@ describe('AdminReview', () => {
     expect(dialog).not.toBeNull()
     expect(dialog.textContent).toContain('Invite reviewer')
     expect(dialog.textContent).toContain('Optional; ISO 7064 checksum validated')
-    expect(dialog.querySelectorAll('input[type="checkbox"]')).toHaveLength(
+    expect(dialog.querySelectorAll('fieldset input[type="checkbox"]')).toHaveLength(
       CLINICAL_GROUP_KEYS.length
     )
 
@@ -422,5 +423,101 @@ describe('AdminReview', () => {
 
     expect(reviewsApi.getAdminOverview).toHaveBeenCalledTimes(2)
     expect(w.findAllComponents(AdminStatsCard)).toHaveLength(4)
+  })
+
+  it('toggles Gene Curator provisioning in Invite dialog, sends provision_gene_curator and shows copyable setup URL', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true
+    })
+
+    vi.mocked(reviewsApi.getAdminOverview)
+      .mockResolvedValueOnce(makeOverview())
+      .mockResolvedValueOnce(makeOverview())
+    vi.mocked(reviewsApi.getFederationStatus).mockResolvedValue({
+      oauth_enabled: false,
+      provisioning_enabled: false,
+      comment_sync_enabled: false,
+      gene_curator_url: null
+    })
+    vi.mocked(reviewsApi.inviteReviewer).mockResolvedValueOnce({
+      user_id: 57,
+      email: 'gc-reviewer@example.org',
+      username: 'gcreviewer',
+      full_name: 'GC Reviewer',
+      role: 'curator',
+      orcid: null,
+      affiliation: null,
+      clinical_groups: ['cyst_cilio'],
+      created: true,
+      invite_url: 'https://kgdb.example/reset-password?token=kgdb123',
+      gene_curator_status: 'provisioned',
+      gene_curator_user_id: 'gc-u-99',
+      gene_curator_setup_url: 'https://gc.example/set-password?token=gc456',
+      gene_curator_detail: null
+    })
+
+    const w = await mountView()
+    await w
+      .findAll('button')
+      .find(b => b.text().includes('Invite reviewer'))!
+      .trigger('click')
+    await flushPromises()
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const nameInput = dialog.querySelector('#invite-full-name') as HTMLInputElement
+    const emailInput = dialog.querySelector('#invite-email') as HTMLInputElement
+    nameInput.value = 'GC Reviewer'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    emailInput.value = 'gc-reviewer@example.org'
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }))
+    ;(dialog.querySelector('#invite-group-cyst_cilio') as HTMLInputElement).click()
+
+    const gcCheckbox = dialog.querySelector('#invite-provision-gc') as HTMLInputElement
+    expect(dialog.textContent).toContain('Also create or link Gene Curator account')
+    gcCheckbox.click()
+    await flushPromises()
+
+    expect(dialog.textContent).toContain(
+      'Server Gene Curator provisioning env vars are not set yet'
+    )
+    const roleSelect = dialog.querySelector('#invite-gc-role') as HTMLSelectElement
+    expect(roleSelect.value).toBe('reviewer')
+    roleSelect.value = 'curator'
+    roleSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+
+    dialog
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    expect(reviewsApi.inviteReviewer).toHaveBeenCalledWith({
+      full_name: 'GC Reviewer',
+      email: 'gc-reviewer@example.org',
+      orcid: null,
+      affiliation: null,
+      clinical_groups: ['cyst_cilio'],
+      provision_gene_curator: true,
+      gene_curator_role: 'curator'
+    })
+
+    const gcCard = document.body.querySelector('[data-testid="gc-provision-status"]')!
+    expect(gcCard).not.toBeNull()
+    expect(gcCard.textContent).toContain('Gene Curator account created & linked')
+
+    const gcUrlInput = gcCard.querySelector(
+      'input[aria-label="Gene Curator set-password link"]'
+    ) as HTMLInputElement
+    expect(gcUrlInput.value).toBe('https://gc.example/set-password?token=gc456')
+
+    const copyBtn = [...gcCard.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('Copy')
+    ) as HTMLButtonElement
+    copyBtn.click()
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith('https://gc.example/set-password?token=gc456')
+    expect(copyBtn.textContent).toContain('Copied')
   })
 })

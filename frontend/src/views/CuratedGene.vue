@@ -103,12 +103,24 @@
         v-if="isReviewMode && activeAssociation"
         class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
       >
-        <GeneCuratedAssociations
-          :records="records"
-          :no-association="noAssociation"
-          standalone
-          expand-evidence
-        />
+        <div class="space-y-6">
+          <GeneCuratedAssociations
+            :records="records"
+            :no-association="noAssociation"
+            :commentable="canComment"
+            standalone
+            expand-evidence
+            @anchor-comment="(assocId, path) => handleAnchorComment(assocId, path)"
+          />
+          <div v-if="canComment && activeAssociation" ref="commentsCardRef">
+            <ReviewCommentsCard
+              :association-id="activeAssociation.id"
+              :association-label="commentsAssociationLabel"
+              :selected-anchor="selectedAnchor"
+              @clear-anchor="selectedAnchor = null"
+            />
+          </div>
+        </div>
         <ReviewPanel
           :association="activeAssociation"
           :associations="records"
@@ -116,23 +128,34 @@
           :assignment-state="reviewContext?.assignment_state ?? null"
           :batch-position="reviewContext?.batch_position ?? null"
           :batch-total="reviewContext?.batch_total ?? null"
-          @select-association="selectedAssociationId = $event"
+          @select-association="selectAssociation"
           @submitted="onReviewSubmitted"
           @reload="load"
         />
       </div>
-      <GeneCuratedAssociations
-        v-else
-        :records="records"
-        :no-association="noAssociation"
-        standalone
-      />
+      <div v-else class="space-y-6">
+        <GeneCuratedAssociations
+          :records="records"
+          :no-association="noAssociation"
+          :commentable="canComment"
+          standalone
+          @anchor-comment="(assocId, path) => handleAnchorComment(assocId, path)"
+        />
+        <div v-if="canComment && activeAssociation" ref="commentsCardRef">
+          <ReviewCommentsCard
+            :association-id="activeAssociation.id"
+            :association-label="commentsAssociationLabel"
+            :selected-anchor="selectedAnchor"
+            @clear-anchor="selectedAnchor = null"
+          />
+        </div>
+      </div>
     </DataState>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Check, Download, FileJson, FileSpreadsheet, FileText, Share2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
@@ -140,6 +163,7 @@ import { curationApi, type Association, type NoAssociationAssessment } from '@/a
 import { geneApi } from '@/api/genes'
 import { reviewsApi, type GeneReviewContext, type SubmittedReviewResponse } from '@/api/reviews'
 import ReportCurationDialog from '@/components/curation/ReportCurationDialog.vue'
+import ReviewCommentsCard from '@/components/curation/ReviewCommentsCard.vue'
 import ReviewPanel from '@/components/curation/ReviewPanel.vue'
 import VolunteerDialog from '@/components/curation/VolunteerDialog.vue'
 import GeneCuratedAssociations from '@/components/gene/GeneCuratedAssociations.vue'
@@ -185,8 +209,16 @@ const noAssociation = ref<NoAssociationAssessment | null>(null)
 const gene = ref<{ evidence_score?: number | null; evidence_tier?: string | null } | null>(null)
 const reviewContext = ref<GeneReviewContext | null>(null)
 const selectedAssociationId = ref<number | null>(null)
+const selectedAnchor = ref<string | null>(null)
+const commentsCardRef = ref<{
+  scrollIntoView?: (_opts?: { behavior?: 'smooth' | 'auto'; block?: 'nearest' }) => void
+} | null>(null)
 const loading = ref(true)
 const error = ref<Error | null>(null)
+
+const canComment = computed(() =>
+  ['reviewer', 'curator', 'admin'].includes(authStore.user?.role ?? '')
+)
 
 const activeAssociation = computed<Association | null>(() => {
   if (!records.value.length) return null
@@ -210,6 +242,25 @@ const isReviewMode = computed(() =>
     activeAssociation.value
   )
 )
+
+const commentsAssociationLabel = computed(() => {
+  const assoc = activeAssociation.value
+  if (!assoc || records.value.length <= 1) return undefined
+  return `${assoc.disease_name} (${assoc.disease_id})`
+})
+
+function selectAssociation(associationId: number): void {
+  selectedAssociationId.value = associationId
+  selectedAnchor.value = null
+}
+
+function handleAnchorComment(associationId: number, path: string): void {
+  selectedAssociationId.value = associationId
+  selectedAnchor.value = path
+  void nextTick(() => {
+    commentsCardRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  })
+}
 
 const pendingCount = computed(
   () =>
@@ -299,6 +350,7 @@ watch(
   ([symbol], prev) => {
     if (prev && symbol !== prev[0]) {
       selectedAssociationId.value = null
+      selectedAnchor.value = null
     }
     void load()
   },

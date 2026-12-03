@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onMounted, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
 import { useForm } from 'vee-validate'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { safeRedirectPath } from '@/router'
+import * as authApi from '@/api/auth'
+import type { OAuthProviderInfo } from '@/api/auth'
 import KidneyGeneticsLogo from '@/components/KidneyGeneticsLogo.vue'
 import FormAlert from '@/components/auth/FormAlert.vue'
 import PasswordInput from '@/components/auth/PasswordInput.vue'
@@ -14,13 +16,54 @@ import { Card, CardContent, CardFooter } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
-import { ArrowLeft } from 'lucide-vue-next'
+import { ArrowLeft, Link2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 const authStore = useAuthStore()
 const router = useRouter()
 const route = useRoute()
 const formRef = useTemplateRef('form')
+
+const oauthProviders = ref<OAuthProviderInfo[]>([])
+const oauthError = ref<string | null>(null)
+const displayError = computed(() => authStore.error || oauthError.value)
+
+function resolvePostLoginTarget(raw: unknown): string {
+  const safe = safeRedirectPath(raw)
+  if (safe !== '/' || raw === '/') return safe
+  return authStore.isReviewer ? '/reviews' : '/'
+}
+
+const redirectTarget = computed(() => safeRedirectPath(route.query.redirect ?? route.query.next))
+
+function providerAuthorizeUrl(provider: OAuthProviderInfo): string {
+  return `${provider.authorize_url}?next=${encodeURIComponent(redirectTarget.value)}`
+}
+
+function cleanQueryParams(keys: string[]) {
+  const nextQuery = { ...route.query }
+  let changed = false
+  for (const key of keys) {
+    if (key in nextQuery) {
+      delete nextQuery[key]
+      changed = true
+    }
+  }
+  if (changed) {
+    void router.replace({ path: route.path, query: nextQuery })
+  }
+}
+
+async function loadOAuthProviders() {
+  try {
+    if (typeof authApi.getOAuthProviders === 'function') {
+      const providers = await authApi.getOAuthProviders()
+      oauthProviders.value = Array.isArray(providers) ? providers : []
+    }
+  } catch {
+    oauthProviders.value = []
+  }
+}
 
 // Same Zod schema as LoginModal
 const loginSchema = toTypedSchema(
@@ -38,23 +81,44 @@ const { handleSubmit } = useForm({
 
 const onSubmit = handleSubmit(
   async values => {
+    oauthError.value = null
     const success = await authStore.login(values.username, values.password)
 
     if (success) {
-      router.push(safeRedirectPath(route.query.redirect))
+      router.push(resolvePostLoginTarget(route.query.redirect))
     }
   },
   () => focusFirstInvalid(formRef.value)
 )
 
-// If already authenticated, redirect to target (after initReady resolves)
+// Handle OAuth callbacks/errors, fetch enabled providers, or redirect if already signed in
 onMounted(async () => {
   if (route.query.reason === 'password_changed') {
     toast.success('Password changed. Please sign in again.', { duration: 5000 })
   }
+
+  if (typeof route.query.oauth_error === 'string' && route.query.oauth_error) {
+    oauthError.value = route.query.oauth_error
+    cleanQueryParams(['oauth_error'])
+  }
+
+  const oauthCode = typeof route.query.oauth_code === 'string' ? route.query.oauth_code : ''
+  const oauthNext = route.query.next
+
+  void loadOAuthProviders()
+
+  if (oauthCode) {
+    cleanQueryParams(['oauth_code', 'next'])
+    const success = await authStore.completeOAuthLogin(oauthCode)
+    if (success) {
+      router.replace(resolvePostLoginTarget(oauthNext))
+      return
+    }
+  }
+
   await authStore.initReady
   if (authStore.isAuthenticated) {
-    router.replace(safeRedirectPath(route.query.redirect))
+    router.replace(resolvePostLoginTarget(route.query.redirect))
   }
 })
 </script>
@@ -113,12 +177,37 @@ onMounted(async () => {
               </FormItem>
             </FormField>
 
-            <FormAlert v-if="authStore.error">{{ authStore.error }}</FormAlert>
+            <FormAlert v-if="displayError">{{ displayError }}</FormAlert>
 
             <Button type="submit" class="w-full" size="lg" :disabled="authStore.isLoading">
               {{ authStore.isLoading ? 'Signing in…' : 'Sign in' }}
             </Button>
           </form>
+
+          <div v-if="oauthProviders.length > 0" class="mt-5 space-y-3">
+            <div class="relative flex items-center" role="separator" aria-label="Or continue with">
+              <div class="flex-1 border-t border-border" />
+              <span class="px-3 text-xs uppercase tracking-wide text-muted-foreground">
+                Or continue with
+              </span>
+              <div class="flex-1 border-t border-border" />
+            </div>
+
+            <div class="space-y-2">
+              <Button
+                v-for="provider in oauthProviders"
+                :key="provider.id"
+                as="a"
+                :href="providerAuthorizeUrl(provider)"
+                variant="outline"
+                size="lg"
+                class="w-full"
+              >
+                <Link2 class="size-4" aria-hidden="true" />
+                Sign in with {{ provider.name }}
+              </Button>
+            </div>
+          </div>
         </CardContent>
 
         <CardFooter class="justify-center">

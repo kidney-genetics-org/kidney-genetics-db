@@ -1,0 +1,256 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { reviewsApi, type ReviewCommentItem } from '@/api/reviews'
+import ReviewCommentsCard from '@/components/curation/ReviewCommentsCard.vue'
+
+vi.mock('@/api/reviews', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/reviews')>()),
+  reviewsApi: {
+    listComments: vi.fn(),
+    createComment: vi.fn(),
+    updateComment: vi.fn()
+  }
+}))
+
+const mockListComments = vi.mocked(reviewsApi.listComments)
+const mockCreateComment = vi.mocked(reviewsApi.createComment)
+const mockUpdateComment = vi.mocked(reviewsApi.updateComment)
+
+const NOW = new Date().toISOString()
+
+function makeComment(overrides: Partial<ReviewCommentItem> = {}): ReviewCommentItem {
+  return {
+    id: 1,
+    association_id: 42,
+    parent_id: null,
+    anchor_path: 'genetic.probands[0]',
+    author_id: 10,
+    author_name: 'Dr. Alice Nephro',
+    author_role: 'reviewer',
+    body: 'Check zygosity for proband P1 in PMID:31000001.',
+    status: 'open',
+    external_comment_id: 'gc-cmt-101',
+    can_edit: true,
+    created_at: NOW,
+    updated_at: NOW,
+    ...overrides
+  }
+}
+
+describe('ReviewCommentsCard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('loads and renders threaded comments with metadata, badges, and All/Open filtering', async () => {
+    const rootOpen = makeComment({
+      id: 1,
+      anchor_path: 'genetic.probands[0]',
+      status: 'open',
+      external_comment_id: 'gc-cmt-101'
+    })
+    const reply = makeComment({
+      id: 2,
+      parent_id: 1,
+      anchor_path: null,
+      author_id: 11,
+      author_name: 'Bob Curator',
+      author_role: 'curator',
+      body: 'Confirmed biallelic inheritance in Table 2.',
+      status: 'open',
+      external_comment_id: null,
+      can_edit: false
+    })
+    const rootResolved = makeComment({
+      id: 3,
+      anchor_path: 'synopsis',
+      author_id: 12,
+      author_name: 'Dr. Clara Reviewer',
+      author_role: 'reviewer',
+      body: 'Synopsis wording looks good now.',
+      status: 'resolved',
+      external_comment_id: null,
+      can_edit: false
+    })
+
+    mockListComments.mockResolvedValue([rootOpen, reply, rootResolved])
+
+    const w = mount(ReviewCommentsCard, {
+      props: {
+        associationId: 42,
+        associationLabel: 'Polycystic kidney disease 3 (MONDO:0010916)'
+      }
+    })
+    await flushPromises()
+
+    expect(mockListComments).toHaveBeenCalledWith(42)
+    expect(w.text()).toContain('Internal review discussion')
+    expect(w.text()).toContain('Internal only')
+    expect(w.text()).toContain('2 open · 1 resolved')
+    expect(w.text()).toContain('Polycystic kidney disease 3 (MONDO:0010916)')
+
+    const thread1 = w.get('[data-testid="comment-thread-1"]')
+    expect(thread1.text()).toContain('Dr. Alice Nephro')
+    expect(thread1.text()).toContain('Reviewer')
+    expect(thread1.text()).toContain('genetic.probands[0]')
+    expect(thread1.text()).toContain('Synced to Gene Curator')
+    expect(thread1.text()).toContain('Check zygosity for proband P1 in PMID:31000001.')
+
+    const replyEl = thread1.get('[data-testid="comment-reply-2"]')
+    expect(replyEl.text()).toContain('Bob Curator')
+    expect(replyEl.text()).toContain('Curator')
+    expect(replyEl.text()).toContain('Confirmed biallelic inheritance in Table 2.')
+
+    const thread3 = w.get('[data-testid="comment-thread-3"]')
+    expect(thread3.text()).toContain('Synopsis')
+    expect(thread3.text()).toContain('Resolved')
+
+    // Filter to Open only hides fully resolved thread 3
+    const openFilterBtn = w.findAll('button[aria-pressed]').find(b => b.text() === 'Open')!
+    await openFilterBtn.trigger('click')
+    expect(openFilterBtn.attributes('aria-pressed')).toBe('true')
+    expect(w.find('[data-testid="comment-thread-1"]').exists()).toBe(true)
+    expect(w.find('[data-testid="comment-thread-3"]').exists()).toBe(false)
+  })
+
+  it('posts a row-anchored comment and emits clear-anchor after submission', async () => {
+    mockListComments.mockResolvedValue([])
+    const created = makeComment({
+      id: 20,
+      anchor_path: 'experimental.models[1]',
+      body: 'Mouse knockout recapitulates renal cysts.'
+    })
+    mockCreateComment.mockResolvedValue(created)
+
+    const w = mount(ReviewCommentsCard, {
+      props: {
+        associationId: 42,
+        selectedAnchor: 'experimental.models[1]'
+      }
+    })
+    await flushPromises()
+
+    const pill = w.get('[data-testid="selected-anchor-pill"]')
+    expect(pill.text()).toContain('Anchored to:')
+    expect(pill.text()).toContain('experimental.models[1]')
+
+    const textarea = w.get('textarea[aria-label="New internal review comment"]')
+    await textarea.setValue('Mouse knockout recapitulates renal cysts.')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(mockCreateComment).toHaveBeenCalledWith(42, {
+      body: 'Mouse knockout recapitulates renal cysts.',
+      anchor_path: 'experimental.models[1]'
+    })
+    expect(w.emitted('clear-anchor')).toHaveLength(1)
+    expect(w.get('[data-testid="comment-thread-20"]').text()).toContain(
+      'Mouse knockout recapitulates renal cysts.'
+    )
+  })
+
+  it('replies to an existing thread', async () => {
+    const root = makeComment({ id: 5, body: 'Should we count family F2?' })
+    const createdReply = makeComment({
+      id: 6,
+      parent_id: 5,
+      anchor_path: null,
+      author_name: 'Curator Lead',
+      author_role: 'curator',
+      body: 'Yes, independent segregation reported.'
+    })
+    mockListComments.mockResolvedValue([root])
+    mockCreateComment.mockResolvedValue(createdReply)
+
+    const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+    await flushPromises()
+
+    const thread = w.get('[data-testid="comment-thread-5"]')
+    const replyBtn = thread.findAll('button').find(b => b.text().trim() === 'Reply')!
+    await replyBtn.trigger('click')
+
+    const replyInput = thread.get('textarea[aria-label="Reply to comment"]')
+    await replyInput.setValue('Yes, independent segregation reported.')
+    const postReplyBtn = thread.findAll('button').find(b => b.text().trim() === 'Post reply')!
+    await postReplyBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockCreateComment).toHaveBeenCalledWith(42, {
+      body: 'Yes, independent segregation reported.',
+      parent_id: 5
+    })
+    expect(thread.get('[data-testid="comment-reply-6"]').text()).toContain(
+      'Yes, independent segregation reported.'
+    )
+  })
+
+  it('resolves and reopens a comment', async () => {
+    const root = makeComment({ id: 7, status: 'open' })
+    mockListComments.mockResolvedValue([root])
+    mockUpdateComment
+      .mockResolvedValueOnce({ ...root, status: 'resolved' })
+      .mockResolvedValueOnce({ ...root, status: 'open' })
+
+    const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+    await flushPromises()
+
+    const thread = w.get('[data-testid="comment-thread-7"]')
+    const resolveBtn = thread.findAll('button').find(b => b.text().trim() === 'Resolve')!
+    await resolveBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockUpdateComment).toHaveBeenNthCalledWith(1, 7, { status: 'resolved' })
+    expect(w.text()).toContain('0 open · 1 resolved')
+
+    const reopenBtn = thread.findAll('button').find(b => b.text().trim() === 'Reopen')!
+    await reopenBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockUpdateComment).toHaveBeenNthCalledWith(2, 7, { status: 'open' })
+    expect(w.text()).toContain('1 open · 0 resolved')
+  })
+
+  it('edits own comment only when can_edit is true and saves updated body', async () => {
+    const editable = makeComment({ id: 8, body: 'Original note', can_edit: true })
+    const readOnly = makeComment({ id: 9, body: 'Other reviewer note', can_edit: false })
+    mockListComments.mockResolvedValue([editable, readOnly])
+    mockUpdateComment.mockResolvedValue({ ...editable, body: 'Updated note text' })
+
+    const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+    await flushPromises()
+
+    const readOnlyThread = w.get('[data-testid="comment-thread-9"]')
+    expect(readOnlyThread.findAll('button').find(b => b.text().trim() === 'Edit')).toBeUndefined()
+
+    const editableThread = w.get('[data-testid="comment-thread-8"]')
+    const editBtn = editableThread.findAll('button').find(b => b.text().trim() === 'Edit')!
+    await editBtn.trigger('click')
+
+    const editTextarea = editableThread.get('textarea[aria-label="Edit comment"]')
+    expect((editTextarea.element as { value: string }).value).toBe('Original note')
+    await editTextarea.setValue('Updated note text')
+
+    const saveBtn = editableThread.findAll('button').find(b => b.text().trim() === 'Save')!
+    await saveBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockUpdateComment).toHaveBeenCalledWith(8, { body: 'Updated note text' })
+    expect(editableThread.text()).toContain('Updated note text')
+  })
+
+  it('shows inline API error alert when posting fails', async () => {
+    mockListComments.mockResolvedValue([])
+    mockCreateComment.mockRejectedValue({
+      response: { data: { error: { message: 'Association is locked for review.' } } }
+    })
+
+    const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+    await flushPromises()
+
+    await w.get('textarea[aria-label="New internal review comment"]').setValue('Test note')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(w.get('[role="alert"]').text()).toContain('Association is locked for review.')
+  })
+})

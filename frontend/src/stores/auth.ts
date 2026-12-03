@@ -347,6 +347,23 @@ export const useAuthStore = defineStore('auth', () => {
     window.addEventListener('auth:token-refreshed', _activeRefreshHandler)
   }
 
+  async function completeOAuthLogin(code: string): Promise<boolean> {
+    isLoading.value = true
+    error.value = null
+    try {
+      const response = await authApi.exchangeOAuthCode(code)
+      accessToken.value = response.access_token
+      await fetchCurrentUser()
+      return true
+    } catch (err: unknown) {
+      error.value = extractErrorDetail(err, 'Federated sign-in failed')
+      window.logService.error('OAuth login exchange error:', err)
+      return false
+    } finally {
+      isLoading.value = false
+    }
+  }
+
   async function updateProfile(updates: {
     orcid?: string | null
     affiliation?: string | null
@@ -379,6 +396,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     // Actions
     login,
+    completeOAuthLogin,
     logout,
     fetchCurrentUser,
     updateProfile,

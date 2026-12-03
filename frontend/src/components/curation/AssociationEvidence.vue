@@ -1,7 +1,13 @@
 <script setup lang="ts">
 /** Collapsible viewer for full Gene Curator structured evidence rows and score trace. */
 import { computed, ref } from 'vue'
-import { ChevronDown, ChevronRight, ExternalLink, TriangleAlert } from 'lucide-vue-next'
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  MessageSquarePlus,
+  TriangleAlert
+} from 'lucide-vue-next'
 import { isPublicUrl, type Association } from '@/api/curation'
 import { Chip, OntologyTerm } from '@/components/shared'
 import {
@@ -17,9 +23,14 @@ const props = withDefaults(
   defineProps<{
     record: Pick<Association, 'evidence_data' | 'external_url' | 'citations'>
     defaultOpen?: boolean
+    commentable?: boolean
   }>(),
-  { defaultOpen: false }
+  { defaultOpen: false, commentable: false }
 )
+
+const emit = defineEmits<{
+  'anchor-comment': [anchorPath: string]
+}>()
 
 const open = ref(props.defaultOpen)
 
@@ -336,7 +347,19 @@ function formatCell(val: unknown): string {
       </div>
 
       <div v-if="traceRows.length" class="space-y-1.5">
-        <h5 class="text-xs font-semibold text-muted-foreground">Point breakdown</h5>
+        <div class="flex items-center justify-between gap-2">
+          <h5 class="text-xs font-semibold text-muted-foreground">Point breakdown</h5>
+          <button
+            v-if="commentable"
+            type="button"
+            aria-label="Comment on Point breakdown"
+            title="Comment on this evidence item"
+            class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            @click="emit('anchor-comment', 'score_trace')"
+          >
+            <MessageSquarePlus class="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
         <div class="rounded-lg border border-border">
           <Table>
             <TableHeader>
@@ -362,16 +385,31 @@ function formatCell(val: unknown): string {
       </div>
 
       <div v-for="sec in sections" :key="sec.key" class="space-y-1.5">
-        <h5 class="text-xs font-semibold text-muted-foreground">
-          {{ sec.title }}
-          <span class="font-normal tabular-nums">({{ sec.rows.length }})</span>
-        </h5>
+        <div class="flex items-center justify-between gap-2">
+          <h5 class="text-xs font-semibold text-muted-foreground">
+            {{ sec.title }}
+            <span class="font-normal tabular-nums">({{ sec.rows.length }})</span>
+          </h5>
+          <button
+            v-if="commentable"
+            type="button"
+            :aria-label="`Comment on ${sec.title}`"
+            title="Comment on this evidence item"
+            class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            @click="emit('anchor-comment', sec.key)"
+          >
+            <MessageSquarePlus class="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
         <div class="rounded-lg border border-border">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead v-for="col in sec.columns" :key="col" class="text-xs">
                   {{ humanize(col) }}
+                </TableHead>
+                <TableHead v-if="commentable" class="w-9 text-right text-xs">
+                  <span class="sr-only">Comment</span>
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -427,6 +465,17 @@ function formatCell(val: unknown): string {
                   >
                     {{ formatCell(row[col]) }}
                   </span>
+                </TableCell>
+                <TableCell v-if="commentable" class="w-9 align-top text-right">
+                  <button
+                    type="button"
+                    :aria-label="`Comment on ${sec.key}[${rIdx}]`"
+                    title="Comment on this evidence item"
+                    class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    @click="emit('anchor-comment', `${sec.key}[${rIdx}]`)"
+                  >
+                    <MessageSquarePlus class="size-3.5" aria-hidden="true" />
+                  </button>
                 </TableCell>
               </TableRow>
             </TableBody>

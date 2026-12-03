@@ -186,29 +186,74 @@
             <p class="text-sm font-medium text-foreground">
               Invitation created for {{ invitedResult.full_name || invitedResult.email }}
             </p>
-            <p class="text-sm text-muted-foreground">
-              Email delivery is not enabled in this environment. Copy and share this 7-day
-              set-password link directly:
+            <template v-if="invitedResult.invite_url">
+              <p class="text-sm text-muted-foreground">
+                Email delivery is not enabled in this environment. Copy and share this 7-day
+                set-password link directly:
+              </p>
+              <div class="flex gap-2">
+                <Input
+                  :model-value="invitedResult.invite_url"
+                  readonly
+                  aria-label="Invite link"
+                  class="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  class="min-h-11 shrink-0"
+                  @click="copyInviteUrl"
+                >
+                  <Check v-if="copiedInviteUrl" class="size-4" aria-hidden="true" />
+                  <Copy v-else class="size-4" aria-hidden="true" />
+                  {{ copiedInviteUrl ? 'Copied' : 'Copy' }}
+                </Button>
+              </div>
+            </template>
+            <p v-else class="text-sm text-muted-foreground">
+              Invitation email sent to {{ invitedResult.email }}.
             </p>
-            <div class="flex gap-2">
-              <Input
-                :model-value="invitedResult.invite_url ?? ''"
-                readonly
-                aria-label="Invite link"
-                class="font-mono text-xs"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                class="min-h-11 shrink-0"
-                @click="copyInviteUrl"
-              >
-                <Check v-if="copiedInviteUrl" class="size-4" aria-hidden="true" />
-                <Copy v-else class="size-4" aria-hidden="true" />
-                {{ copiedInviteUrl ? 'Copied' : 'Copy' }}
-              </Button>
+          </div>
+
+          <div
+            v-if="invitedResult.gene_curator_status"
+            role="status"
+            data-testid="gc-provision-status"
+            class="space-y-3 rounded-lg border border-border bg-muted/40 p-4"
+          >
+            <p
+              class="text-sm font-medium"
+              :class="
+                isGeneCuratorIssue(invitedResult.gene_curator_status)
+                  ? 'text-danger'
+                  : 'text-foreground'
+              "
+            >
+              {{ geneCuratorStatusMessage(invitedResult) }}
+            </p>
+            <div v-if="invitedResult.gene_curator_setup_url" class="space-y-2">
+              <p class="text-sm text-muted-foreground">Gene Curator set-password link:</p>
+              <div class="flex gap-2">
+                <Input
+                  :model-value="invitedResult.gene_curator_setup_url"
+                  readonly
+                  aria-label="Gene Curator set-password link"
+                  class="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  class="min-h-11 shrink-0"
+                  @click="copyGcSetupUrl"
+                >
+                  <Check v-if="copiedGcSetupUrl" class="size-4" aria-hidden="true" />
+                  <Copy v-else class="size-4" aria-hidden="true" />
+                  {{ copiedGcSetupUrl ? 'Copied' : 'Copy' }}
+                </Button>
+              </div>
             </div>
           </div>
+
           <DialogFooter>
             <Button type="button" class="min-h-11" @click="inviteOpen = false">Done</Button>
           </DialogFooter>
@@ -288,6 +333,43 @@
             </div>
           </fieldset>
 
+          <div class="space-y-2.5 rounded-md border border-border p-3">
+            <label
+              for="invite-provision-gc"
+              class="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground"
+            >
+              <input
+                id="invite-provision-gc"
+                v-model="inviteForm.provision_gene_curator"
+                type="checkbox"
+                class="size-4 shrink-0 rounded border-input accent-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              />
+              <span>Also create or link Gene Curator account</span>
+            </label>
+            <div v-if="inviteForm.provision_gene_curator" class="space-y-2 pl-6">
+              <div class="flex items-center gap-3">
+                <Label for="invite-gc-role" class="shrink-0 text-xs text-muted-foreground">
+                  Gene Curator role
+                </Label>
+                <select
+                  id="invite-gc-role"
+                  v-model="inviteForm.gene_curator_role"
+                  class="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <option value="reviewer">Reviewer</option>
+                  <option value="curator">Curator</option>
+                </select>
+              </div>
+              <p
+                v-if="!federationStatus.provisioning_enabled"
+                class="text-xs text-muted-foreground"
+              >
+                Server Gene Curator provisioning env vars are not set yet — invite will still create
+                the KGDB account.
+              </p>
+            </div>
+          </div>
+
           <p v-if="inviteError" role="alert" class="text-sm text-destructive">
             {{ inviteError }}
           </p>
@@ -327,6 +409,8 @@ import {
   extractReviewApiError,
   reviewsApi,
   type AdminReviewOverview,
+  type FederationStatus,
+  type GeneCuratorRole,
   type InviteReviewerResponse
 } from '@/api/reviews'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
@@ -355,6 +439,12 @@ import {
 } from '@/components/ui/table'
 
 const overview = ref<AdminReviewOverview | null>(null)
+const federationStatus = ref<FederationStatus>({
+  oauth_enabled: false,
+  provisioning_enabled: false,
+  comment_sync_enabled: false,
+  gene_curator_url: null
+})
 const loading = ref(true)
 const error = ref('')
 
@@ -366,20 +456,38 @@ const inviting = ref(false)
 const inviteError = ref('')
 const invitedResult = ref<InviteReviewerResponse | null>(null)
 const copiedInviteUrl = ref(false)
+const copiedGcSetupUrl = ref(false)
 
 const inviteForm = reactive({
   fullName: '',
   email: '',
   orcid: '',
   affiliation: '',
-  clinicalGroups: [] as string[]
+  clinicalGroups: [] as string[],
+  provision_gene_curator: false,
+  gene_curator_role: 'reviewer' as GeneCuratorRole
 })
+
+async function loadFederationStatus(): Promise<FederationStatus | null> {
+  try {
+    return (await reviewsApi.getFederationStatus()) ?? null
+  } catch {
+    return null
+  }
+}
 
 async function load() {
   loading.value = !overview.value
   error.value = ''
   try {
-    overview.value = await reviewsApi.getAdminOverview()
+    const [overviewRes, fedRes] = await Promise.all([
+      reviewsApi.getAdminOverview(),
+      loadFederationStatus()
+    ])
+    overview.value = overviewRes
+    if (fedRes) {
+      federationStatus.value = fedRes
+    }
   } catch (err) {
     if (!overview.value) {
       error.value = extractReviewApiError(err, 'Could not load expert review overview.')
@@ -421,10 +529,36 @@ function openInviteDialog() {
   inviteForm.orcid = ''
   inviteForm.affiliation = ''
   inviteForm.clinicalGroups = []
+  inviteForm.provision_gene_curator = false
+  inviteForm.gene_curator_role = 'reviewer'
   inviteError.value = ''
   invitedResult.value = null
   copiedInviteUrl.value = false
+  copiedGcSetupUrl.value = false
   inviteOpen.value = true
+}
+
+function geneCuratorStatusMessage(res: InviteReviewerResponse): string {
+  switch (res.gene_curator_status) {
+    case 'provisioned':
+      return 'Gene Curator account created & linked'
+    case 'linked_existing':
+      return 'Linked to existing Gene Curator account'
+    case 'already_member':
+      return 'Already a member in Gene Curator'
+    case 'not_configured':
+      return (
+        res.gene_curator_detail || 'Gene Curator provisioning is not configured on this server.'
+      )
+    case 'error':
+      return res.gene_curator_detail || 'Could not provision Gene Curator account.'
+    default:
+      return res.gene_curator_detail || res.gene_curator_status || ''
+  }
+}
+
+function isGeneCuratorIssue(status: string | null | undefined): boolean {
+  return status === 'not_configured' || status === 'error'
 }
 
 async function submitInvite() {
@@ -454,12 +588,19 @@ async function submitInvite() {
       email,
       orcid: orcid || null,
       affiliation: affiliation || null,
-      clinical_groups: [...inviteForm.clinicalGroups]
+      clinical_groups: [...inviteForm.clinicalGroups],
+      ...(inviteForm.provision_gene_curator
+        ? {
+            provision_gene_curator: true,
+            gene_curator_role: inviteForm.gene_curator_role
+          }
+        : {})
     })
     await load()
-    if (res.invite_url) {
+    if (res.invite_url || res.gene_curator_status || res.gene_curator_setup_url) {
       invitedResult.value = res
       copiedInviteUrl.value = false
+      copiedGcSetupUrl.value = false
     } else {
       inviteOpen.value = false
       toast.success(`Invitation sent to ${res.email}.`)
@@ -475,6 +616,12 @@ async function copyInviteUrl() {
   if (!invitedResult.value?.invite_url) return
   await navigator.clipboard?.writeText(invitedResult.value.invite_url)
   copiedInviteUrl.value = true
+}
+
+async function copyGcSetupUrl() {
+  if (!invitedResult.value?.gene_curator_setup_url) return
+  await navigator.clipboard?.writeText(invitedResult.value.gene_curator_setup_url)
+  copiedGcSetupUrl.value = true
 }
 
 onMounted(load)

@@ -1,0 +1,702 @@
+<script setup lang="ts">
+/** Internal threaded review discussion anchored to a curated association or evidence row. */
+import { computed, nextTick, ref, watch } from 'vue'
+import {
+  Check,
+  CheckCircle2,
+  CloudCheck,
+  Lock,
+  MessageSquare,
+  Pencil,
+  Reply,
+  RotateCcw,
+  X
+} from 'lucide-vue-next'
+import {
+  extractReviewApiError,
+  reviewsApi,
+  type ReviewCommentItem,
+  type ReviewCommentStatus
+} from '@/api/reviews'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+
+const props = withDefaults(
+  defineProps<{
+    associationId: number
+    associationLabel?: string
+    selectedAnchor?: string | null
+  }>(),
+  {
+    associationLabel: undefined,
+    selectedAnchor: null
+  }
+)
+
+const emit = defineEmits<{
+  'clear-anchor': []
+}>()
+
+const ANCHOR_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'General' },
+  { value: 'entity', label: 'Entity & MONDO' },
+  { value: 'evidence', label: 'Evidence rows' },
+  { value: 'classification', label: 'Classification' },
+  { value: 'kidney_phenotype', label: 'Kidney phenotype' },
+  { value: 'synopsis', label: 'Synopsis' }
+]
+
+const ANCHOR_LABELS: Record<string, string> = {
+  entity: 'Entity & MONDO',
+  evidence: 'Evidence rows',
+  classification: 'Classification',
+  kidney_phenotype: 'Kidney phenotype',
+  synopsis: 'Synopsis',
+  score_trace: 'Point breakdown'
+}
+
+const comments = ref<ReviewCommentItem[]>([])
+const loading = ref(false)
+const filter = ref<'all' | 'open'>('all')
+const errorMessage = ref<string | null>(null)
+
+const presetAnchor = ref('')
+const newBody = ref('')
+const postingNew = ref(false)
+const composerRef = ref<{ focus: () => void } | null>(null)
+
+const replyingToId = ref<number | null>(null)
+const replyBody = ref('')
+const postingReply = ref(false)
+
+const editingId = ref<number | null>(null)
+const editBody = ref('')
+const savingEditId = ref<number | null>(null)
+
+const togglingStatusId = ref<number | null>(null)
+
+let loadSeq = 0
+
+async function loadComments(associationId: number): Promise<void> {
+  if (typeof reviewsApi.listComments !== 'function') {
+    comments.value = []
+    return
+  }
+  const seq = ++loadSeq
+  loading.value = true
+  errorMessage.value = null
+  try {
+    const items = await reviewsApi.listComments(associationId)
+    if (seq !== loadSeq) return
+    comments.value = items
+  } catch (err: unknown) {
+    if (seq !== loadSeq) return
+    errorMessage.value = extractReviewApiError(err, 'Could not load internal review comments.')
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+watch(
+  () => props.associationId,
+  id => {
+    replyingToId.value = null
+    replyBody.value = ''
+    editingId.value = null
+    editBody.value = ''
+    void loadComments(id)
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.selectedAnchor,
+  anchor => {
+    if (anchor) {
+      void nextTick(() => composerRef.value?.focus())
+    }
+  }
+)
+
+interface CommentThread {
+  root: ReviewCommentItem
+  replies: ReviewCommentItem[]
+}
+
+const threads = computed<CommentThread[]>(() => {
+  const ids = new Set(comments.value.map(c => c.id))
+  const byParent = new Map<number, ReviewCommentItem[]>()
+  const roots: ReviewCommentItem[] = []
+
+  for (const item of comments.value) {
+    if (item.parent_id !== null && ids.has(item.parent_id)) {
+      const list = byParent.get(item.parent_id) ?? []
+      list.push(item)
+      byParent.set(item.parent_id, list)
+    } else {
+      roots.push(item)
+    }
+  }
+
+  return roots.map(root => ({
+    root,
+    replies: byParent.get(root.id) ?? []
+  }))
+})
+
+const visibleThreads = computed<CommentThread[]>(() => {
+  if (filter.value === 'all') return threads.value
+  return threads.value.filter(
+    t => t.root.status === 'open' || t.replies.some(r => r.status === 'open')
+  )
+})
+
+const openCount = computed(() => comments.value.filter(c => c.status === 'open').length)
+const resolvedCount = computed(() => comments.value.filter(c => c.status === 'resolved').length)
+
+const activeAnchor = computed<string | null>(() => {
+  if (props.selectedAnchor) return props.selectedAnchor
+  return presetAnchor.value || null
+})
+
+function formatRole(role: string): string {
+  if (!role) return ''
+  return role.charAt(0).toUpperCase() + role.slice(1)
+}
+
+function formatAnchor(path: string): { label: string; mono: boolean } {
+  const mapped = ANCHOR_LABELS[path]
+  if (mapped) return { label: mapped, mono: false }
+  return { label: path, mono: true }
+}
+
+function formatTimestamp(iso: string): string {
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return iso
+  const diffSec = Math.floor((Date.now() - ts) / 1000)
+  if (diffSec < 60 && diffSec >= 0) return 'just now'
+  if (diffSec < 3600 && diffSec >= 0) return `${Math.floor(diffSec / 60)}m ago`
+  if (diffSec < 86400 && diffSec >= 0) return `${Math.floor(diffSec / 3600)}h ago`
+  if (diffSec < 7 * 86400 && diffSec >= 0) return `${Math.floor(diffSec / 86400)}d ago`
+  return iso.slice(0, 10)
+}
+
+function replaceComment(updated: ReviewCommentItem): void {
+  const idx = comments.value.findIndex(c => c.id === updated.id)
+  if (idx !== -1) {
+    comments.value[idx] = updated
+  }
+}
+
+async function submitNewComment(): Promise<void> {
+  const body = newBody.value.trim()
+  if (!body || postingNew.value) return
+  postingNew.value = true
+  errorMessage.value = null
+  try {
+    const created = await reviewsApi.createComment(props.associationId, {
+      body,
+      anchor_path: activeAnchor.value
+    })
+    comments.value.push(created)
+    newBody.value = ''
+    if (props.selectedAnchor) {
+      emit('clear-anchor')
+    }
+  } catch (err: unknown) {
+    errorMessage.value = extractReviewApiError(err, 'Could not post comment. Please try again.')
+  } finally {
+    postingNew.value = false
+  }
+}
+
+function openReply(rootId: number): void {
+  editingId.value = null
+  replyingToId.value = rootId
+  replyBody.value = ''
+  errorMessage.value = null
+}
+
+function cancelReply(): void {
+  replyingToId.value = null
+  replyBody.value = ''
+}
+
+async function submitReply(parentId: number): Promise<void> {
+  const body = replyBody.value.trim()
+  if (!body || postingReply.value) return
+  postingReply.value = true
+  errorMessage.value = null
+  try {
+    const created = await reviewsApi.createComment(props.associationId, {
+      body,
+      parent_id: parentId
+    })
+    comments.value.push(created)
+    replyingToId.value = null
+    replyBody.value = ''
+  } catch (err: unknown) {
+    errorMessage.value = extractReviewApiError(err, 'Could not post reply. Please try again.')
+  } finally {
+    postingReply.value = false
+  }
+}
+
+function startEdit(comment: ReviewCommentItem): void {
+  replyingToId.value = null
+  editingId.value = comment.id
+  editBody.value = comment.body
+  errorMessage.value = null
+}
+
+function cancelEdit(): void {
+  editingId.value = null
+  editBody.value = ''
+}
+
+async function saveEdit(commentId: number): Promise<void> {
+  const body = editBody.value.trim()
+  if (!body || savingEditId.value !== null) return
+  savingEditId.value = commentId
+  errorMessage.value = null
+  try {
+    const updated = await reviewsApi.updateComment(commentId, { body })
+    replaceComment(updated)
+    editingId.value = null
+    editBody.value = ''
+  } catch (err: unknown) {
+    errorMessage.value = extractReviewApiError(err, 'Could not update comment. Please try again.')
+  } finally {
+    savingEditId.value = null
+  }
+}
+
+async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
+  if (togglingStatusId.value !== null) return
+  const nextStatus: ReviewCommentStatus = comment.status === 'open' ? 'resolved' : 'open'
+  togglingStatusId.value = comment.id
+  errorMessage.value = null
+  try {
+    const updated = await reviewsApi.updateComment(comment.id, { status: nextStatus })
+    replaceComment(updated)
+  } catch (err: unknown) {
+    errorMessage.value = extractReviewApiError(
+      err,
+      'Could not update comment status. Please try again.'
+    )
+  } finally {
+    togglingStatusId.value = null
+  }
+}
+</script>
+
+<template>
+  <Card data-testid="review-comments-card" class="gap-4">
+    <CardHeader class="space-y-2 pb-0">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <CardTitle tag="h3" class="inline-flex items-center gap-1.5 text-base">
+              <MessageSquare class="size-4 text-muted-foreground" aria-hidden="true" />
+              Internal review discussion
+            </CardTitle>
+            <Badge
+              variant="secondary"
+              class="gap-1 text-muted-foreground"
+              title="Internal comments are visible only to curators, reviewers, and admins and are never published."
+            >
+              <Lock class="size-3" aria-hidden="true" />
+              Internal only
+            </Badge>
+            <Badge variant="outline" class="tabular-nums text-muted-foreground">
+              {{ openCount }} open · {{ resolvedCount }} resolved
+            </Badge>
+          </div>
+          <p v-if="associationLabel" class="text-xs text-muted-foreground">
+            {{ associationLabel }}
+          </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Filter comments"
+          class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-xs"
+        >
+          <button
+            type="button"
+            :aria-pressed="filter === 'all'"
+            :class="[
+              'rounded-sm px-2.5 py-1 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              filter === 'all'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            ]"
+            @click="filter = 'all'"
+          >
+            All
+          </button>
+          <button
+            type="button"
+            :aria-pressed="filter === 'open'"
+            :class="[
+              'rounded-sm px-2.5 py-1 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              filter === 'open'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            ]"
+            @click="filter = 'open'"
+          >
+            Open
+          </button>
+        </div>
+      </div>
+    </CardHeader>
+
+    <CardContent class="space-y-4 text-sm">
+      <div
+        v-if="errorMessage"
+        role="alert"
+        class="rounded-md border border-danger/40 bg-danger-subtle px-3 py-2 text-xs text-danger"
+      >
+        {{ errorMessage }}
+      </div>
+
+      <p v-if="loading && !comments.length" class="text-xs text-muted-foreground">
+        Loading internal comments…
+      </p>
+
+      <p
+        v-else-if="!visibleThreads.length"
+        class="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-center text-xs text-muted-foreground"
+      >
+        {{
+          comments.length
+            ? 'No open comments for this association.'
+            : 'No internal comments yet. Click any evidence row or write a note below.'
+        }}
+      </p>
+
+      <ol v-else class="space-y-4">
+        <li
+          v-for="thread in visibleThreads"
+          :key="thread.root.id"
+          :data-testid="`comment-thread-${thread.root.id}`"
+          class="space-y-2.5 rounded-lg border border-border bg-card p-3"
+        >
+          <!-- Root comment -->
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="font-medium text-foreground">{{ thread.root.author_name }}</span>
+              <Badge variant="outline" class="text-muted-foreground">
+                {{ formatRole(thread.root.author_role) }}
+              </Badge>
+              <time
+                :datetime="thread.root.created_at"
+                :title="thread.root.created_at"
+                class="text-muted-foreground tabular-nums"
+              >
+                {{ formatTimestamp(thread.root.created_at) }}
+              </time>
+              <Badge
+                v-if="thread.root.anchor_path"
+                variant="secondary"
+                :class="[
+                  'text-foreground',
+                  formatAnchor(thread.root.anchor_path).mono ? 'font-mono' : ''
+                ]"
+              >
+                {{ formatAnchor(thread.root.anchor_path).label }}
+              </Badge>
+              <Badge
+                variant="outline"
+                :class="
+                  thread.root.status === 'resolved'
+                    ? 'border-success/30 bg-success-subtle text-success'
+                    : 'border-warning/30 bg-warning-subtle text-warning'
+                "
+              >
+                {{ thread.root.status === 'resolved' ? 'Resolved' : 'Open' }}
+              </Badge>
+              <span
+                v-if="thread.root.external_comment_id"
+                class="inline-flex items-center gap-1 text-muted-foreground"
+              >
+                <CloudCheck class="size-3.5" aria-hidden="true" />
+                Synced to Gene Curator
+              </span>
+            </div>
+
+            <div v-if="editingId === thread.root.id" class="space-y-2 pt-1">
+              <textarea
+                v-model="editBody"
+                rows="3"
+                aria-label="Edit comment"
+                class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+                @keydown.meta.enter.prevent="saveEdit(thread.root.id)"
+                @keydown.ctrl.enter.prevent="saveEdit(thread.root.id)"
+              />
+              <div class="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  :disabled="!editBody.trim() || savingEditId === thread.root.id"
+                  @click="saveEdit(thread.root.id)"
+                >
+                  <Check class="size-3.5" aria-hidden="true" />
+                  Save
+                </Button>
+                <Button type="button" variant="ghost" size="sm" @click="cancelEdit">Cancel</Button>
+              </div>
+            </div>
+
+            <p v-else class="whitespace-pre-line text-foreground [overflow-wrap:anywhere]">
+              {{ thread.root.body }}
+            </p>
+
+            <div
+              v-if="editingId !== thread.root.id"
+              class="flex flex-wrap items-center gap-1 pt-0.5"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                @click="openReply(thread.root.id)"
+              >
+                <Reply class="size-3.5" aria-hidden="true" />
+                Reply
+              </Button>
+              <Button
+                v-if="thread.root.can_edit"
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                @click="startEdit(thread.root)"
+              >
+                <Pencil class="size-3.5" aria-hidden="true" />
+                Edit
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                :disabled="togglingStatusId === thread.root.id"
+                @click="toggleStatus(thread.root)"
+              >
+                <CheckCircle2
+                  v-if="thread.root.status === 'open'"
+                  class="size-3.5"
+                  aria-hidden="true"
+                />
+                <RotateCcw v-else class="size-3.5" aria-hidden="true" />
+                {{ thread.root.status === 'open' ? 'Resolve' : 'Reopen' }}
+              </Button>
+            </div>
+          </div>
+
+          <!-- Nested replies -->
+          <ol v-if="thread.replies.length" class="space-y-2.5 border-l-2 border-border pl-3">
+            <li
+              v-for="reply in thread.replies"
+              :key="reply.id"
+              :data-testid="`comment-reply-${reply.id}`"
+              class="space-y-1.5"
+            >
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="font-medium text-foreground">{{ reply.author_name }}</span>
+                <Badge variant="outline" class="text-muted-foreground">
+                  {{ formatRole(reply.author_role) }}
+                </Badge>
+                <time
+                  :datetime="reply.created_at"
+                  :title="reply.created_at"
+                  class="text-muted-foreground tabular-nums"
+                >
+                  {{ formatTimestamp(reply.created_at) }}
+                </time>
+                <Badge
+                  v-if="reply.anchor_path"
+                  variant="secondary"
+                  :class="[
+                    'text-foreground',
+                    formatAnchor(reply.anchor_path).mono ? 'font-mono' : ''
+                  ]"
+                >
+                  {{ formatAnchor(reply.anchor_path).label }}
+                </Badge>
+                <Badge
+                  variant="outline"
+                  :class="
+                    reply.status === 'resolved'
+                      ? 'border-success/30 bg-success-subtle text-success'
+                      : 'border-warning/30 bg-warning-subtle text-warning'
+                  "
+                >
+                  {{ reply.status === 'resolved' ? 'Resolved' : 'Open' }}
+                </Badge>
+                <span
+                  v-if="reply.external_comment_id"
+                  class="inline-flex items-center gap-1 text-muted-foreground"
+                >
+                  <CloudCheck class="size-3.5" aria-hidden="true" />
+                  Synced to Gene Curator
+                </span>
+              </div>
+
+              <div v-if="editingId === reply.id" class="space-y-2 pt-1">
+                <textarea
+                  v-model="editBody"
+                  rows="2"
+                  aria-label="Edit reply"
+                  class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+                  @keydown.meta.enter.prevent="saveEdit(reply.id)"
+                  @keydown.ctrl.enter.prevent="saveEdit(reply.id)"
+                />
+                <div class="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    :disabled="!editBody.trim() || savingEditId === reply.id"
+                    @click="saveEdit(reply.id)"
+                  >
+                    <Check class="size-3.5" aria-hidden="true" />
+                    Save
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" @click="cancelEdit"
+                    >Cancel</Button
+                  >
+                </div>
+              </div>
+
+              <p v-else class="whitespace-pre-line text-foreground [overflow-wrap:anywhere]">
+                {{ reply.body }}
+              </p>
+
+              <div v-if="editingId !== reply.id" class="flex flex-wrap items-center gap-1">
+                <Button
+                  v-if="reply.can_edit"
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  @click="startEdit(reply)"
+                >
+                  <Pencil class="size-3.5" aria-hidden="true" />
+                  Edit
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  :disabled="togglingStatusId === reply.id"
+                  @click="toggleStatus(reply)"
+                >
+                  <CheckCircle2
+                    v-if="reply.status === 'open'"
+                    class="size-3.5"
+                    aria-hidden="true"
+                  />
+                  <RotateCcw v-else class="size-3.5" aria-hidden="true" />
+                  {{ reply.status === 'open' ? 'Resolve' : 'Reopen' }}
+                </Button>
+              </div>
+            </li>
+          </ol>
+
+          <!-- Inline reply composer -->
+          <div
+            v-if="replyingToId === thread.root.id"
+            class="space-y-2 border-l-2 border-border pl-3 pt-1"
+          >
+            <textarea
+              v-model="replyBody"
+              rows="2"
+              aria-label="Reply to comment"
+              placeholder="Write a reply..."
+              class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+              @keydown.meta.enter.prevent="submitReply(thread.root.id)"
+              @keydown.ctrl.enter.prevent="submitReply(thread.root.id)"
+            />
+            <div class="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                :disabled="!replyBody.trim() || postingReply"
+                @click="submitReply(thread.root.id)"
+              >
+                Post reply
+              </Button>
+              <Button type="button" variant="ghost" size="sm" @click="cancelReply">Cancel</Button>
+            </div>
+          </div>
+        </li>
+      </ol>
+
+      <!-- Bottom new-comment composer -->
+      <form class="space-y-2.5 border-t border-border pt-3" @submit.prevent="submitNewComment">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <template v-if="selectedAnchor">
+            <span
+              data-testid="selected-anchor-pill"
+              class="inline-flex items-center gap-1.5 rounded-full border border-info/30 bg-info-subtle px-2.5 py-0.5 text-xs font-medium text-info"
+            >
+              <span>
+                Anchored to:
+                <span :class="formatAnchor(selectedAnchor).mono ? 'font-mono' : ''">
+                  {{ selectedAnchor }}
+                </span>
+              </span>
+              <button
+                type="button"
+                aria-label="Clear anchor"
+                class="rounded-full p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                @click="emit('clear-anchor')"
+              >
+                <X class="size-3" aria-hidden="true" />
+              </button>
+            </span>
+          </template>
+          <template v-else>
+            <label for="review-comment-anchor" class="font-medium text-muted-foreground">
+              Anchor
+            </label>
+            <select
+              id="review-comment-anchor"
+              v-model="presetAnchor"
+              class="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <option v-for="opt in ANCHOR_OPTIONS" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+          </template>
+        </div>
+
+        <textarea
+          ref="composerRef"
+          v-model="newBody"
+          rows="3"
+          aria-label="New internal review comment"
+          placeholder="Add an internal note or question for curators and reviewers..."
+          class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+          @keydown.meta.enter.prevent="submitNewComment"
+          @keydown.ctrl.enter.prevent="submitNewComment"
+        />
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs text-muted-foreground">
+            Visible to curators and reviewers only · never shown publicly
+          </p>
+          <Button type="submit" size="sm" :disabled="!newBody.trim() || postingNew">
+            Post comment
+          </Button>
+        </div>
+      </form>
+    </CardContent>
+  </Card>
+</template>
