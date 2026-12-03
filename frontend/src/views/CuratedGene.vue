@@ -1,6 +1,6 @@
 <template>
   <!-- One gene's expert-reviewed associations, without the rest of the gene page -->
-  <div :class="PAGE_CONTAINER">
+  <div :class="isReviewMode ? REVIEW_PAGE_CONTAINER : PAGE_CONTAINER">
     <PageHeader :title="symbol" :description="pageDescription">
       <template #breadcrumb>
         <Breadcrumb>
@@ -29,7 +29,9 @@
           <Button
             variant="outline"
             size="sm"
-            :aria-label="copied === 'link' ? 'Link copied' : 'Copy link to this page'"
+            :aria-label="
+              copied === 'link' ? 'Copied link to this page' : 'Share — copy link to this page'
+            "
             @click="copy(shareUrl, 'link', 'Link copied')"
           >
             <Check v-if="copied === 'link'" aria-hidden="true" />
@@ -101,7 +103,7 @@
     >
       <div
         v-if="isReviewMode && activeAssociation"
-        class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
+        class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px]"
       >
         <div class="space-y-6">
           <GeneCuratedAssociations
@@ -203,6 +205,7 @@ const exportAs = (kind: 'json' | 'csv') => {
 }
 
 const LINK = 'text-primary underline-offset-4 hover:underline'
+const REVIEW_PAGE_CONTAINER = 'mx-auto w-full max-w-[90rem] px-4 py-6 sm:px-6 lg:px-8'
 const records = ref<Association[]>([])
 const noAssociation = ref<NoAssociationAssessment | null>(null)
 // For the score line only; a failed gene lookup just hides it

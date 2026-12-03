@@ -72,18 +72,25 @@
       <section
         v-if="!records.length && noAssociation"
         data-testid="gda-no-association"
-        class="space-y-2"
+        class="@container space-y-3"
       >
         <h3 class="font-semibold">No primary kidney gene–disease association (curated)</h3>
         <ReviewChip :record="noAssociation" />
-        <div class="grid gap-4 lg:grid-cols-2">
-          <div class="space-y-2">
-            <p class="max-w-prose whitespace-pre-line [overflow-wrap:anywhere]">
+        <div
+          :class="[
+            'grid gap-4',
+            noAssociation.non_kidney_entities.length || noAssociation.sources_checked.length
+              ? '@[48rem]:grid-cols-2'
+              : ''
+          ]"
+        >
+          <div class="space-y-2.5">
+            <p class="max-w-[75ch] leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">
               {{ noAssociation.rationale }}
             </p>
             <p
               v-if="noAssociation.evidence_summary"
-              class="max-w-prose whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]"
+              class="max-w-[75ch] leading-relaxed whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]"
             >
               {{ noAssociation.evidence_summary }}
             </p>
@@ -157,7 +164,7 @@
             v-for="r in group.records"
             :id="`gda-${r.id}`"
             :key="r.id"
-            class="scroll-mt-24 space-y-2 py-3 first:pt-0 last:pb-0"
+            class="@container scroll-mt-24 space-y-3 py-4 first:pt-0 last:pb-0"
           >
             <!-- The disease names the entity; its class and inheritance follow -->
             <h4 class="font-semibold [overflow-wrap:anywhere]">
@@ -207,33 +214,39 @@
                 >: shared evidence, count it once
               </template>
             </p>
-            <!-- Summary and provenance beside diagnostics on wide screens, like the table details -->
-            <div class="grid gap-4 lg:grid-cols-2">
-              <div class="space-y-2">
-                <div v-if="r.evidence_summary" class="space-y-1">
-                  <p class="text-xs font-medium text-muted-foreground">Synopsis</p>
-                  <p class="max-w-prose whitespace-pre-line [overflow-wrap:anywhere]">
-                    {{ r.evidence_summary }}
-                  </p>
-                </div>
-                <AssociationProvenance :record="r" :show-moi="false">
-                  <template v-if="r.citations.length">
-                    <dt class="text-muted-foreground">Citations</dt>
-                    <dd>
-                      <OntologyTermList
-                        :terms="r.citations.map(id => ({ id }))"
-                        source="PubMed"
-                        :max="6"
-                      />
-                    </dd>
-                  </template>
-                  <template v-if="r.published_at">
-                    <dt class="text-muted-foreground">Published</dt>
-                    <dd class="tabular-nums">{{ r.published_at.slice(0, 10) }}</dd>
-                  </template>
-                </AssociationProvenance>
-              </div>
-              <AssociationDiagnostics :diagnostics="r.diagnostics" heading="h5" />
+            <!-- Synopsis spans full readable width (65-75ch); provenance sits beside diagnostics only when diagnostics exist -->
+            <div v-if="r.evidence_summary" class="space-y-1.5">
+              <p class="text-xs font-medium text-muted-foreground">Synopsis</p>
+              <p
+                class="w-full max-w-[75ch] leading-relaxed whitespace-pre-line text-foreground [overflow-wrap:anywhere]"
+              >
+                {{ r.evidence_summary }}
+              </p>
+            </div>
+            <div
+              :class="['grid gap-4', hasDiagnostics(r.diagnostics) ? '@[48rem]:grid-cols-2' : '']"
+            >
+              <AssociationProvenance :record="r" :show-moi="false">
+                <template v-if="r.citations.length">
+                  <dt class="text-muted-foreground">Citations</dt>
+                  <dd>
+                    <OntologyTermList
+                      :terms="r.citations.map(id => ({ id }))"
+                      source="PubMed"
+                      :max="6"
+                    />
+                  </dd>
+                </template>
+                <template v-if="r.published_at">
+                  <dt class="text-muted-foreground">Published</dt>
+                  <dd class="tabular-nums">{{ r.published_at.slice(0, 10) }}</dd>
+                </template>
+              </AssociationProvenance>
+              <AssociationDiagnostics
+                v-if="hasDiagnostics(r.diagnostics)"
+                :diagnostics="r.diagnostics"
+                heading="h5"
+              />
             </div>
             <AssociationEvidence
               :record="r"
@@ -316,6 +329,16 @@ const LINK =
   'rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
 const typeOf = (r: Association) => r.relationship_type ?? 'mendelian'
 const isRisk = (r: Association) => typeOf(r) === 'susceptibility'
+
+function hasDiagnostics(d: Association['diagnostics']): boolean {
+  if (!d) return false
+  return Boolean(
+    d.recommended_transcript ||
+    d.detectability?.length ||
+    d.detectability_note ||
+    d.resources?.length
+  )
+}
 
 function lumpingChip(r: Association): { label: string; tooltip: string } | null {
   const raw = r.evidence_data?.lumping_splitting

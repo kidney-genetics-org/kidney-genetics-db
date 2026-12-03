@@ -179,7 +179,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
 <template>
   <aside
     aria-label="Your review"
-    class="space-y-5 rounded-xl border border-border bg-card p-5 lg:sticky lg:top-18"
+    class="space-y-5 rounded-xl border border-border bg-card p-5 lg:sticky lg:top-18 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
   >
     <div class="space-y-1">
       <div class="flex flex-wrap items-baseline justify-between gap-2">

@@ -121,7 +121,7 @@ describe('CuratedGene', () => {
       meta: { total: 1, limit: 100, offset: 0 }
     })
     const w = await mountFor('CLDN10')
-    expect(w.find('button[aria-label="Copy link to this page"]').exists()).toBe(true)
+    expect(w.find('button[aria-label="Share — copy link to this page"]').exists()).toBe(true)
     const exp = w.find('button[aria-label="Export curated associations"]')
     expect(exp.exists()).toBe(true)
     expect(exp.attributes('disabled')).toBeUndefined()

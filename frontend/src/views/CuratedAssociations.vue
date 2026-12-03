@@ -458,7 +458,9 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
               <Button
                 variant="outline"
                 size="sm"
-                :aria-label="copied === 'link' ? 'Link copied' : 'Copy link to this page'"
+                :aria-label="
+                  copied === 'link' ? 'Copied link to this page' : 'Share — copy link to this page'
+                "
                 @click="copy(shareUrl(), 'link', 'Link copied')"
               >
                 <Check v-if="copied === 'link'" aria-hidden="true" />

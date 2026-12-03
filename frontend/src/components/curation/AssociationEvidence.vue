@@ -419,7 +419,7 @@ function formatCell(val: unknown): string {
         </div>
         <p
           v-if="lumpingSplitting.rationale"
-          class="max-w-prose whitespace-pre-line text-foreground [overflow-wrap:anywhere]"
+          class="max-w-[75ch] leading-relaxed whitespace-pre-line text-foreground [overflow-wrap:anywhere]"
         >
           {{ lumpingSplitting.rationale }}
         </p>
@@ -633,7 +633,9 @@ function formatCell(val: unknown): string {
       <dl v-if="notes.length" class="space-y-2 text-xs">
         <div v-for="note in notes" :key="note.label" class="space-y-0.5">
           <dt class="font-medium text-muted-foreground">{{ note.label }}</dt>
-          <dd class="max-w-prose whitespace-pre-line text-foreground">{{ note.value }}</dd>
+          <dd class="max-w-[75ch] leading-relaxed whitespace-pre-line text-foreground">
+            {{ note.value }}
+          </dd>
         </div>
       </dl>
     </div>
