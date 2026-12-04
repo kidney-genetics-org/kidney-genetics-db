@@ -48,54 +48,69 @@
 
         <Card class="mb-6">
           <CardHeader>
-            <CardTitle tag="h2" class="text-base font-semibold">Needs attention</CardTitle>
+            <CardTitle tag="h2" class="flex items-center gap-2 text-base font-semibold">
+              <span>Needs attention</span>
+              <span
+                data-testid="needs-attention-count"
+                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground tabular-nums"
+              >
+                {{ overview.needs_attention.length }}
+              </span>
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <p v-if="overview.needs_attention.length === 0" class="text-sm text-muted-foreground">
               No records need attention right now.
             </p>
-            <ul v-else class="space-y-2.5 text-sm">
+            <ul v-else class="divide-y divide-border text-sm">
               <li
                 v-for="item in overview.needs_attention"
                 :key="item.association_id"
-                class="flex flex-wrap items-center gap-x-2 gap-y-1.5"
+                class="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
               >
-                <ReviewChip :record="item" />
-                <span class="font-semibold text-foreground">{{ item.gene_symbol }}</span>
-                <span class="text-muted-foreground" aria-hidden="true">·</span>
-                <OntologyTerm :id="item.disease_id" :name="item.disease_name" />
-                <template v-if="item.score !== null && item.score !== undefined">
-                  <span class="text-muted-foreground" aria-hidden="true">·</span>
-                  <span class="tabular-nums text-foreground">score {{ item.score }}</span>
-                </template>
-                <template v-if="item.reviewer_name">
-                  <span class="text-muted-foreground" aria-hidden="true">·</span>
-                  <span class="text-foreground">comment from {{ item.reviewer_name }}</span>
-                </template>
-                <span
-                  v-if="item.comment"
-                  :title="item.comment"
-                  class="max-w-md truncate text-muted-foreground"
-                >
-                  “{{ item.comment }}”
-                </span>
-                <RouterLink
-                  :to="`/curation/associations/${item.gene_symbol}`"
-                  class="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  Open record
-                </RouterLink>
-                <a
-                  v-if="isPublicUrl(item.external_url)"
-                  :href="item.external_url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="inline-flex items-center gap-1 rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  Recurate in Gene Curator
-                  <ExternalLink class="size-3" aria-hidden="true" />
-                  <span class="sr-only">(opens in a new tab)</span>
-                </a>
+                <div class="min-w-0 space-y-1">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <ReviewChip :record="item" />
+                    <span class="font-semibold text-foreground">{{ item.gene_symbol }}</span>
+                    <span class="text-muted-foreground" aria-hidden="true">·</span>
+                    <OntologyTerm :id="item.disease_id" :name="item.disease_name" />
+                    <template v-if="item.score !== null && item.score !== undefined">
+                      <span class="text-muted-foreground" aria-hidden="true">·</span>
+                      <span class="tabular-nums text-muted-foreground">score {{ item.score }}</span>
+                    </template>
+                    <template v-if="item.reviewer_name">
+                      <span class="text-muted-foreground" aria-hidden="true">·</span>
+                      <span class="text-muted-foreground"
+                        >comment from {{ item.reviewer_name }}</span
+                      >
+                    </template>
+                  </div>
+                  <p
+                    v-if="item.comment"
+                    :title="item.comment"
+                    class="max-w-[70ch] truncate text-xs text-muted-foreground"
+                  >
+                    “{{ item.comment }}”
+                  </p>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                  <Button variant="outline" size="sm" as-child>
+                    <RouterLink :to="`/curation/associations/${item.gene_symbol}`">
+                      Open record
+                    </RouterLink>
+                  </Button>
+                  <a
+                    v-if="isPublicUrl(item.external_url)"
+                    :href="item.external_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    Recurate in Gene Curator
+                    <ExternalLink class="size-3" aria-hidden="true" />
+                    <span class="sr-only">(opens in a new tab)</span>
+                  </a>
+                </div>
               </li>
             </ul>
           </CardContent>
@@ -133,7 +148,9 @@
                     {{ CLINICAL_GROUP_LABELS[row.clinical_group] ?? row.clinical_group }}
                   </TableCell>
                   <TableCell class="whitespace-normal">
-                    <span v-if="row.reviewers.length > 0">{{ row.reviewers.join(', ') }}</span>
+                    <span v-if="row.reviewers.length > 0">{{
+                      uniqueReviewers(row.reviewers).join(', ')
+                    }}</span>
                     <span v-else class="text-muted-foreground">None invited</span>
                   </TableCell>
                   <TableCell class="text-right tabular-nums">{{ row.records }}</TableCell>
@@ -370,7 +387,7 @@
             </div>
           </div>
 
-          <p v-if="inviteError" role="alert" class="text-sm text-destructive">
+          <p v-if="inviteError" role="alert" class="text-sm text-danger">
             {{ inviteError }}
           </p>
 
@@ -512,6 +529,10 @@ async function assignBatch(clinicalGroup: string) {
   } finally {
     assigningGroup.value = null
   }
+}
+
+function uniqueReviewers(reviewers: string[]): string[] {
+  return [...new Set(reviewers)]
 }
 
 function toggleGroup(groupKey: string) {

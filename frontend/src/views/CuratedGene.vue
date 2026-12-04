@@ -1,6 +1,6 @@
 <template>
   <!-- One gene's expert-reviewed associations, without the rest of the gene page -->
-  <div :class="isReviewMode ? REVIEW_PAGE_CONTAINER : PAGE_CONTAINER">
+  <div :class="PAGE_CONTAINER">
     <PageHeader :title="symbol" :description="pageDescription">
       <template #breadcrumb>
         <Breadcrumb>
@@ -109,7 +109,7 @@
     >
       <div
         v-if="isReviewMode && activeAssociation"
-        class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px]"
+        class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
       >
         <div class="space-y-6">
           <nav
@@ -124,13 +124,14 @@
               Synopsis
             </a>
             <a
-              href="#lumping-splitting"
+              v-if="hasActiveEvidenceData"
+              :href="`#lumping-splitting-${activeAssociation.id}`"
               class="rounded-md px-2 py-1 font-medium text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               Lumping &amp; splitting
             </a>
             <a
-              href="#evidence-rows"
+              :href="`#evidence-rows-${activeAssociation.id}`"
               class="rounded-md px-2 py-1 font-medium text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               Evidence rows
@@ -142,9 +143,18 @@
             >
               Internal discussion
             </a>
+            <a
+              href="#review-panel"
+              class="rounded-md px-2 py-1 font-medium text-primary transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:hidden"
+            >
+              Your review
+            </a>
           </nav>
           <GeneCuratedAssociations
-            :records="records"
+            :records="sortedRecords"
+            :active-association-id="
+              sortedRecords.length > 1 ? (activeAssociation?.id ?? null) : null
+            "
             :no-association="noAssociation"
             :commentable="canComment"
             standalone
@@ -166,8 +176,10 @@
           </div>
         </div>
         <ReviewPanel
+          id="review-panel"
+          class="scroll-mt-24"
           :association="activeAssociation"
-          :associations="records"
+          :associations="sortedRecords"
           :existing-review="reviewContext?.reviews_by_association[activeAssociation.id] ?? null"
           :assignment-state="reviewContext?.assignment_state ?? null"
           :batch-position="reviewContext?.batch_position ?? null"
@@ -180,7 +192,7 @@
       </div>
       <div v-else class="space-y-6">
         <GeneCuratedAssociations
-          :records="records"
+          :records="sortedRecords"
           :no-association="noAssociation"
           :commentable="canComment"
           standalone
@@ -217,7 +229,13 @@ import {
   Share2
 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
-import { curationApi, type Association, type NoAssociationAssessment } from '@/api/curation'
+import {
+  curationApi,
+  RELATIONSHIP_TYPES,
+  strengthsFor,
+  type Association,
+  type NoAssociationAssessment
+} from '@/api/curation'
 import { geneApi } from '@/api/genes'
 import { reviewsApi, type GeneReviewContext, type SubmittedReviewResponse } from '@/api/reviews'
 import ReportCurationDialog from '@/components/curation/ReportCurationDialog.vue'
@@ -261,7 +279,6 @@ const exportAs = (kind: 'json' | 'csv') => {
 }
 
 const LINK = 'text-primary underline-offset-4 hover:underline'
-const REVIEW_PAGE_CONTAINER = 'mx-auto w-full max-w-[90rem] px-4 py-6 sm:px-6 lg:px-8'
 const records = ref<Association[]>([])
 const noAssociation = ref<NoAssociationAssessment | null>(null)
 // For the score line only; a failed gene lookup just hides it
@@ -279,20 +296,38 @@ const canComment = computed(() =>
   ['reviewer', 'curator', 'admin'].includes(authStore.user?.role ?? '')
 )
 
+const typeOf = (r: Association) => r.relationship_type ?? 'mendelian'
+
+// Same comparator as GeneCuratedAssociations so left cards and right ReviewPanel tabs match 1-to-1
+const sortedRecords = computed(() =>
+  [...records.value].sort(
+    (a, b) =>
+      RELATIONSHIP_TYPES.indexOf(typeOf(a)) - RELATIONSHIP_TYPES.indexOf(typeOf(b)) ||
+      strengthsFor(typeOf(a)).indexOf(a.evidence_strength) -
+        strengthsFor(typeOf(b)).indexOf(b.evidence_strength) ||
+      a.disease_name.localeCompare(b.disease_name)
+  )
+)
+
 const activeAssociation = computed<Association | null>(() => {
-  if (!records.value.length) return null
+  if (!sortedRecords.value.length) return null
   if (selectedAssociationId.value !== null) {
-    const selected = records.value.find(r => r.id === selectedAssociationId.value)
+    const selected = sortedRecords.value.find(r => r.id === selectedAssociationId.value)
     if (selected) return selected
   }
   return (
-    records.value.find(
+    sortedRecords.value.find(
       r => r.approval_kind === 'ai' && !r.human_reviewed_at && r.review_state === 'in_review'
     ) ??
-    records.value.find(r => r.approval_kind === 'ai' && !r.human_reviewed_at) ??
-    records.value[0] ??
+    sortedRecords.value.find(r => r.approval_kind === 'ai' && !r.human_reviewed_at) ??
+    sortedRecords.value[0] ??
     null
   )
+})
+
+const hasActiveEvidenceData = computed(() => {
+  const ed = activeAssociation.value?.evidence_data
+  return Boolean(ed && typeof ed === 'object' && Object.keys(ed).length > 0)
 })
 
 const isReviewMode = computed(() =>

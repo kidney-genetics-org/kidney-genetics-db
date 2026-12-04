@@ -19,6 +19,7 @@ import {
 import ReviewChip from '@/components/curation/ReviewChip.vue'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
   association: Association
@@ -54,6 +55,25 @@ const emptyChecks = (): ReviewChecks => ({
   summary: false
 })
 
+const authStore = useAuthStore()
+
+const publicCreditLabel = computed(() => {
+  const user = authStore.user
+  if (user?.display_consent) {
+    const name = user.full_name || user.username
+    return `On (${name}${user.orcid ? ` · ${user.orcid}` : ''})`
+  }
+  return 'Off (anonymous)'
+})
+
+interface ReviewDraft {
+  checks: ReviewChecks
+  score: number | null
+  comment: string
+}
+
+const drafts = new Map<number, ReviewDraft>()
+
 const checks = reactive<ReviewChecks>(emptyChecks())
 const score = ref<number | null>(null)
 const comment = ref('')
@@ -68,12 +88,39 @@ const scoreButtons = ref<Array<Focusable | null>>([])
 
 let openedAt = Date.now()
 
+function hasDraftInput(): boolean {
+  return (
+    score.value !== null ||
+    comment.value.length > 0 ||
+    REVIEW_CHECK_ITEMS.some(item => checks[item.key])
+  )
+}
+
 watch(
   () => props.association.id,
-  () => {
-    Object.assign(checks, emptyChecks())
-    score.value = null
-    comment.value = ''
+  (newId, oldId) => {
+    if (oldId !== undefined && oldId !== newId) {
+      if (hasDraftInput()) {
+        drafts.set(oldId, {
+          checks: { ...checks },
+          score: score.value,
+          comment: comment.value
+        })
+      } else {
+        drafts.delete(oldId)
+      }
+    }
+
+    const saved = drafts.get(newId)
+    if (saved) {
+      Object.assign(checks, saved.checks)
+      score.value = saved.score
+      comment.value = saved.comment
+    } else {
+      Object.assign(checks, emptyChecks())
+      score.value = null
+      comment.value = ''
+    }
     errorMessage.value = null
     isConflict.value = false
     openedAt = Date.now()
@@ -174,6 +221,10 @@ async function submit(decision: ReviewDecision): Promise<void> {
       comment: comment.value.trim() || null,
       time_spent_seconds: timeSpentSeconds
     })
+    drafts.delete(props.association.id)
+    Object.assign(checks, emptyChecks())
+    score.value = null
+    comment.value = ''
     emit('submitted', response)
   } catch (err: unknown) {
     const apiErr = err as {
@@ -197,8 +248,9 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
 <template>
   <aside
+    id="review-panel"
     aria-label="Your review"
-    class="space-y-5 rounded-xl border border-border bg-card p-5 lg:sticky lg:top-18 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
+    class="scroll-mt-20 space-y-3.5 rounded-xl border border-border bg-card p-4 lg:sticky lg:top-18 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
   >
     <div class="space-y-1">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -352,7 +404,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
               <button
                 type="button"
                 :aria-label="`Help: ${item.label}`"
-                class="mt-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                class="-mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
                 <HelpCircle class="size-3.5" aria-hidden="true" />
               </button>
@@ -363,8 +415,16 @@ async function submit(decision: ReviewDecision): Promise<void> {
       </fieldset>
 
       <fieldset class="m-0 space-y-2 border-0 p-0">
-        <legend class="mb-2 text-sm font-semibold">Agreement with the AI record</legend>
-        <div role="radiogroup" aria-label="Agreement from 0 to 10" class="grid grid-cols-11 gap-1">
+        <legend class="sr-only">Agreement with the AI record</legend>
+        <div class="flex items-baseline justify-between gap-2">
+          <span aria-hidden="true" class="text-sm font-semibold">Agreement with the AI record</span>
+          <span class="text-xs font-medium text-primary tabular-nums">7+ release</span>
+        </div>
+        <div
+          role="radiogroup"
+          aria-label="Agreement from 0 to 10"
+          class="grid grid-cols-6 gap-1.5 sm:grid-cols-11 sm:gap-1"
+        >
           <button
             v-for="n in SCORES"
             :key="n"
@@ -374,10 +434,12 @@ async function submit(decision: ReviewDecision): Promise<void> {
             :aria-checked="score === n ? 'true' : 'false'"
             :tabindex="score === n || (score === null && n === 0) ? 0 : -1"
             :class="[
-              'h-9 rounded-md border text-sm font-medium tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+              'h-10 rounded-md border text-sm font-medium tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:h-9',
               score === n
                 ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-input bg-card text-foreground hover:bg-muted'
+                : n >= 7
+                  ? 'border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/20 hover:bg-primary/15'
+                  : 'border-input bg-card text-foreground hover:bg-muted'
             ]"
             @click="selectScore(n)"
             @keydown="onScoreKeydown($event, n)"
@@ -416,61 +478,84 @@ async function submit(decision: ReviewDecision): Promise<void> {
           placeholder="Name the evidence row or sentence you mean"
           class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
         />
-      </div>
-
-      <div
-        v-if="errorMessage"
-        role="alert"
-        class="space-y-2 rounded-md border border-danger/40 bg-danger-subtle px-3 py-2 text-sm text-danger"
-      >
-        <p>{{ errorMessage }}</p>
-        <Button v-if="isConflict" type="button" variant="outline" size="sm" @click="emit('reload')">
-          Reload record
-        </Button>
-      </div>
-
-      <div class="space-y-2">
-        <h3 class="text-sm font-semibold">Decision</h3>
-        <Button
-          type="button"
-          class="min-h-11 w-full"
-          :disabled="!canRelease || submitting"
-          @click="submit('release')"
-        >
-          <CircleCheck class="size-4" aria-hidden="true" />
-          {{ canRelease ? 'Release' : 'Release (needs 7 or more)' }}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          class="min-h-11 w-full"
-          :disabled="submitting"
-          @click="submit('release_minor_edits')"
-        >
-          Release after minor edits
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          class="min-h-11 w-full border-warning/40 text-warning hover:bg-warning-subtle hover:text-warning"
-          :disabled="submitting"
-          @click="submit('do_not_release')"
-        >
-          <MessageSquare class="size-4" aria-hidden="true" />
-          Do not release: discuss
-        </Button>
         <p class="text-xs text-muted-foreground">
           Anything but Release needs a comment. Do not release marks the record as under expert
           discussion.
         </p>
-        <button
-          type="button"
-          class="min-h-11 w-full cursor-pointer rounded-md text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="submitting"
-          @click="submit('outside_expertise')"
+      </div>
+
+      <div
+        data-testid="review-decision-footer"
+        class="sticky bottom-0 z-10 -mx-4 -mb-4 mt-3 space-y-2 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-xs"
+      >
+        <div
+          v-if="errorMessage"
+          role="alert"
+          class="space-y-2 rounded-md border border-danger/40 bg-danger-subtle px-3 py-2 text-sm text-danger"
         >
-          Outside my expertise
-        </button>
+          <p>{{ errorMessage }}</p>
+          <Button
+            v-if="isConflict"
+            type="button"
+            variant="outline"
+            size="sm"
+            @click="emit('reload')"
+          >
+            Reload record
+          </Button>
+        </div>
+
+        <p data-testid="review-privacy-credit" class="text-xs leading-snug text-muted-foreground">
+          Score &amp; comments stay internal · Public credit:
+          <span class="font-medium text-foreground">{{ publicCreditLabel }}</span>
+          ·
+          <RouterLink
+            to="/profile"
+            class="rounded-sm underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            Change
+          </RouterLink>
+        </p>
+
+        <h3 class="sr-only">Decision</h3>
+        <div class="space-y-1.5">
+          <Button
+            type="button"
+            class="min-h-11 w-full lg:min-h-10"
+            :disabled="!canRelease || submitting"
+            @click="submit('release')"
+          >
+            <CircleCheck class="size-4" aria-hidden="true" />
+            {{ canRelease ? 'Release' : 'Release (needs 7 or more)' }}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11 w-full lg:min-h-10"
+            :disabled="submitting"
+            @click="submit('release_minor_edits')"
+          >
+            Release after minor edits
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11 w-full border-warning/40 text-warning hover:bg-warning-subtle hover:text-warning lg:min-h-10"
+            :disabled="submitting"
+            @click="submit('do_not_release')"
+          >
+            <MessageSquare class="size-4" aria-hidden="true" />
+            Do not release: discuss
+          </Button>
+          <button
+            type="button"
+            class="min-h-10 w-full cursor-pointer rounded-md text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-8"
+            :disabled="submitting"
+            @click="submit('outside_expertise')"
+          >
+            Outside my expertise
+          </button>
+        </div>
       </div>
     </template>
   </aside>

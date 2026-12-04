@@ -87,7 +87,8 @@ describe('ReviewerGuide view', () => {
     expect(w.find('h1').text()).toBe('Reviewer guide')
     expect(w.find('a[href="/curation/associations"]').text()).toBe('Curated Associations')
     expect(w.find('a[href="/login"]').text()).toContain('Sign in')
-    expect(w.find('a[href="/tutorials"]').text()).toContain('Video tutorials')
+    // Video tutorials header button hidden when no video manifest is loaded
+    expect(w.find('a[href="/tutorials"]').exists()).toBe(false)
 
     // Section 1: 5-minute quick start
     const quickStartSteps = w.findAll('section#quick-start ol li')
@@ -96,9 +97,10 @@ describe('ReviewerGuide view', () => {
     expect(w.find('section#quick-start').text()).toContain('ORCID')
     expect(w.find('section#quick-start').text()).toContain('10-gene batch')
 
-    // Section 2: Decision matrix with all 4 decisions
+    // Section 2: Decision matrix with all 4 decisions (desktop table + mobile cards)
     const decisionRows = w.findAll('[data-testid="decision-row"]')
     expect(decisionRows).toHaveLength(4)
+    expect(w.findAll('[data-testid="decision-card"]')).toHaveLength(4)
     const matrixText = w.find('section#decision-matrix').text()
     expect(matrixText).toContain('Release')
     expect(matrixText).toContain('Release after minor edits')
@@ -119,8 +121,10 @@ describe('ReviewerGuide view', () => {
     expect(lsText).toContain('HNF1B')
     expect(lsText).toContain('TMEM67')
     expect(lsText).toContain('APOL1')
+    expect(lsText).toContain('Phenotypic spectrum lumping (HNF1B and TMEM67): HNF1B-related')
     expect(lsText).toContain('Lumping & splitting (precuration)')
     expect(lsText).toContain('Open precuration')
+    expect(lsText).not.toContain('↗')
 
     // Section 4: 0–10 agreement score anchors synced directly from SCORE_ANCHORS
     const anchorRows = w.findAll('[data-testid="score-anchor-row"]')
@@ -128,6 +132,8 @@ describe('ReviewerGuide view', () => {
     SCORE_ANCHORS.forEach((anchor, idx) => {
       expect(anchorRows[idx]!.text()).toContain(String(idx))
       expect(anchorRows[idx]!.text()).toContain(anchor)
+      expect(anchorRows[idx]!.text()).toContain(idx >= 7 ? 'Yes (≥ 7)' : 'No')
+      expect(anchorRows[idx]!.text()).not.toContain('No (edits or discuss)')
     })
 
     // Section 5: Privacy, credit & Gene Curator handoff
@@ -185,6 +191,7 @@ describe('ReviewerGuide view', () => {
     }
 
     const w = await mountGuide()
+    expect(w.find('a[href="/tutorials"]').text()).toContain('Video tutorials')
     const videoSection = w.get('[data-testid="guide-videos"]')
     expect(videoSection.text()).toContain('Expert review workflow')
     expect(videoSection.text()).toContain('3:05')

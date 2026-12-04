@@ -21,11 +21,18 @@ import {
 
 const props = withDefaults(
   defineProps<{
-    record: Pick<Association, 'evidence_data' | 'external_url' | 'citations'>
+    record: Pick<Association, 'evidence_data' | 'external_url' | 'citations'> & { id?: number }
     defaultOpen?: boolean
     commentable?: boolean
   }>(),
   { defaultOpen: false, commentable: false }
+)
+
+const evidenceRowsId = computed(() =>
+  props.record.id != null ? `evidence-rows-${props.record.id}` : 'evidence-rows'
+)
+const lumpingSplittingId = computed(() =>
+  props.record.id != null ? `lumping-splitting-${props.record.id}` : 'lumping-splitting'
 )
 
 const emit = defineEmits<{
@@ -74,19 +81,23 @@ const PREFERRED_COL_ORDER = [
   'mechanism_fit',
   'odds_ratio',
   'p_value',
-  'points',
-  'score',
+  'lod_score',
   'direction',
   'pmid',
   'evidence_quote',
   'sources'
 ]
 
+const TRAILING_COL_ORDER = ['points', 'score']
+
+const NUMERIC_COLS = new Set(['points', 'score', 'odds_ratio', 'p_value', 'lod_score'])
+
 function humanize(key: string): string {
   const map: Record<string, string> = {
     pmid: 'PMID',
     p_value: 'P-value',
     odds_ratio: 'Odds ratio',
+    lod_score: 'LOD score',
     proband_label: 'Proband',
     study_label: 'Study',
     family_label: 'Family',
@@ -121,6 +132,8 @@ function columnsFor(rows: Array<Record<string, unknown>>): string[] {
     }
   }
   const rank = (k: string) => {
+    const trailingIdx = TRAILING_COL_ORDER.indexOf(k)
+    if (trailingIdx !== -1) return 1000 + trailingIdx
     const idx = PREFERRED_COL_ORDER.indexOf(k)
     return idx === -1 ? 999 : idx
   }
@@ -347,7 +360,7 @@ function formatCell(val: unknown): string {
 <template>
   <div
     v-if="hasEvidence"
-    id="evidence-rows"
+    :id="evidenceRowsId"
     class="mt-3 scroll-mt-24 border-t border-border pt-3"
     data-testid="gda-evidence-panel"
   >
@@ -382,7 +395,7 @@ function formatCell(val: unknown): string {
     <div v-if="open" class="mt-3 space-y-4">
       <div
         v-if="lumpingSplitting"
-        id="lumping-splitting"
+        :id="lumpingSplittingId"
         data-testid="gda-lumping-splitting"
         class="scroll-mt-24 space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
       >
@@ -448,7 +461,7 @@ function formatCell(val: unknown): string {
 
       <div
         v-else-if="commentable"
-        id="lumping-splitting"
+        :id="lumpingSplittingId"
         data-testid="gda-lumping-splitting-missing"
         class="flex scroll-mt-24 flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
       >
@@ -550,7 +563,14 @@ function formatCell(val: unknown): string {
           <Table class="min-w-[34rem]">
             <TableHeader>
               <TableRow>
-                <TableHead v-for="col in sec.columns" :key="col" class="whitespace-nowrap text-xs">
+                <TableHead
+                  v-for="col in sec.columns"
+                  :key="col"
+                  :class="[
+                    'whitespace-nowrap text-xs',
+                    NUMERIC_COLS.has(col) && 'text-right tabular-nums'
+                  ]"
+                >
                   {{ humanize(col) }}
                 </TableHead>
                 <TableHead v-if="commentable" class="w-9 text-right text-xs">
@@ -565,13 +585,11 @@ function formatCell(val: unknown): string {
                   :key="col"
                   :class="[
                     'align-top text-xs',
-                    col === 'pmid' ||
-                    col === 'points' ||
-                    col === 'score' ||
-                    col === 'odds_ratio' ||
-                    col === 'p_value'
-                      ? 'whitespace-nowrap'
-                      : 'whitespace-normal [overflow-wrap:anywhere]'
+                    NUMERIC_COLS.has(col)
+                      ? 'text-right tabular-nums whitespace-nowrap'
+                      : col === 'pmid'
+                        ? 'whitespace-nowrap'
+                        : 'whitespace-normal [overflow-wrap:anywhere]'
                   ]"
                 >
                   <OntologyTerm
@@ -606,17 +624,7 @@ function formatCell(val: unknown): string {
                       <span v-else class="text-muted-foreground">{{ src.label }}</span>
                     </template>
                   </div>
-                  <span
-                    v-else
-                    :class="{
-                      'font-mono': col === 'variant',
-                      'tabular-nums':
-                        col === 'points' ||
-                        col === 'score' ||
-                        col === 'odds_ratio' ||
-                        col === 'p_value'
-                    }"
-                  >
+                  <span v-else :class="{ 'font-mono': col === 'variant' }">
                     {{ formatCell(row[col]) }}
                   </span>
                 </TableCell>
@@ -650,7 +658,7 @@ function formatCell(val: unknown): string {
 
   <div
     v-else-if="geneCuratorUrl"
-    id="evidence-rows"
+    :id="evidenceRowsId"
     class="mt-3 flex scroll-mt-24 flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs text-muted-foreground"
     data-testid="gda-evidence-fallback"
   >

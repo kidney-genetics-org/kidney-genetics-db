@@ -24,7 +24,7 @@
         <Button v-else-if="!authStore.isAuthenticated" size="sm" as-child>
           <RouterLink to="/login">Sign in</RouterLink>
         </Button>
-        <Button variant="outline" size="sm" as-child>
+        <Button v-if="videoManifest" variant="outline" size="sm" as-child>
           <RouterLink to="/tutorials">
             <CirclePlay class="size-4" aria-hidden="true" />
             Video tutorials
@@ -86,7 +86,40 @@
             Each gene–disease association receives one single-reviewer decision. Release is
             immediate at score 7 or higher; every other decision requires a written comment.
           </p>
-          <Card class="gap-0 overflow-hidden py-0">
+          <div class="space-y-3 md:hidden" data-testid="decision-cards">
+            <Card
+              v-for="row in decisionRows"
+              :key="row.key"
+              data-testid="decision-card"
+              class="gap-2.5 p-4"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold text-foreground">{{ row.decision }}</span>
+                <Chip
+                  v-if="row.badgeStatus"
+                  kind="status"
+                  :status="row.badgeStatus"
+                  :label="row.badgeLabel"
+                />
+                <Chip v-else kind="neutral" :label="row.badgeLabel" />
+              </div>
+              <dl class="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <dt class="text-muted-foreground">Agreement score</dt>
+                  <dd class="mt-0.5 font-medium text-foreground tabular-nums">
+                    {{ row.scoreRequirement }}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-muted-foreground">Written comment</dt>
+                  <dd class="mt-0.5 font-medium text-foreground">{{ row.commentRequirement }}</dd>
+                </div>
+              </dl>
+              <p class="text-sm text-muted-foreground">{{ row.nextStep }}</p>
+            </Card>
+          </div>
+
+          <Card class="hidden gap-0 overflow-hidden py-0 md:block">
             <Table class="min-w-[44rem]">
               <TableHeader>
                 <TableRow class="hover:bg-transparent">
@@ -173,10 +206,9 @@
                 <strong class="font-semibold"
                   >Phenotypic spectrum lumping (<span class="font-mono">HNF1B</span> and
                   <span class="font-mono">TMEM67</span>):</strong
-                >
-                <span class="font-mono">HNF1B</span>-related disease spans renal cysts, MODY5, and
-                CAKUT; <span class="font-mono">TMEM67</span> spans Meckel, Joubert, and COACH
-                ciliopathy phenotypes along one clinical spectrum and is lumped into a single
+                >{{ ' ' }}<span class="font-mono">HNF1B</span>-related disease spans renal cysts,
+                MODY5, and CAKUT; <span class="font-mono">TMEM67</span> spans Meckel, Joubert, and
+                COACH ciliopathy phenotypes along one clinical spectrum and is lumped into a single
                 entity.
               </li>
               <li>
@@ -197,9 +229,13 @@
               >Lumping &amp; splitting (precuration)</strong
             >
             card inside the evidence panel to verify the decision chip and any replaced MONDO terms.
-            Use <strong class="font-medium text-foreground">Open precuration ↗</strong> to inspect
-            the source precuration in Gene Curator, or click the comment icon on the card to anchor
-            feedback directly to
+            Use
+            <strong class="font-medium text-foreground"
+              >Open precuration
+              <ExternalLink class="inline size-3 align-baseline" aria-hidden="true"
+            /></strong>
+            to inspect the source precuration in Gene Curator, or click the comment icon on the card
+            to anchor feedback directly to
             <strong class="font-medium text-foreground">Lumping &amp; splitting</strong> in the
             internal discussion.
           </p>
@@ -223,14 +259,16 @@
               <TableHeader>
                 <TableRow class="hover:bg-transparent">
                   <TableHead
-                    class="w-20 px-4 py-2.5 text-right text-xs font-medium text-muted-foreground"
+                    class="w-16 px-3 py-2.5 text-right text-xs font-medium text-muted-foreground sm:w-20 sm:px-4"
                   >
                     Score
                   </TableHead>
-                  <TableHead class="px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                  <TableHead class="px-3 py-2.5 text-xs font-medium text-muted-foreground sm:px-4">
                     Anchor description
                   </TableHead>
-                  <TableHead class="px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                  <TableHead
+                    class="px-3 py-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground sm:px-4"
+                  >
                     Release eligible
                   </TableHead>
                 </TableRow>
@@ -241,15 +279,21 @@
                   :key="row.score"
                   data-testid="score-anchor-row"
                 >
-                  <TableCell class="px-4 py-2 text-right font-semibold tabular-nums">
+                  <TableCell class="px-3 py-2 text-right font-semibold tabular-nums sm:px-4">
                     {{ row.score }}
                   </TableCell>
-                  <TableCell class="px-4 py-2 text-sm whitespace-normal">
+                  <TableCell class="px-3 py-2 text-sm whitespace-normal sm:px-4">
                     {{ row.anchor }}
                   </TableCell>
-                  <TableCell class="px-4 py-2 whitespace-nowrap">
-                    <Chip v-if="row.canRelease" kind="status" status="approved" label="Yes (≥ 7)" />
-                    <Chip v-else kind="neutral" label="No (edits or discuss)" />
+                  <TableCell class="px-3 py-2 whitespace-nowrap sm:px-4">
+                    <Chip
+                      v-if="row.canRelease"
+                      kind="status"
+                      status="approved"
+                      label="Yes (≥ 7)"
+                      class="whitespace-nowrap"
+                    />
+                    <Chip v-else kind="neutral" label="No" class="whitespace-nowrap" />
                   </TableCell>
                 </TableRow>
               </TableBody>
@@ -341,7 +385,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
-import { CirclePlay, ShieldCheck } from 'lucide-vue-next'
+import { CirclePlay, ExternalLink, ShieldCheck } from 'lucide-vue-next'
 import { SCORE_ANCHORS } from '@/api/reviews'
 import { formatDuration } from '@/api/videos'
 import { Chip, PageHeader, PAGE_CONTAINER } from '@/components/shared'

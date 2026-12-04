@@ -176,6 +176,7 @@ describe('AdminReview', () => {
     expect(term.props('id')).toBe('MONDO:0005308')
     expect(term.props('name')).toBe('ciliopathy')
 
+    expect(w.get('[data-testid="needs-attention-count"]').text()).toBe('1')
     expect(w.text()).toContain('DNAJB11')
     expect(w.text()).toContain('score 3')
     expect(w.text()).toContain('comment from Cornec-Le Gall')
@@ -192,8 +193,30 @@ describe('AdminReview', () => {
     )
     const w = await mountView()
 
+    expect(w.get('[data-testid="needs-attention-count"]').text()).toBe('0')
     expect(w.text()).toContain('No records need attention right now.')
     expect(w.findComponent(OntologyTerm).exists()).toBe(false)
+  })
+
+  it('deduplicates repeated reviewer names in the Groups table', async () => {
+    vi.mocked(reviewsApi.getAdminOverview).mockResolvedValueOnce(
+      makeOverview({
+        groups: [
+          {
+            clinical_group: 'cyst_cilio',
+            reviewers: ['Cornec-Le Gall', 'Halbritter', 'Cornec-Le Gall'],
+            records: 137,
+            genes: 131,
+            released: 12,
+            open_batches: 2,
+            unassigned_genes: 20
+          }
+        ]
+      })
+    )
+    const w = await mountView()
+    const cells = w.findAll('tbody tr')[0]!.findAll('td')
+    expect(cells[1]!.text()).toBe('Cornec-Le Gall, Halbritter')
   })
 
   it('renders Groups table, disables Assign next batch when ineligible, and assigns next batch on click', async () => {
@@ -299,11 +322,14 @@ describe('AdminReview', () => {
       CLINICAL_GROUP_KEYS.length
     )
 
-    // Submit empty form -> inline validation error, API not called
+    // Submit empty form -> inline validation error using semantic text-danger token, API not called
     const form = dialog.querySelector('form')!
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
-    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Full name is required.')
+    const inviteAlert = dialog.querySelector('[role="alert"]')
+    expect(inviteAlert?.textContent).toContain('Full name is required.')
+    expect(inviteAlert?.classList.contains('text-danger')).toBe(true)
+    expect(inviteAlert?.classList.contains('text-destructive')).toBe(false)
     expect(reviewsApi.inviteReviewer).not.toHaveBeenCalled()
 
     // Fill name & email, but no clinical groups -> inline validation error

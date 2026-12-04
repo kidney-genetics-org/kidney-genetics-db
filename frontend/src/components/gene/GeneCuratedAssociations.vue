@@ -164,7 +164,12 @@
             v-for="r in group.records"
             :id="`gda-${r.id}`"
             :key="r.id"
-            class="@container scroll-mt-24 space-y-3 py-4 first:pt-0 last:pb-0"
+            :class="[
+              '@container scroll-mt-24 space-y-3 py-4',
+              activeAssociationId != null && r.id === activeAssociationId
+                ? 'rounded-lg bg-muted/25 px-3 ring-1 ring-primary/35'
+                : 'first:pt-0 last:pb-0'
+            ]"
           >
             <!-- The disease names the entity; its class and inheritance follow -->
             <h4 class="font-semibold [overflow-wrap:anywhere]">
@@ -175,6 +180,11 @@
               />
             </h4>
             <div class="flex flex-wrap items-center gap-2">
+              <Chip
+                v-if="activeAssociationId != null && r.id === activeAssociationId"
+                kind="neutral"
+                label="Reviewing now"
+              />
               <MoiChip :moi="r.moi" />
               <SusceptibilityChip
                 v-if="isRisk(r)"
@@ -306,9 +316,10 @@ const props = withDefaults(
     standalone?: boolean
     expandEvidence?: boolean
     commentable?: boolean
+    activeAssociationId?: number | null
     noAssociation?: NoAssociationAssessment | null
   }>(),
-  { commentable: false }
+  { commentable: false, activeAssociationId: null }
 )
 
 const emit = defineEmits<{

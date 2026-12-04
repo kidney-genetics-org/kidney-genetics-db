@@ -1,6 +1,9 @@
 <template>
   <div :class="PAGE_CONTAINER">
-    <PageHeader title="Your profile" description="Your account details and password.">
+    <PageHeader
+      title="Your profile"
+      description="Your account details, reviewer profile, and password."
+    >
       <template #breadcrumb>
         <Breadcrumb>
           <BreadcrumbList>
@@ -14,14 +17,14 @@
       </template>
     </PageHeader>
 
-    <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-      <div class="space-y-6 lg:col-span-1">
+    <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+      <div class="space-y-6 lg:col-span-5">
         <Card>
           <CardHeader>
             <CardTitle tag="h2" class="text-base font-semibold">Account</CardTitle>
           </CardHeader>
           <CardContent>
-            <!-- Read-only: there is no self-service profile endpoint; admins edit users (#374) -->
+            <!-- Core identity fields are read-only; admins edit name, email, and role (#374) -->
             <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-3 text-sm">
               <dt class="text-muted-foreground">Username</dt>
               <dd class="min-w-0 break-words font-medium">{{ authStore.user?.username }}</dd>
@@ -62,23 +65,6 @@
             <p class="mt-4 text-sm text-muted-foreground">
               To change your name or email, ask an administrator.
             </p>
-            <div class="mt-4 space-y-2 border-t pt-4">
-              <p class="text-sm font-medium text-foreground">Public reviewer credit</p>
-              <div class="flex items-center justify-between gap-3">
-                <Label for="display-consent" class="text-sm font-normal text-muted-foreground">
-                  Show my name, ORCID and affiliation on released records
-                </Label>
-                <Switch
-                  id="display-consent"
-                  :model-value="Boolean(authStore.user?.display_consent)"
-                  :disabled="savingConsent"
-                  @update:model-value="onConsentChange"
-                />
-              </div>
-              <p v-if="consentError" role="alert" class="text-sm text-destructive">
-                {{ consentError }}
-              </p>
-            </div>
           </CardContent>
         </Card>
 
@@ -185,73 +171,158 @@
         </Card>
       </div>
 
-      <NotificationPrefsCard v-if="authStore.isAuthenticated" class="lg:col-span-3" />
-
-      <Card class="lg:col-span-2">
-        <CardHeader>
-          <CardTitle tag="h2" class="text-base font-semibold">Change password</CardTitle>
-          <CardDescription>You will be signed out and asked to sign in again.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form ref="form" class="space-y-4" novalidate @submit.prevent="onSubmit">
-            <FormField v-slot="{ componentField }" name="currentPassword">
-              <FormItem class="sm:max-w-[calc(50%-0.5rem)]">
-                <FormLabel>Current password</FormLabel>
-                <FormControl>
-                  <PasswordInput
-                    v-bind="componentField"
-                    autocomplete="current-password"
-                    :disabled="authStore.isLoading"
+      <div class="space-y-6 lg:col-span-7">
+        <Card>
+          <CardHeader>
+            <CardTitle tag="h2" class="text-base font-semibold">Reviewer profile</CardTitle>
+            <CardDescription>
+              Your ORCID iD, institutional affiliation, and public attribution preference.
+            </CardDescription>
+          </CardHeader>
+          <CardContent class="space-y-5">
+            <form
+              data-testid="reviewer-profile-form"
+              class="space-y-4"
+              novalidate
+              @submit.prevent="onSaveProfile"
+            >
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div class="space-y-1.5">
+                  <Label for="profile-orcid">ORCID iD</Label>
+                  <Input
+                    id="profile-orcid"
+                    v-model="orcidInput"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="0000-0002-1825-0097"
+                    maxlength="19"
+                    class="font-mono"
+                    :disabled="savingProfile"
+                    :aria-invalid="profileError ? 'true' : undefined"
+                    aria-describedby="profile-orcid-help"
                   />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            </FormField>
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <FormField v-slot="{ componentField }" name="newPassword">
-                <FormItem>
-                  <FormLabel>New password</FormLabel>
+                  <p id="profile-orcid-help" class="text-xs text-muted-foreground">
+                    16-digit ORCID iD with hyphens, e.g. 0000-0002-1825-0097
+                  </p>
+                </div>
+
+                <div class="space-y-1.5">
+                  <Label for="profile-affiliation">Affiliation</Label>
+                  <Input
+                    id="profile-affiliation"
+                    v-model="affiliationInput"
+                    type="text"
+                    autocomplete="organization"
+                    placeholder="Charité – Universitätsmedizin Berlin"
+                    maxlength="300"
+                    :disabled="savingProfile"
+                  />
+                </div>
+              </div>
+
+              <FormAlert v-if="profileError">{{ profileError }}</FormAlert>
+
+              <div class="flex justify-end">
+                <Button type="submit" :disabled="savingProfile">
+                  {{ savingProfile ? 'Saving…' : 'Save reviewer profile' }}
+                </Button>
+              </div>
+            </form>
+
+            <div class="space-y-2 border-t pt-4">
+              <p class="text-sm font-medium text-foreground">Public reviewer credit</p>
+              <div class="flex items-center justify-between gap-3">
+                <Label for="display-consent" class="text-sm font-normal text-muted-foreground">
+                  Show my name, ORCID and affiliation on released records
+                </Label>
+                <Switch
+                  id="display-consent"
+                  :model-value="Boolean(authStore.user?.display_consent)"
+                  :disabled="savingConsent"
+                  @update:model-value="onConsentChange"
+                />
+              </div>
+              <p v-if="consentError" role="alert" class="text-sm text-destructive">
+                {{ consentError }}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle tag="h2" class="text-base font-semibold">Change password</CardTitle>
+            <CardDescription>You will be signed out and asked to sign in again.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              ref="form"
+              data-testid="change-password-form"
+              class="space-y-4"
+              novalidate
+              @submit.prevent="onSubmit"
+            >
+              <FormField v-slot="{ componentField }" name="currentPassword">
+                <FormItem class="sm:max-w-[calc(50%-0.5rem)]">
+                  <FormLabel>Current password</FormLabel>
                   <FormControl>
                     <PasswordInput
                       v-bind="componentField"
-                      autocomplete="new-password"
+                      autocomplete="current-password"
                       :disabled="authStore.isLoading"
                     />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
               </FormField>
-              <FormField v-slot="{ componentField }" name="confirmPassword">
-                <FormItem>
-                  <FormLabel>Repeat new password</FormLabel>
-                  <FormControl>
-                    <PasswordInput
-                      v-bind="componentField"
-                      autocomplete="new-password"
-                      :disabled="authStore.isLoading"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              </FormField>
-            </div>
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField v-slot="{ componentField }" name="newPassword">
+                  <FormItem>
+                    <FormLabel>New password</FormLabel>
+                    <FormControl>
+                      <PasswordInput
+                        v-bind="componentField"
+                        autocomplete="new-password"
+                        :disabled="authStore.isLoading"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                </FormField>
+                <FormField v-slot="{ componentField }" name="confirmPassword">
+                  <FormItem>
+                    <FormLabel>Repeat new password</FormLabel>
+                    <FormControl>
+                      <PasswordInput
+                        v-bind="componentField"
+                        autocomplete="new-password"
+                        :disabled="authStore.isLoading"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                </FormField>
+              </div>
 
-            <FormAlert v-if="authStore.error">{{ authStore.error }}</FormAlert>
+              <FormAlert v-if="authStore.error">{{ authStore.error }}</FormAlert>
 
-            <div class="flex justify-end">
-              <Button type="submit" :disabled="authStore.isLoading">
-                {{ authStore.isLoading ? 'Changing…' : 'Change password' }}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+              <div class="flex justify-end">
+                <Button type="submit" :disabled="authStore.isLoading">
+                  {{ authStore.isLoading ? 'Changing…' : 'Change password' }}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        <NotificationPrefsCard v-if="authStore.isAuthenticated" />
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { z } from 'zod/v3'
@@ -276,6 +347,7 @@ import {
 } from '@/components/ui/breadcrumb'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
@@ -377,6 +449,62 @@ const ROLE_LABELS: Record<string, string> = {
   public: 'Public'
 }
 const roleLabel = computed(() => ROLE_LABELS[authStore.userRole ?? ''] ?? authStore.userRole ?? '')
+
+const orcidInput = ref(authStore.user?.orcid ?? '')
+const affiliationInput = ref(authStore.user?.affiliation ?? '')
+const savingProfile = ref(false)
+const profileError = ref('')
+
+watch(
+  () => authStore.user,
+  nextUser => {
+    orcidInput.value = nextUser?.orcid ?? ''
+    affiliationInput.value = nextUser?.affiliation ?? ''
+  },
+  { immediate: true }
+)
+
+function extractProfileError(err: unknown, fallback: string): string {
+  const data = (
+    err as {
+      response?: {
+        data?: {
+          detail?: string | Array<{ msg?: string }>
+          error?: { message?: string; detail?: string }
+        }
+      }
+    }
+  )?.response?.data
+  const raw =
+    (typeof data?.error?.message === 'string' && data.error.message.trim()) ||
+    (typeof data?.error?.detail === 'string' && data.error.detail.trim()) ||
+    (typeof data?.detail === 'string' && data.detail.trim()) ||
+    (Array.isArray(data?.detail) && typeof data.detail[0]?.msg === 'string'
+      ? data.detail[0].msg.trim()
+      : '')
+  if (!raw) return fallback
+  return raw.replace(/^Value error,\s*/i, '')
+}
+
+async function onSaveProfile() {
+  profileError.value = ''
+  savingProfile.value = true
+  const cleanedOrcid = orcidInput.value.trim()
+  const cleanedAffiliation = affiliationInput.value.trim()
+  try {
+    const updated = await authStore.updateProfile({
+      orcid: cleanedOrcid || null,
+      affiliation: cleanedAffiliation || null
+    })
+    orcidInput.value = updated.orcid ?? ''
+    affiliationInput.value = updated.affiliation ?? ''
+    toast.success('Reviewer profile saved.')
+  } catch (err: unknown) {
+    profileError.value = extractProfileError(err, 'Could not save your reviewer profile.')
+  } finally {
+    savingProfile.value = false
+  }
+}
 
 const savingConsent = ref(false)
 const consentError = ref('')

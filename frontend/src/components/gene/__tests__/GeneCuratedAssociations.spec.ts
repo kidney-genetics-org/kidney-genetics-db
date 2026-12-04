@@ -27,14 +27,21 @@ const RECORD = {
   published_at: '2026-10-02T00:00:00Z'
 } as Association
 
-async function mountFor(records: Association[], noAssociation?: NoAssociationAssessment) {
+async function mountFor(
+  records: Association[],
+  noAssociation?: NoAssociationAssessment,
+  activeAssociationId?: number | null
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:rest(.*)', component: { render: () => null } }]
   })
   const w = mount(
     {
-      render: () => h(TooltipProvider, () => h(GeneCuratedAssociations, { records, noAssociation }))
+      render: () =>
+        h(TooltipProvider, () =>
+          h(GeneCuratedAssociations, { records, noAssociation, activeAssociationId })
+        )
     },
     { global: { plugins: [router] } }
   )
@@ -202,6 +209,19 @@ describe('GeneCuratedAssociations', () => {
       const record = w.find('[data-testid="gda-susceptibility"]')
       expect(record.text()).toContain('shared evidence, count it once')
       expect(record.find('a[href="/curation/associations/CFHR1"]').text()).toBe('CFHR1')
+    })
+
+    it('highlights the active association with a Reviewing now chip when activeAssociationId is set', async () => {
+      const w = await mountFor([ADH1, FHH1], undefined, FHH1.id)
+      const activeLi = w.get(`#gda-${FHH1.id}`)
+      const inactiveLi = w.get(`#gda-${ADH1.id}`)
+
+      expect(activeLi.classes()).toEqual(
+        expect.arrayContaining(['rounded-lg', 'bg-muted/25', 'ring-1', 'ring-primary/35'])
+      )
+      expect(activeLi.text()).toContain('Reviewing now')
+      expect(inactiveLi.classes()).not.toContain('ring-primary/35')
+      expect(inactiveLi.text()).not.toContain('Reviewing now')
     })
   })
 

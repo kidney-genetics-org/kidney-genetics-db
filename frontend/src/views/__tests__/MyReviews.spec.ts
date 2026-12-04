@@ -20,11 +20,22 @@ vi.mock('@/api/reviews', async importOriginal => ({
 
 vi.mock('@/api/auth', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/auth')>()),
-  updateProfile: vi.fn()
+  updateProfile: vi.fn(),
+  getLinkedIdentities: vi.fn().mockResolvedValue([]),
+  getOAuthProviders: vi.fn().mockResolvedValue([])
 }))
+
+vi.mock('@/composables/useVideos', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/composables/useVideos')>()
+  return {
+    ...actual,
+    loadVideos: vi.fn().mockResolvedValue(undefined)
+  }
+})
 
 import { reviewsApi } from '@/api/reviews'
 import * as authApi from '@/api/auth'
+import { resetVideos, useVideos } from '@/composables/useVideos'
 import { useAuthStore } from '@/stores/auth'
 import MyReviews from '@/views/MyReviews.vue'
 import AppHeader from '@/layouts/AppHeader.vue'
@@ -40,6 +51,7 @@ afterEach(() => {
   wrapper = undefined
   document.body.innerHTML = ''
   localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
+  resetVideos()
 })
 
 function makeUser(role: UserRole, overrides: Partial<User> = {}): User {
@@ -209,6 +221,7 @@ describe('MyReviews view', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
+    resetVideos()
     mockedReviewsApi.getOpenCount.mockResolvedValue(7)
   })
 
@@ -241,33 +254,76 @@ describe('MyReviews view', () => {
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(3)
 
-    // Row 1 (DNAJB11): completed, score "9 · 3", Open link
-    expect(rows[0]!.text()).toContain('DNAJB11')
+    // Mobile cards render one card per gene with clickable gene symbol and action button
+    const mobileCards = w.findAll('[data-testid="queue-mobile-card"]')
+    expect(mobileCards).toHaveLength(3)
+    expect(mobileCards[0]!.find('a[href="/curation/associations/DNAJB11"]').text()).toBe('DNAJB11')
+    expect(mobileCards[1]!.find('a[href="/curation/associations/GANAB"]').text()).toBe('GANAB')
+
+    // Row 1 (DNAJB11): completed, clickable gene symbol, score "9 · 3", Open link
+    expect(rows[0]!.find('td:first-child a[href="/curation/associations/DNAJB11"]').text()).toBe(
+      'DNAJB11'
+    )
     expect(rows[0]!.text()).toContain('9 · 3')
-    const openLink = rows[0]!.find('a[href="/curation/associations/DNAJB11"]')
+    const openLink = rows[0]!.find('td:last-child a[href="/curation/associations/DNAJB11"]')
     expect(openLink.text()).toBe('Open')
 
-    // Row 2 (GANAB): first assigned, muted "–", primary Review button (bg-primary)
-    expect(rows[1]!.text()).toContain('GANAB')
+    // Row 2 (GANAB): first assigned, clickable gene symbol, muted "–", primary Review button (bg-primary)
+    expect(rows[1]!.find('td:first-child a[href="/curation/associations/GANAB"]').text()).toBe(
+      'GANAB'
+    )
     expect(rows[1]!.text()).toContain('–')
-    const primaryReview = rows[1]!.find('a[href="/curation/associations/GANAB"]')
+    const primaryReview = rows[1]!.find('td:last-child a[href="/curation/associations/GANAB"]')
     expect(primaryReview.text()).toBe('Review')
     expect(primaryReview.classes()).toContain('bg-primary')
 
-    // Row 3 (IFT140): second assigned, muted "–", outline Review button (border, not bg-primary)
-    expect(rows[2]!.text()).toContain('IFT140')
+    // Row 3 (IFT140): second assigned, clickable gene symbol, muted "–", outline Review button (border, not bg-primary)
+    expect(rows[2]!.find('td:first-child a[href="/curation/associations/IFT140"]').text()).toBe(
+      'IFT140'
+    )
     expect(rows[2]!.text()).toContain('–')
-    const outlineReview = rows[2]!.find('a[href="/curation/associations/IFT140"]')
+    const outlineReview = rows[2]!.find('td:last-child a[href="/curation/associations/IFT140"]')
     expect(outlineReview.text()).toBe('Review')
     expect(outlineReview.classes()).not.toContain('bg-primary')
     expect(outlineReview.classes()).toContain('border')
 
-    // Footer + profile consent link when display_consent is false
-    expect(w.text()).toContain('Outside my expertise')
-    expect(
-      w.get('[data-testid="credit-consent-footer"]').find('a[href="/profile"]').text()
-    ).toContain('Manage public credit consent in your profile')
+    // Footer + privacy/opt-in copy + profile consent link when display_consent is false
+    const footer = w.get('[data-testid="credit-consent-footer"]')
+    expect(footer.text()).toContain('Outside my expertise')
+    expect(footer.text()).toContain(
+      'Your scores and comments stay internal. Public attribution (name and ORCID) appears on released records only when you opt in on Profile.'
+    )
+    expect(footer.text()).not.toContain(
+      'Your reviews appear under your name and ORCID once a record is released.'
+    )
+    expect(footer.find('a[href="/profile"]').text()).toContain(
+      'Manage public credit consent in your profile'
+    )
     expect(mockedReviewsApi.getOpenCount).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders Returned to pool chip for declined rows instead of pending status', async () => {
+    const declinedQueue: MyQueueResponse = {
+      ...SAMPLE_QUEUE,
+      rows: [
+        {
+          ...SAMPLE_QUEUE.rows[2]!,
+          assignment_id: 99,
+          gene_symbol: 'PKHD1',
+          state: 'declined'
+        }
+      ]
+    }
+    mockedReviewsApi.getMyQueue.mockResolvedValue(declinedQueue)
+    const { wrapper: w } = await mountView(MyReviews)
+
+    const row = w.get('tbody tr')
+    expect(row.text()).toContain('Returned to pool')
+    expect(row.text()).not.toContain('AI-reviewed · pending human review')
+
+    const mobileCard = w.get('[data-testid="queue-mobile-card"]')
+    expect(mobileCard.text()).toContain('Returned to pool')
+    expect(mobileCard.text()).not.toContain('AI-reviewed · pending human review')
   })
 
   it('shows Reviewer guide action, dismissible onboarding card, and missing-ORCID reminder', async () => {
@@ -287,6 +343,14 @@ describe('MyReviews view', () => {
     expect(onboarding.text()).toContain('3. Inspect lumping/splitting & evidence, then score')
     expect(onboarding.find('a[href="/profile"]').exists()).toBe(true)
     expect(onboarding.find('a[href="/curation/guide"]').exists()).toBe(true)
+    // Walkthrough link hidden when videoManifest is absent
+    expect(onboarding.find('a[href="/tutorials#07-expert-review"]').exists()).toBe(false)
+
+    // Walkthrough link appears once videoManifest is loaded
+    const { manifest, status } = useVideos()
+    status.value = 'ready'
+    manifest.value = { version: '1.0.0', license: 'CC BY 4.0', videos: [] }
+    await flushPromises()
     expect(onboarding.find('a[href="/tutorials#07-expert-review"]').exists()).toBe(true)
 
     // Missing ORCID reminder strip shown when orcid is absent
@@ -401,6 +465,7 @@ describe('AppHeader reviewer badge', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
+    resetVideos()
     mockedReviewsApi.getOpenCount.mockResolvedValue(7)
   })
 

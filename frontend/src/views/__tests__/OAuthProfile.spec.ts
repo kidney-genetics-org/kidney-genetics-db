@@ -12,6 +12,7 @@ vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/api/auth', () => ({
   login: vi.fn(),
   getCurrentUser: vi.fn(),
+  updateProfile: vi.fn(),
   changePassword: vi.fn(),
   getOAuthProviders: vi.fn(),
   exchangeOAuthCode: vi.fn(),

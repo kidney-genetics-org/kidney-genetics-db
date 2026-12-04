@@ -59,6 +59,16 @@ const ANCHOR_LABELS: Record<string, string> = {
   score_trace: 'Point breakdown'
 }
 
+const ROW_ANCHOR_LABELS: Record<string, string> = {
+  'genetic.probands': 'Probands',
+  'genetic.segregation': 'Segregation',
+  'genetic.cohort': 'Cohort',
+  'association.studies': 'Association studies',
+  'experimental.models': 'Models',
+  'experimental.functional': 'Functional',
+  contradictory_evidence: 'Contradictory evidence'
+}
+
 const comments = ref<ReviewCommentItem[]>([])
 const loading = ref(false)
 const filter = ref<'all' | 'open'>('all')
@@ -169,6 +179,14 @@ function formatRole(role: string): string {
 function formatAnchor(path: string): { label: string; mono: boolean } {
   const mapped = ANCHOR_LABELS[path]
   if (mapped) return { label: mapped, mono: false }
+  const rowMatch = /^([a-z0-9_]+(?:\.[a-z0-9_]+)*)\[(\d+)\]$/i.exec(path)
+  if (rowMatch) {
+    const sectionLabel = ROW_ANCHOR_LABELS[rowMatch[1]!]
+    if (sectionLabel) {
+      const rowNumber = Number.parseInt(rowMatch[2]!, 10) + 1
+      return { label: `${sectionLabel} · row ${rowNumber}`, mono: false }
+    }
+  }
   return { label: path, mono: true }
 }
 
@@ -407,6 +425,7 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
               <Badge
                 v-if="thread.root.anchor_path"
                 variant="secondary"
+                :title="thread.root.anchor_path"
                 :class="[
                   'text-foreground',
                   formatAnchor(thread.root.anchor_path).mono ? 'font-mono' : ''
@@ -619,8 +638,11 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
             >
               <span>
                 Anchored to:
-                <span :class="formatAnchor(selectedAnchor).mono ? 'font-mono' : ''">
-                  {{ selectedAnchor }}
+                <span
+                  :title="selectedAnchor"
+                  :class="formatAnchor(selectedAnchor).mono ? 'font-mono' : ''"
+                >
+                  {{ formatAnchor(selectedAnchor).label }}
                 </span>
               </span>
               <button

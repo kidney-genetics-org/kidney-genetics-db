@@ -11,6 +11,7 @@ import {
 } from '@/api/reviews'
 import { useAuthStore } from '@/stores/auth'
 import { useReviewsStore } from '@/stores/reviews'
+import { loadVideos, useVideos } from '@/composables/useVideos'
 import { Chip, DataState, OntologyTerm, PageHeader, PAGE_CONTAINER } from '@/components/shared'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
 import {
@@ -41,6 +42,7 @@ import {
 
 const authStore = useAuthStore()
 const reviewsStore = useReviewsStore()
+const { manifest: videoManifest } = useVideos()
 
 const LINK = 'text-primary underline-offset-4 hover:underline'
 const ONBOARDING_STORAGE_KEY = 'kgdb-reviews-onboarding-dismissed'
@@ -134,7 +136,10 @@ async function pullNext() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadVideos()
+})
 </script>
 
 <template>
@@ -199,7 +204,7 @@ onMounted(load)
       </ol>
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <RouterLink to="/curation/guide" :class="LINK">Read the Reviewer guide</RouterLink>
-        <RouterLink to="/tutorials#07-expert-review" :class="LINK">
+        <RouterLink v-if="videoManifest" to="/tutorials#07-expert-review" :class="LINK">
           Watch the expert review walkthrough
         </RouterLink>
       </div>
@@ -305,7 +310,69 @@ onMounted(load)
         </p>
       </template>
 
-      <Card class="gap-0 overflow-hidden py-0">
+      <div class="space-y-3 md:hidden" data-testid="queue-mobile-cards">
+        <Card
+          v-for="row in queue?.rows"
+          :key="row.assignment_id"
+          data-testid="queue-mobile-card"
+          class="gap-3 p-4"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <RouterLink
+              :to="`/curation/associations/${row.gene_symbol}`"
+              :class="`${LINK} text-base font-semibold`"
+            >
+              {{ row.gene_symbol }}
+            </RouterLink>
+            <Button
+              v-if="row.state === 'assigned' && row.assignment_id === firstAssignedId"
+              size="sm"
+              as-child
+            >
+              <RouterLink :to="`/curation/associations/${row.gene_symbol}`">Review</RouterLink>
+            </Button>
+            <Button v-else-if="row.state === 'assigned'" variant="outline" size="sm" as-child>
+              <RouterLink :to="`/curation/associations/${row.gene_symbol}`">Review</RouterLink>
+            </Button>
+            <Button v-else variant="outline" size="sm" as-child>
+              <RouterLink :to="`/curation/associations/${row.gene_symbol}`">Open</RouterLink>
+            </Button>
+          </div>
+
+          <div class="space-y-1.5 text-sm">
+            <div
+              v-for="assoc in row.associations"
+              :key="assoc.association_id"
+              class="flex flex-wrap items-center gap-2"
+            >
+              <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
+              <Chip :classification="assoc.evidence_strength" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Chip v-if="row.state === 'declined'" kind="neutral" label="Returned to pool" />
+              <template v-else>
+                <ReviewChip
+                  v-for="assoc in row.associations"
+                  :key="assoc.association_id"
+                  :record="assoc"
+                />
+              </template>
+            </div>
+            <span class="shrink-0 text-muted-foreground tabular-nums">
+              Score:
+              <strong v-if="formatScores(row)" class="font-semibold text-foreground">
+                {{ formatScores(row) }}
+              </strong>
+              <span v-else>–</span>
+            </span>
+          </div>
+        </Card>
+      </div>
+
+      <Card class="hidden gap-0 overflow-hidden py-0 md:block">
         <Table class="min-w-[820px]">
           <TableHeader>
             <TableRow class="hover:bg-transparent">
@@ -329,7 +396,9 @@ onMounted(load)
           <TableBody>
             <TableRow v-for="row in queue?.rows" :key="row.assignment_id">
               <TableCell class="px-4 py-3 align-top font-semibold whitespace-nowrap">
-                {{ row.gene_symbol }}
+                <RouterLink :to="`/curation/associations/${row.gene_symbol}`" :class="LINK">
+                  {{ row.gene_symbol }}
+                </RouterLink>
               </TableCell>
               <TableCell class="px-4 py-3 align-top whitespace-normal">
                 <div class="space-y-1.5">
@@ -351,11 +420,14 @@ onMounted(load)
               </TableCell>
               <TableCell class="px-4 py-3 align-top">
                 <div class="flex flex-col gap-1.5">
-                  <ReviewChip
-                    v-for="assoc in row.associations"
-                    :key="assoc.association_id"
-                    :record="assoc"
-                  />
+                  <Chip v-if="row.state === 'declined'" kind="neutral" label="Returned to pool" />
+                  <template v-else>
+                    <ReviewChip
+                      v-for="assoc in row.associations"
+                      :key="assoc.association_id"
+                      :record="assoc"
+                    />
+                  </template>
                 </div>
               </TableCell>
               <TableCell class="px-4 py-3 text-right align-top whitespace-nowrap">
@@ -385,9 +457,8 @@ onMounted(load)
 
     <p data-testid="credit-consent-footer" class="mt-4 max-w-[70ch] text-sm text-muted-foreground">
       Not your field? Use “Outside my expertise” on the record; the gene goes back to the pool. Your
-      reviews appear under your name and ORCID once a record is released.<template
-        v-if="!authStore.user?.display_consent"
-      >
+      scores and comments stay internal. Public attribution (name and ORCID) appears on released
+      records only when you opt in on Profile.<template v-if="!authStore.user?.display_consent">
         {{ ' ' }}
         <RouterLink to="/profile" class="text-primary underline-offset-4 hover:underline">
           Manage public credit consent in your profile

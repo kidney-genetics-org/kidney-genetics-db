@@ -6,6 +6,7 @@ import AssociationEvidence from '../AssociationEvidence.vue'
 
 function mountEvidence(props: {
   record: {
+    id?: number
     evidence_data?: Record<string, unknown> | null
     external_url?: string | null
     citations: string[]
@@ -132,6 +133,65 @@ describe('AssociationEvidence', () => {
     expect(wrapper.getComponent(AssociationEvidence).emitted('anchor-comment')).toEqual([
       ['lumping_splitting']
     ])
+    wrapper.unmount()
+  })
+
+  it('scopes evidence-rows and lumping-splitting IDs by record.id and right-aligns numeric columns with Points last', () => {
+    const wrapper = mountEvidence({
+      record: {
+        id: 42,
+        external_url: 'https://gene-curator.org/scopes/abc/curations/42',
+        citations: ['PMID:31000001'],
+        evidence_data: {
+          lumping_splitting: { applicable: false },
+          genetic: {
+            segregation: [
+              {
+                family_label: 'Fam 1',
+                lod_score: 3.6,
+                pmid: '31000001',
+                evidence_quote: 'Co-segregates in 12 meioses.',
+                points: 3
+              }
+            ]
+          }
+        }
+      },
+      defaultOpen: true,
+      commentable: true
+    })
+
+    expect(wrapper.get('[data-testid="gda-evidence-panel"]').attributes('id')).toBe(
+      'evidence-rows-42'
+    )
+    expect(wrapper.get('[data-testid="gda-lumping-splitting"]').attributes('id')).toBe(
+      'lumping-splitting-42'
+    )
+
+    const headers = wrapper.findAll('thead th')
+    // Trailing column is the sr-only Comment column; Points must sit immediately before it
+    const headerTexts = headers.map(h => h.text().trim())
+    expect(headerTexts).toEqual([
+      'Family',
+      'LOD score',
+      'PMID',
+      'Evidence quote',
+      'Points',
+      'Comment'
+    ])
+
+    const lodHeader = headers[1]!
+    const pointsHeader = headers[4]!
+    expect(lodHeader.classes()).toEqual(expect.arrayContaining(['text-right', 'tabular-nums']))
+    expect(pointsHeader.classes()).toEqual(expect.arrayContaining(['text-right', 'tabular-nums']))
+
+    const cells = wrapper.findAll('tbody tr')[0]!.findAll('td')
+    expect(cells[1]!.classes()).toEqual(
+      expect.arrayContaining(['text-right', 'tabular-nums', 'whitespace-nowrap'])
+    )
+    expect(cells[4]!.classes()).toEqual(
+      expect.arrayContaining(['text-right', 'tabular-nums', 'whitespace-nowrap'])
+    )
     wrapper.unmount()
   })
 })

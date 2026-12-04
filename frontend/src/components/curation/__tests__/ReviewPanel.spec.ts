@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { h } from 'vue'
+import { h, ref } from 'vue'
 import { RouterLinkStub, flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { Association } from '@/api/curation'
 import {
@@ -10,6 +11,8 @@ import {
   reviewsApi
 } from '@/api/reviews'
 import ReviewPanel from '@/components/curation/ReviewPanel.vue'
+import { useAuthStore } from '@/stores/auth'
+import type { User } from '@/types/auth'
 
 vi.mock('@/api/reviews', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/reviews')>()),
@@ -47,8 +50,32 @@ const ASSOCIATION = {
   published_at: '2026-11-01T00:00:00Z'
 } as Association
 
-const mountPanel = (props: Record<string, unknown> = {}) =>
-  mount(
+const ASSOCIATION_2 = {
+  ...ASSOCIATION,
+  id: 43,
+  disease_id: 'MONDO:0011223',
+  disease_name: 'polycystic liver disease 3 with or without kidney cysts'
+} as Association
+
+const mountPanel = (props: Record<string, unknown> = {}, user: Partial<User> | null = null) => {
+  const pinia = createPinia()
+  if (user) {
+    const auth = useAuthStore(pinia)
+    auth.user = {
+      id: 9,
+      email: 'reviewer@example.org',
+      username: 'dr_nephro',
+      full_name: 'Dr. Alice Nephro',
+      orcid: '0000-0002-1825-0097',
+      display_consent: true,
+      role: 'reviewer',
+      is_active: true,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      ...user
+    }
+  }
+  return mount(
     {
       render: () =>
         h(TooltipProvider, () =>
@@ -61,12 +88,14 @@ const mountPanel = (props: Record<string, unknown> = {}) =>
     {
       attachTo: document.body,
       global: {
+        plugins: [pinia],
         stubs: {
           RouterLink: RouterLinkStub
         }
       }
     }
   )
+}
 
 describe('ReviewPanel', () => {
   beforeEach(() => {
@@ -340,6 +369,169 @@ describe('ReviewPanel', () => {
     const link = summary.getComponent(RouterLinkStub)
     expect(link.props('to')).toBe('/curation/associations/PKD1')
     expect(link.text()).toContain('Next gene in batch (PKD1)')
+    w.unmount()
+  })
+
+  it('differentiates score anchors 6 and 7 across the release gate', async () => {
+    expect(SCORE_ANCHORS[6]).toBe(
+      'Same class; substantive evidence or point corrections needed before release'
+    )
+    expect(SCORE_ANCHORS[7]).toBe('Same class; acceptable for release with minor evidence notes')
+    expect(SCORE_ANCHORS[6]).not.toBe(SCORE_ANCHORS[7])
+
+    const w = mountPanel()
+    const radios = w.findAll('[role="radio"]')
+    await radios[6]!.trigger('click')
+    expect(w.text()).toContain(SCORE_ANCHORS[6])
+
+    await radios[7]!.trigger('click')
+    expect(w.text()).toContain(SCORE_ANCHORS[7])
+    w.unmount()
+  })
+
+  it('renders #review-panel with pinned decision footer, live privacy/credit line, and size-6 help triggers', () => {
+    const wOn = mountPanel(
+      {},
+      {
+        full_name: 'Dr. Alice Nephro',
+        orcid: '0000-0002-1825-0097',
+        display_consent: true
+      }
+    )
+    const aside = wOn.get('aside#review-panel')
+    expect(aside.classes()).toContain('scroll-mt-20')
+
+    const group = wOn.get('[role="radiogroup"][aria-label="Agreement from 0 to 10"]')
+    expect(group.classes()).toContain('grid-cols-6')
+    expect(group.classes()).toContain('sm:grid-cols-11')
+
+    const firstHelp = wOn.get(`button[aria-label="Help: ${REVIEW_CHECK_ITEMS[0]!.label}"]`)
+    expect(firstHelp.classes()).toContain('size-6')
+
+    const footer = wOn.get('[data-testid="review-decision-footer"]')
+    expect(footer.classes()).toContain('sticky')
+    expect(footer.classes()).toContain('bottom-0')
+
+    const privacyOn = footer.get('[data-testid="review-privacy-credit"]')
+    expect(privacyOn.text()).toContain('Score & comments stay internal · Public credit:')
+    expect(privacyOn.text()).toContain('On (Dr. Alice Nephro · 0000-0002-1825-0097)')
+    const changeLink = privacyOn.getComponent(RouterLinkStub)
+    expect(changeLink.props('to')).toBe('/profile')
+    expect(changeLink.text()).toBe('Change')
+    wOn.unmount()
+
+    const wOff = mountPanel(
+      {},
+      {
+        full_name: 'Dr. Alice Nephro',
+        orcid: '0000-0002-1825-0097',
+        display_consent: false
+      }
+    )
+    const privacyOff = wOff.get('[data-testid="review-privacy-credit"]')
+    expect(privacyOff.text()).toContain('Score & comments stay internal · Public credit:')
+    expect(privacyOff.text()).toContain('Off (anonymous)')
+    wOff.unmount()
+  })
+
+  it('preserves unsaved drafts when switching associations and clears the draft after submit', async () => {
+    const currentAssociation = ref<Association>(ASSOCIATION)
+    const pinia = createPinia()
+    const w = mount(
+      {
+        setup() {
+          return () =>
+            h(TooltipProvider, () =>
+              h(ReviewPanel, {
+                association: currentAssociation.value,
+                associations: [ASSOCIATION, ASSOCIATION_2]
+              })
+            )
+        }
+      },
+      {
+        attachTo: document.body,
+        global: {
+          plugins: [pinia],
+          stubs: {
+            RouterLink: RouterLinkStub
+          }
+        }
+      }
+    )
+
+    // Fill draft on association 42
+    await w.findAll('input[type="checkbox"]')[0]!.setValue(true)
+    await w.findAll('[role="radio"]')[8]!.trigger('click')
+    await w.get('#review-comment').setValue('Draft note for assoc 42')
+
+    // Switch to association 43 -> blank form
+    currentAssociation.value = ASSOCIATION_2
+    await flushPromises()
+    expect((w.findAll('input[type="checkbox"]')[0]!.element as { checked: boolean }).checked).toBe(
+      false
+    )
+    expect(w.findAll('[role="radio"]')[8]!.attributes('aria-checked')).toBe('false')
+    expect((w.get('#review-comment').element as { value: string }).value).toBe('')
+
+    // Enter draft on association 43
+    await w.findAll('[role="radio"]')[5]!.trigger('click')
+    await w.get('#review-comment').setValue('Draft note for assoc 43')
+
+    // Switch back to association 42 -> draft restored
+    currentAssociation.value = ASSOCIATION
+    await flushPromises()
+    expect((w.findAll('input[type="checkbox"]')[0]!.element as { checked: boolean }).checked).toBe(
+      true
+    )
+    expect(w.findAll('[role="radio"]')[8]!.attributes('aria-checked')).toBe('true')
+    expect((w.get('#review-comment').element as { value: string }).value).toBe(
+      'Draft note for assoc 42'
+    )
+
+    // Submit association 42 -> clears its draft
+    mockSubmit.mockResolvedValueOnce({
+      id: 101,
+      association_id: 42,
+      assignment_id: 5,
+      score: 8,
+      decision: 'release',
+      comment: 'Draft note for assoc 42',
+      checks: {
+        entity: true,
+        lumping_splitting: false,
+        evidence: false,
+        classification: false,
+        kidney_phenotype: false,
+        summary: false
+      },
+      time_spent_seconds: 15,
+      created_at: '2026-12-04T08:00:00Z',
+      association_updated_at: '2026-12-04T08:00:00Z',
+      review_state: null,
+      human_reviewed_at: '2026-12-04T08:00:00Z',
+      assignment_state: 'assigned'
+    })
+    const releaseBtn = w.findAll('button').find(b => b.text().trim() === 'Release')!
+    await releaseBtn.trigger('click')
+    await flushPromises()
+
+    // Switch to 43 -> 43 draft still intact
+    currentAssociation.value = ASSOCIATION_2
+    await flushPromises()
+    expect(w.findAll('[role="radio"]')[5]!.attributes('aria-checked')).toBe('true')
+    expect((w.get('#review-comment').element as { value: string }).value).toBe(
+      'Draft note for assoc 43'
+    )
+
+    // Switch back to 42 -> draft was cleared on submit
+    currentAssociation.value = ASSOCIATION
+    await flushPromises()
+    expect((w.findAll('input[type="checkbox"]')[0]!.element as { checked: boolean }).checked).toBe(
+      false
+    )
+    expect(w.findAll('[role="radio"]')[8]!.attributes('aria-checked')).toBe('false')
+    expect((w.get('#review-comment').element as { value: string }).value).toBe('')
     w.unmount()
   })
 })

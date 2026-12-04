@@ -170,12 +170,90 @@ describe('CuratedGene', () => {
     expect(w.text()).toContain('Back to my reviews')
     expect(w.find('a[href="/curation/guide"]').text()).toContain('Reviewer guide')
 
-    // Review-mode section jump nav and #internal-discussion wrapper
+    // Uses standard max-w-7xl container aligned with navbar
+    expect(w.html()).toContain('max-w-7xl')
+    expect(w.html()).not.toContain('max-w-[90rem]')
+
+    // Review-mode section jump nav, mobile review jump link, and #internal-discussion wrapper
     const jumpNav = w.get('nav[aria-label="Jump to review section"]')
     expect(jumpNav.find('a[href="#gda-1"]').text()).toBe('Synopsis')
-    expect(jumpNav.find('a[href="#lumping-splitting"]').text()).toBe('Lumping & splitting')
-    expect(jumpNav.find('a[href="#evidence-rows"]').text()).toBe('Evidence rows')
+    // No evidence_data -> Lumping & splitting jump link is hidden so it is never a dead link
+    expect(jumpNav.find('a[href^="#lumping-splitting"]').exists()).toBe(false)
+    expect(jumpNav.find('a[href="#evidence-rows-1"]').text()).toBe('Evidence rows')
     expect(jumpNav.find('a[href="#internal-discussion"]').text()).toBe('Internal discussion')
+    const mobileReviewLink = jumpNav.get('a[href="#review-panel"]')
+    expect(mobileReviewLink.text()).toBe('Your review')
+    expect(mobileReviewLink.classes()).toContain('lg:hidden')
+    expect(w.find('#review-panel').exists()).toBe(true)
     expect(w.find('#internal-discussion').exists()).toBe(true)
+  })
+
+  it('syncs sorted association order across GeneCuratedAssociations and ReviewPanel with scoped jump links', async () => {
+    const weaker = {
+      ...RECORD,
+      id: 20,
+      disease_id: 'MONDO:0000002',
+      disease_name: 'Zebra nephropathy',
+      relationship_type: 'susceptibility',
+      evidence_strength: 'Likely association',
+      approval_kind: 'ai',
+      review_state: 'in_review',
+      evidence_data: null
+    } as Association
+    const stronger = {
+      ...RECORD,
+      id: 10,
+      disease_id: 'MONDO:0000001',
+      disease_name: 'Alpha tubulopathy',
+      relationship_type: 'mendelian',
+      evidence_strength: 'Definitive',
+      approval_kind: 'ai',
+      review_state: 'in_review',
+      evidence_data: {
+        lumping_splitting: { applicable: true, decision: 'lump', rationale: 'Single spectrum.' },
+        genetic: { probands: [{ proband_label: 'P1', points: 2 }] }
+      }
+    } as Association
+
+    // API returns weaker susceptibility record first; view must sort Mendelian/Definitive first everywhere
+    api.listPublished.mockResolvedValue({
+      data: [weaker, stronger],
+      meta: { total: 2, limit: 100, offset: 0 }
+    })
+    mockReviewsApi.getGeneContext.mockResolvedValue({
+      assigned: true,
+      assignment_id: 15,
+      batch_number: 1,
+      batch_position: 1,
+      batch_total: 10,
+      clinical_group: 'tubulopathy',
+      assignment_state: 'assigned',
+      reviews_by_association: {},
+      next_gene_symbol: null
+    })
+
+    const w = await mountFor('CLDN10', 'reviewer')
+    const panel = w.getComponent(ReviewPanel)
+    expect((panel.props('associations') as Association[]).map(a => a.id)).toEqual([10, 20])
+    expect((panel.props('association') as Association).id).toBe(10)
+
+    // Scoped jump links point to active association #10, including Lumping & splitting since evidence_data is present
+    const jumpNav = w.get('nav[aria-label="Jump to review section"]')
+    expect(jumpNav.find('a[href="#gda-10"]').exists()).toBe(true)
+    expect(jumpNav.find('a[href="#lumping-splitting-10"]').text()).toBe('Lumping & splitting')
+    expect(jumpNav.find('a[href="#evidence-rows-10"]').exists()).toBe(true)
+    expect(w.find('#lumping-splitting-10').exists()).toBe(true)
+    expect(w.find('#evidence-rows-10').exists()).toBe(true)
+    expect(w.get('#gda-10').text()).toContain('Reviewing now')
+    expect(w.get('#gda-20').text()).not.toContain('Reviewing now')
+
+    // Selecting the second association updates active highlight and hides Lumping & splitting (no evidence_data)
+    panel.vm.$emit('select-association', 20)
+    await flushPromises()
+    expect(jumpNav.find('a[href="#gda-20"]').exists()).toBe(true)
+    expect(jumpNav.find('a[href^="#lumping-splitting"]').exists()).toBe(false)
+    expect(jumpNav.find('a[href="#evidence-rows-20"]').exists()).toBe(true)
+    expect(w.get('#gda-20').text()).toContain('Reviewing now')
+    expect(w.get('#gda-10').text()).not.toContain('Reviewing now')
   })
 })

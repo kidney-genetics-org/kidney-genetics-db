@@ -92,7 +92,8 @@ describe('ReviewCommentsCard', () => {
     const thread1 = w.get('[data-testid="comment-thread-1"]')
     expect(thread1.text()).toContain('Dr. Alice Nephro')
     expect(thread1.text()).toContain('Reviewer')
-    expect(thread1.text()).toContain('genetic.probands[0]')
+    expect(thread1.text()).toContain('Probands · row 1')
+    expect(thread1.get('[title="genetic.probands[0]"]').classes()).not.toContain('font-mono')
     expect(thread1.text()).toContain('Synced to Gene Curator')
     expect(thread1.text()).toContain('Check zygosity for proband P1 in PMID:31000001.')
 
@@ -132,7 +133,10 @@ describe('ReviewCommentsCard', () => {
 
     const pill = w.get('[data-testid="selected-anchor-pill"]')
     expect(pill.text()).toContain('Anchored to:')
-    expect(pill.text()).toContain('experimental.models[1]')
+    expect(pill.text()).toContain('Models · row 2')
+    const anchorLabel = pill.get('[title="experimental.models[1]"]')
+    expect(anchorLabel.text()).toBe('Models · row 2')
+    expect(anchorLabel.classes()).not.toContain('font-mono')
 
     const textarea = w.get('textarea[aria-label="New internal review comment"]')
     await textarea.setValue('Mouse knockout recapitulates renal cysts.')
@@ -276,5 +280,51 @@ describe('ReviewCommentsCard', () => {
     await secondBtn.trigger('click')
     expect((textarea.element as { value: string }).value).toBe(`${firstTpl}\n${secondTpl}`)
     w.unmount()
+  })
+
+  it('humanizes known section and row anchors while keeping unknown paths monospace', async () => {
+    mockListComments.mockResolvedValue([
+      makeComment({ id: 30, anchor_path: 'lumping_splitting', body: 'Check split rationale.' }),
+      makeComment({ id: 31, anchor_path: 'genetic.probands[0]', body: 'First proband note.' }),
+      makeComment({ id: 32, anchor_path: 'genetic.segregation[2]', body: 'Third family note.' }),
+      makeComment({ id: 33, anchor_path: 'association.studies[0]', body: 'Study note.' }),
+      makeComment({ id: 34, anchor_path: 'contradictory_evidence[0]', body: 'Refuting paper.' }),
+      makeComment({ id: 35, anchor_path: 'custom.unknown_row[0]', body: 'Custom anchor.' })
+    ])
+
+    const w = mount(ReviewCommentsCard, {
+      props: {
+        associationId: 42,
+        selectedAnchor: 'lumping_splitting'
+      }
+    })
+    await flushPromises()
+
+    // Composer pill humanizes lumping_splitting and keeps raw path in title
+    const pill = w.get('[data-testid="selected-anchor-pill"]')
+    const pillLabel = pill.get('[title="lumping_splitting"]')
+    expect(pillLabel.text()).toBe('Lumping & splitting')
+    expect(pillLabel.classes()).not.toContain('font-mono')
+
+    // Composer pill humanizes row anchor
+    await w.setProps({ selectedAnchor: 'genetic.probands[0]' })
+    const rowPillLabel = w.get('[data-testid="selected-anchor-pill"] [title="genetic.probands[0]"]')
+    expect(rowPillLabel.text()).toBe('Probands · row 1')
+    expect(rowPillLabel.classes()).not.toContain('font-mono')
+
+    // Thread badges
+    expect(w.get('[data-testid="comment-thread-30"]').text()).toContain('Lumping & splitting')
+    expect(w.get('[data-testid="comment-thread-31"]').text()).toContain('Probands · row 1')
+    expect(w.get('[data-testid="comment-thread-32"]').text()).toContain('Segregation · row 3')
+    expect(w.get('[data-testid="comment-thread-33"]').text()).toContain(
+      'Association studies · row 1'
+    )
+    expect(w.get('[data-testid="comment-thread-34"]').text()).toContain(
+      'Contradictory evidence · row 1'
+    )
+
+    const unknownBadge = w.get('[data-testid="comment-thread-35"] [title="custom.unknown_row[0]"]')
+    expect(unknownBadge.text()).toBe('custom.unknown_row[0]')
+    expect(unknownBadge.classes()).toContain('font-mono')
   })
 })

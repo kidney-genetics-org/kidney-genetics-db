@@ -72,8 +72,8 @@ export const SCORE_ANCHORS: readonly string[] = [
   'Class wrong by two or more steps',
   'Class off by one step, or entity definition questionable',
   'Class off by one step, or entity definition questionable',
-  'Same class; evidence or points need correction',
-  'Same class; evidence or points need correction',
+  'Same class; substantive evidence or point corrections needed before release',
+  'Same class; acceptable for release with minor evidence notes',
   'Agree; cosmetic or citation edits only',
   'Agree; cosmetic or citation edits only',
   'Fully agree, nothing to change'
