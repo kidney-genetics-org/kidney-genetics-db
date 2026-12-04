@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { reviewsApi, type ReviewCommentItem } from '@/api/reviews'
+import { QUICK_COMMENT_TEMPLATES, reviewsApi, type ReviewCommentItem } from '@/api/reviews'
 import ReviewCommentsCard from '@/components/curation/ReviewCommentsCard.vue'
 
 vi.mock('@/api/reviews', async importOriginal => ({
@@ -252,5 +252,29 @@ describe('ReviewCommentsCard', () => {
     await flushPromises()
 
     expect(w.get('[role="alert"]').text()).toContain('Association is locked for review.')
+  })
+
+  it('inserts quick comment templates into the new-comment textarea and focuses it', async () => {
+    mockListComments.mockResolvedValue([])
+
+    const w = mount(ReviewCommentsCard, {
+      props: { associationId: 42 },
+      attachTo: document.body
+    })
+    await flushPromises()
+
+    const textarea = w.get('textarea[aria-label="New internal review comment"]')
+    const firstTpl = QUICK_COMMENT_TEMPLATES[0]!
+    const secondTpl = QUICK_COMMENT_TEMPLATES[2]!
+
+    const firstBtn = w.findAll('button').find(b => b.text().trim() === firstTpl)!
+    await firstBtn.trigger('click')
+    expect((textarea.element as { value: string }).value).toBe(firstTpl)
+    expect(document.activeElement).toBe(textarea.element)
+
+    const secondBtn = w.findAll('button').find(b => b.text().trim() === secondTpl)!
+    await secondBtn.trigger('click')
+    expect((textarea.element as { value: string }).value).toBe(`${firstTpl}\n${secondTpl}`)
+    w.unmount()
   })
 })

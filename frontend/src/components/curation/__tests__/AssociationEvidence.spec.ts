@@ -59,6 +59,10 @@ describe('AssociationEvidence', () => {
       defaultOpen: false
     })
 
+    const evidencePanel = wrapper.get('[data-testid="gda-evidence-panel"]')
+    expect(evidencePanel.attributes('id')).toBe('evidence-rows')
+    expect(evidencePanel.classes()).toContain('scroll-mt-24')
+
     const toggle = wrapper.get('button[aria-expanded]')
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(toggle.text()).toContain('Show 2 scored evidence rows')
@@ -84,7 +88,9 @@ describe('AssociationEvidence', () => {
         evidence_data: null
       }
     })
-    expect(wrapper.find('[data-testid="gda-evidence-fallback"]').exists()).toBe(true)
+    const fallback = wrapper.get('[data-testid="gda-evidence-fallback"]')
+    expect(fallback.attributes('id')).toBe('evidence-rows')
+    expect(fallback.classes()).toContain('scroll-mt-24')
     expect(
       wrapper.get('a[href="https://gene-curator.org/scopes/abc/curations/legacy"]').text()
     ).toContain('Inspect evidence rows in Gene Curator')
@@ -111,6 +117,8 @@ describe('AssociationEvidence', () => {
     })
 
     const panel = wrapper.get('[data-testid="gda-lumping-splitting"]')
+    expect(panel.attributes('id')).toBe('lumping-splitting')
+    expect(panel.classes()).toContain('scroll-mt-24')
     expect(panel.text()).toContain('Lumping & splitting (precuration)')
     expect(panel.text()).toContain('Lump')
     expect(panel.text()).toContain(

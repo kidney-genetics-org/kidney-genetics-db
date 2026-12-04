@@ -261,6 +261,7 @@ class GeneReviewContextResponse(BaseModel):
     batch_total: int | None = None
     clinical_group: str | None = None
     assignment_state: str | None = None
+    next_gene_symbol: str | None = None
     reviews_by_association: dict[int, ExistingReviewSummary] = {}
 
 

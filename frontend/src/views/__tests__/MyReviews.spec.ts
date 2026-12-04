@@ -39,6 +39,7 @@ afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
   document.body.innerHTML = ''
+  localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
 })
 
 function makeUser(role: UserRole, overrides: Partial<User> = {}): User {
@@ -180,8 +181,10 @@ async function mountView(
       { path: '/dashboard', component: { render: () => null } },
       { path: '/network-analysis', component: { render: () => null } },
       { path: '/data-sources', component: { render: () => null } },
+      { path: '/curation/guide', component: { render: () => null } },
       { path: '/curation/associations', component: { render: () => null } },
       { path: '/curation/associations/:symbol', component: { render: () => null } },
+      { path: '/tutorials', component: { render: () => null } },
       { path: '/about', component: { render: () => null } }
     ]
   })
@@ -205,6 +208,7 @@ async function mountView(
 describe('MyReviews view', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
     mockedReviewsApi.getOpenCount.mockResolvedValue(7)
   })
 
@@ -260,10 +264,47 @@ describe('MyReviews view', () => {
 
     // Footer + profile consent link when display_consent is false
     expect(w.text()).toContain('Outside my expertise')
-    expect(w.find('a[href="/profile"]').text()).toContain(
-      'Manage public credit consent in your profile'
-    )
+    expect(
+      w.get('[data-testid="credit-consent-footer"]').find('a[href="/profile"]').text()
+    ).toContain('Manage public credit consent in your profile')
     expect(mockedReviewsApi.getOpenCount).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows Reviewer guide action, dismissible onboarding card, and missing-ORCID reminder', async () => {
+    mockedReviewsApi.getMyQueue.mockResolvedValue(SAMPLE_QUEUE)
+    const { wrapper: w } = await mountView(MyReviews, {
+      user: makeUser('reviewer', { orcid: null })
+    })
+
+    // Reviewer guide button in PageHeader actions
+    const header = w.get('[data-slot="page-header"]')
+    expect(header.find('a[href="/curation/guide"]').text()).toContain('Reviewer guide')
+
+    // Dismissible 3-step quick-start card
+    const onboarding = w.get('[data-testid="reviews-onboarding"]')
+    expect(onboarding.text()).toContain('1. Set ORCID & credit on Profile')
+    expect(onboarding.text()).toContain('2. Pull a batch of 10 genes')
+    expect(onboarding.text()).toContain('3. Inspect lumping/splitting & evidence, then score')
+    expect(onboarding.find('a[href="/profile"]').exists()).toBe(true)
+    expect(onboarding.find('a[href="/curation/guide"]').exists()).toBe(true)
+    expect(onboarding.find('a[href="/tutorials#07-expert-review"]').exists()).toBe(true)
+
+    // Missing ORCID reminder strip shown when orcid is absent
+    const orcidReminder = w.get('[data-testid="missing-orcid-reminder"]')
+    expect(orcidReminder.find('a[href="/profile"]').exists()).toBe(true)
+
+    // Dismiss persists in localStorage
+    await onboarding.get('button[aria-label="Dismiss quick start"]').trigger('click')
+    expect(w.find('[data-testid="reviews-onboarding"]').exists()).toBe(false)
+    expect(localStorage.getItem('kgdb-reviews-onboarding-dismissed')).toBe('true')
+
+    // Remount stays dismissed and hides ORCID strip when user has ORCID
+    w.unmount()
+    const { wrapper: w2 } = await mountView(MyReviews, {
+      user: makeUser('reviewer', { orcid: '0000-0002-1234-5678' })
+    })
+    expect(w2.find('[data-testid="reviews-onboarding"]').exists()).toBe(false)
+    expect(w2.find('[data-testid="missing-orcid-reminder"]').exists()).toBe(false)
   })
 
   it('pulls next batch when current batch is done and shows alert on 409', async () => {
@@ -298,7 +339,9 @@ describe('MyReviews view', () => {
       user: makeUser('reviewer', { display_consent: true })
     })
 
-    expect(w.find('a[href="/profile"]').exists()).toBe(false)
+    expect(w.get('[data-testid="credit-consent-footer"]').find('a[href="/profile"]').exists()).toBe(
+      false
+    )
     const pullBtn = w.findAll('button').find(b => b.text().includes('Pull next batch'))!
     expect(pullBtn.classes()).toContain('min-h-11')
 
@@ -357,6 +400,7 @@ describe('MyReviews view', () => {
 describe('AppHeader reviewer badge', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
     mockedReviewsApi.getOpenCount.mockResolvedValue(7)
   })
 

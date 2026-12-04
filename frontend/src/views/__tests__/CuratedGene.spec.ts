@@ -30,6 +30,7 @@ vi.mock('@/api/reviews', async importOriginal => ({
 
 import { curationApi, type Association } from '@/api/curation'
 import { reviewsApi } from '@/api/reviews'
+import ReviewPanel from '@/components/curation/ReviewPanel.vue'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAuthStore } from '@/stores/auth'
 import CuratedGene from '@/views/CuratedGene.vue'
@@ -156,14 +157,25 @@ describe('CuratedGene', () => {
       batch_total: 10,
       clinical_group: 'cyst_cilio',
       assignment_state: 'assigned',
-      reviews_by_association: {}
+      reviews_by_association: {},
+      next_gene_symbol: 'GANAB'
     })
 
     const w = await mountFor('CLDN10', 'reviewer')
     expect(mockReviewsApi.getGeneContext).toHaveBeenCalledWith('CLDN10')
     expect(w.find('aside[aria-label="Your review"]').exists()).toBe(true)
+    expect(w.getComponent(ReviewPanel).props('nextGeneSymbol')).toBe('GANAB')
     expect(w.text()).toContain('Gene 4 of 10 in your batch · 1 association to review')
     expect(w.find('a[href="/reviews"]').text()).toBe('My reviews')
     expect(w.text()).toContain('Back to my reviews')
+    expect(w.find('a[href="/curation/guide"]').text()).toContain('Reviewer guide')
+
+    // Review-mode section jump nav and #internal-discussion wrapper
+    const jumpNav = w.get('nav[aria-label="Jump to review section"]')
+    expect(jumpNav.find('a[href="#gda-1"]').text()).toBe('Synopsis')
+    expect(jumpNav.find('a[href="#lumping-splitting"]').text()).toBe('Lumping & splitting')
+    expect(jumpNav.find('a[href="#evidence-rows"]').text()).toBe('Evidence rows')
+    expect(jumpNav.find('a[href="#internal-discussion"]').text()).toBe('Internal discussion')
+    expect(w.find('#internal-discussion').exists()).toBe(true)
   })
 })

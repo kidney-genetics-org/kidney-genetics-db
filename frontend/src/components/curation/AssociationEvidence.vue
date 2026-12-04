@@ -345,7 +345,12 @@ function formatCell(val: unknown): string {
 </script>
 
 <template>
-  <div v-if="hasEvidence" class="mt-3 border-t border-border pt-3" data-testid="gda-evidence-panel">
+  <div
+    v-if="hasEvidence"
+    id="evidence-rows"
+    class="mt-3 scroll-mt-24 border-t border-border pt-3"
+    data-testid="gda-evidence-panel"
+  >
     <div class="flex flex-wrap items-center justify-between gap-2">
       <button
         type="button"
@@ -377,8 +382,9 @@ function formatCell(val: unknown): string {
     <div v-if="open" class="mt-3 space-y-4">
       <div
         v-if="lumpingSplitting"
+        id="lumping-splitting"
         data-testid="gda-lumping-splitting"
-        class="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+        class="scroll-mt-24 space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -442,8 +448,9 @@ function formatCell(val: unknown): string {
 
       <div
         v-else-if="commentable"
+        id="lumping-splitting"
         data-testid="gda-lumping-splitting-missing"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+        class="flex scroll-mt-24 flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
       >
         <span>
           <strong class="font-medium text-foreground"
@@ -643,7 +650,8 @@ function formatCell(val: unknown): string {
 
   <div
     v-else-if="geneCuratorUrl"
-    class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs text-muted-foreground"
+    id="evidence-rows"
+    class="mt-3 flex scroll-mt-24 flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs text-muted-foreground"
     data-testid="gda-evidence-fallback"
   >
     <span>Detailed evidence rows are available in Gene Curator (re-import to view inline).</span>

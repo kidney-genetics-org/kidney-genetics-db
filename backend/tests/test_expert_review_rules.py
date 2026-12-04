@@ -501,3 +501,79 @@ async def test_sysndd_invariant_no_resave_raw_field_or_import_marks_human_review
     assert rec.human_reviewed_at is None
     assert rec.human_reviewer_id is None
     assert db_session.execute(text("SELECT 1")).scalar_one() == 1
+
+
+@pytest.mark.integration
+async def test_gene_context_returns_next_open_gene_in_batch_and_none_when_done(
+    async_client, db_session
+) -> None:
+    recs = {}
+    for idx, sym in enumerate(("P0NXT1", "P0NXT2", "P0NXT3"), start=1):
+        _, rec = _seed_ai_record(
+            db_session,
+            symbol=sym,
+            hgnc_id=f"HGNC:99914{idx}",
+            clinical_group="cakut",
+        )
+        recs[sym] = rec
+
+    rev = _make_reviewer(db_session, "p0_next_rev", ["cakut"])
+    pull = await async_client.post("/api/reviews/batches/pull", json={}, headers=_bearer(rev))
+    assert pull.status_code == 201, pull.text
+    symbols = pull.json()["gene_symbols"]
+    assert len(symbols) >= 3
+    first, second, third = symbols[0], symbols[1], symbols[2]
+
+    # First gene points to second; last gene wraps around to first
+    ctx_first = await async_client.get(f"/api/reviews/genes/{first}", headers=_bearer(rev))
+    assert ctx_first.status_code == 200
+    assert ctx_first.json()["next_gene_symbol"] == second
+
+    ctx_last = await async_client.get(f"/api/reviews/genes/{symbols[-1]}", headers=_bearer(rev))
+    assert ctx_last.status_code == 200
+    assert ctx_last.json()["next_gene_symbol"] == first
+
+    # Complete every gene except the last one, then verify next_gene_symbol transitions to None
+    for sym in symbols[:-1]:
+        rec = recs[sym]
+        db_session.refresh(rec)
+        done = await async_client.post(
+            f"/api/reviews/associations/{rec.id}",
+            json={
+                "expected_updated_at": rec.updated_at.isoformat(),
+                "checks": ALL_CHECKS,
+                "score": 9,
+                "decision": "release",
+            },
+            headers=_bearer(rev),
+        )
+        assert done.status_code == 201, done.text
+
+    # Completed first gene still points to the one remaining open gene
+    ctx_after = await async_client.get(f"/api/reviews/genes/{first}", headers=_bearer(rev))
+    assert ctx_after.status_code == 200
+    assert ctx_after.json()["next_gene_symbol"] == symbols[-1]
+
+    # The lone remaining open gene has no OTHER open gene -> None
+    ctx_only = await async_client.get(f"/api/reviews/genes/{symbols[-1]}", headers=_bearer(rev))
+    assert ctx_only.status_code == 200
+    assert ctx_only.json()["next_gene_symbol"] is None
+
+    # After completing the last gene as well, next_gene_symbol stays None
+    last_rec = recs[symbols[-1]]
+    db_session.refresh(last_rec)
+    done_last = await async_client.post(
+        f"/api/reviews/associations/{last_rec.id}",
+        json={
+            "expected_updated_at": last_rec.updated_at.isoformat(),
+            "checks": ALL_CHECKS,
+            "score": 10,
+            "decision": "release",
+        },
+        headers=_bearer(rev),
+    )
+    assert done_last.status_code == 201, done_last.text
+
+    ctx_done = await async_client.get(f"/api/reviews/genes/{third}", headers=_bearer(rev))
+    assert ctx_done.status_code == 200
+    assert ctx_done.json()["next_gene_symbol"] is None

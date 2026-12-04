@@ -19,16 +19,49 @@ export interface ReviewChecks {
   summary: boolean
 }
 
-export const REVIEW_CHECK_ITEMS: ReadonlyArray<{ key: keyof ReviewChecks; label: string }> = [
+export const REVIEW_CHECK_ITEMS: ReadonlyArray<{
+  key: keyof ReviewChecks
+  label: string
+  help: string
+}> = [
   {
     key: 'entity',
-    label: 'Gene, disease (MONDO) and mode of inheritance are right'
+    label: 'Gene, disease (MONDO) and mode of inheritance are right',
+    help: 'Confirm the HGNC gene symbol, MONDO disease entity, and mode of inheritance match the curated evidence.'
   },
-  { key: 'lumping_splitting', label: 'Lumping or splitting decision fits' },
-  { key: 'evidence', label: 'Evidence rows and points are right' },
-  { key: 'classification', label: 'The class is right' },
-  { key: 'kidney_phenotype', label: 'The kidney phenotype is clear' },
-  { key: 'summary', label: 'The summary text is accurate' }
+  {
+    key: 'lumping_splitting',
+    label: 'Lumping or splitting decision fits',
+    help: 'Verify the precuration Lumping & splitting card: same mechanism + overlapping spectrum → Lump; distinct mechanism, inheritance, or clinical entity → Split.'
+  },
+  {
+    key: 'evidence',
+    label: 'Evidence rows and points are right',
+    help: 'Check that genetic and experimental rows match the cited papers, avoid double-counting, and follow ClinGen SOP point caps.'
+  },
+  {
+    key: 'classification',
+    label: 'The class is right',
+    help: 'Verify the final validity classification matches the total evidence points, replication over time, and any contradictory evidence.'
+  },
+  {
+    key: 'kidney_phenotype',
+    label: 'The kidney phenotype is clear',
+    help: 'Confirm that kidney manifestations are genuinely driven by this gene rather than incidental or secondary findings.'
+  },
+  {
+    key: 'summary',
+    label: 'The summary text is accurate',
+    help: 'Ensure the synopsis accurately summarizes the scored cases, functional data, and clinical spectrum without overstating.'
+  }
+]
+
+export const QUICK_COMMENT_TEMPLATES: readonly string[] = [
+  'Check gnomAD AF',
+  'Revisit lumping/splitting',
+  'Missing recent PMID',
+  'Wrong MOI or zygosity',
+  'Verify kidney phenotype'
 ]
 
 /** Exact 0–10 agreement anchor text from the Phase 0 design spec */
@@ -130,6 +163,7 @@ export interface GeneReviewContext {
   batch_total: number | null
   clinical_group: string | null
   assignment_state: AssignmentState | null
+  next_gene_symbol?: string | null
   reviews_by_association: Record<number, ExistingReviewSummary>
 }
 

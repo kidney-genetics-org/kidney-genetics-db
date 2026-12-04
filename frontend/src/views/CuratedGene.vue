@@ -24,6 +24,12 @@
           <Button variant="outline" size="sm" as-child>
             <RouterLink to="/reviews">Back to my reviews</RouterLink>
           </Button>
+          <Button variant="outline" size="sm" as-child>
+            <RouterLink to="/curation/guide">
+              <BookOpen class="size-4" aria-hidden="true" />
+              Reviewer guide
+            </RouterLink>
+          </Button>
         </template>
         <template v-else>
           <Button
@@ -106,6 +112,37 @@
         class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px]"
       >
         <div class="space-y-6">
+          <nav
+            aria-label="Jump to review section"
+            class="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+          >
+            <span class="mr-1 font-medium text-muted-foreground">Jump to:</span>
+            <a
+              :href="`#gda-${activeAssociation.id}`"
+              class="rounded-md px-2 py-1 font-medium text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              Synopsis
+            </a>
+            <a
+              href="#lumping-splitting"
+              class="rounded-md px-2 py-1 font-medium text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              Lumping &amp; splitting
+            </a>
+            <a
+              href="#evidence-rows"
+              class="rounded-md px-2 py-1 font-medium text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              Evidence rows
+            </a>
+            <a
+              v-if="canComment"
+              href="#internal-discussion"
+              class="rounded-md px-2 py-1 font-medium text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              Internal discussion
+            </a>
+          </nav>
           <GeneCuratedAssociations
             :records="records"
             :no-association="noAssociation"
@@ -114,7 +151,12 @@
             expand-evidence
             @anchor-comment="(assocId, path) => handleAnchorComment(assocId, path)"
           />
-          <div v-if="canComment && activeAssociation" ref="commentsCardRef">
+          <div
+            v-if="canComment && activeAssociation"
+            id="internal-discussion"
+            ref="commentsCardRef"
+            class="scroll-mt-24"
+          >
             <ReviewCommentsCard
               :association-id="activeAssociation.id"
               :association-label="commentsAssociationLabel"
@@ -130,6 +172,7 @@
           :assignment-state="reviewContext?.assignment_state ?? null"
           :batch-position="reviewContext?.batch_position ?? null"
           :batch-total="reviewContext?.batch_total ?? null"
+          :next-gene-symbol="reviewContext?.next_gene_symbol ?? null"
           @select-association="selectAssociation"
           @submitted="onReviewSubmitted"
           @reload="load"
@@ -143,7 +186,12 @@
           standalone
           @anchor-comment="(assocId, path) => handleAnchorComment(assocId, path)"
         />
-        <div v-if="canComment && activeAssociation" ref="commentsCardRef">
+        <div
+          v-if="canComment && activeAssociation"
+          id="internal-discussion"
+          ref="commentsCardRef"
+          class="scroll-mt-24"
+        >
           <ReviewCommentsCard
             :association-id="activeAssociation.id"
             :association-label="commentsAssociationLabel"
@@ -159,7 +207,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Check, Download, FileJson, FileSpreadsheet, FileText, Share2 } from 'lucide-vue-next'
+import {
+  BookOpen,
+  Check,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
+  Share2
+} from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { curationApi, type Association, type NoAssociationAssessment } from '@/api/curation'
 import { geneApi } from '@/api/genes'

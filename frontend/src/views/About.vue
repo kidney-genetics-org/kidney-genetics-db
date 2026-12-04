@@ -124,10 +124,14 @@
             <li>
               <strong class="font-semibold">AI-assisted, human-reviewed.</strong> An AI agent may
               draft a curation; such records say "AI-assisted" and name the model, or mark the
-              curator or reviewer as an "AI agent" when the agent did that step itself. A record is
-              reviewed by a second person before it is published, unless only an AI reviewer
-              approved it in Gene Curator: then it is marked "AI-reviewed · pending human review"
-              until a KGDB curator reviews it, and "Human-reviewed" after.
+              curator or reviewer as an "AI agent" when the agent did that step itself. Records
+              approved only by an AI reviewer in Gene Curator undergo single-reviewer domain-expert
+              review in KGDB, including a precuration lumping &amp; splitting audit and evidence
+              check. Badges track each stage: "In expert review" while assigned, "Changes requested"
+              when minor edits are needed in Gene Curator, "Under expert discussion" when held for
+              curator review, and "Human-reviewed" once released. See the
+              <RouterLink to="/curation/guide" :class="LINK">Reviewer guide</RouterLink> for the
+              full review workflow and decision criteria.
             </li>
             <li>
               <strong class="font-semibold">Diagnostics do not score.</strong> The recommended

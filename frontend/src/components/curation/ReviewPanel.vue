@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /** Sticky review panel for an assigned domain expert on CuratedGene (Phase 0). */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { CircleCheck, ExternalLink, MessageSquare } from 'lucide-vue-next'
+import { RouterLink } from 'vue-router'
+import { ArrowRight, CircleCheck, ExternalLink, HelpCircle, MessageSquare } from 'lucide-vue-next'
 import { isPublicUrl, type Association } from '@/api/curation'
 import {
+  QUICK_COMMENT_TEMPLATES,
   REVIEW_CHECK_ITEMS,
   SCORE_ANCHORS,
   extractReviewApiError,
@@ -16,6 +18,7 @@ import {
 } from '@/api/reviews'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const props = defineProps<{
   association: Association
@@ -24,6 +27,7 @@ const props = defineProps<{
   assignmentState?: AssignmentState | null
   batchPosition?: number | null
   batchTotal?: number | null
+  nextGeneSymbol?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -56,6 +60,7 @@ const comment = ref('')
 const submitting = ref(false)
 const errorMessage = ref<string | null>(null)
 const isConflict = ref(false)
+const showRubric = ref(false)
 type Focusable = { focus: () => void }
 
 const commentRef = ref<Focusable | null>(null)
@@ -91,6 +96,20 @@ const isClosedWithoutReview = computed(
 )
 
 const canRelease = computed(() => score.value !== null && score.value >= 7)
+
+const allChecked = computed(() => REVIEW_CHECK_ITEMS.every(item => checks[item.key]))
+
+function toggleAllChecks(): void {
+  const next = !allChecked.value
+  for (const item of REVIEW_CHECK_ITEMS) {
+    checks[item.key] = next
+  }
+}
+
+function insertTemplate(template: string): void {
+  comment.value = comment.value.trim() ? `${comment.value.trimEnd()}\n${template}` : template
+  commentRef.value?.focus()
+}
 
 function selectScore(value: number): void {
   score.value = value
@@ -184,21 +203,65 @@ async function submit(decision: ReviewDecision): Promise<void> {
     <div class="space-y-1">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h2 class="text-lg font-semibold">Your review</h2>
-        <a
-          v-if="isPublicUrl(association.external_url)"
-          :href="association.external_url"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        >
-          Gene Curator
-          <ExternalLink class="size-3" aria-hidden="true" />
-          <span class="sr-only">(opens in a new tab)</span>
-        </a>
+        <div class="flex items-center gap-2.5">
+          <button
+            type="button"
+            :aria-expanded="showRubric"
+            aria-controls="review-rubric-box"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            @click="showRubric = !showRubric"
+          >
+            <HelpCircle class="size-3.5" aria-hidden="true" />
+            Rubric
+          </button>
+          <a
+            v-if="isPublicUrl(association.external_url)"
+            :href="association.external_url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            Gene Curator
+            <ExternalLink class="size-3" aria-hidden="true" />
+            <span class="sr-only">(opens in a new tab)</span>
+          </a>
+        </div>
       </div>
       <p class="text-xs text-muted-foreground tabular-nums">
         Updated {{ association.updated_at.slice(0, 10) }}
       </p>
+      <div
+        v-if="showRubric"
+        id="review-rubric-box"
+        data-testid="review-rubric-box"
+        class="mt-2 space-y-2 rounded-lg border border-border bg-muted/60 p-3 text-xs text-foreground"
+      >
+        <p class="font-semibold">Agreement bands (0–10)</p>
+        <ul class="space-y-1 text-muted-foreground">
+          <li>
+            <strong class="font-medium text-foreground tabular-nums">0–3</strong> · Major error or
+            wrong entity
+          </li>
+          <li>
+            <strong class="font-medium text-foreground tabular-nums">4–6</strong> · Step off or
+            needs correction
+          </li>
+          <li>
+            <strong class="font-medium text-foreground tabular-nums">7–10</strong> · Agree · release
+            eligible
+          </li>
+        </ul>
+        <p class="text-muted-foreground">
+          Release needs a score of 7 or more. Minor edits, Do not release, and Outside my expertise
+          require a comment.
+        </p>
+        <RouterLink
+          to="/curation/guide"
+          class="inline-flex items-center gap-1 rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          Full reviewer guide
+        </RouterLink>
+      </div>
     </div>
 
     <div v-if="associations && associations.length > 1" class="space-y-1.5">
@@ -239,6 +302,12 @@ async function submit(decision: ReviewDecision): Promise<void> {
       <p class="text-xs text-muted-foreground tabular-nums">
         Submitted {{ existingReview.created_at.slice(0, 10) }}
       </p>
+      <Button v-if="nextGeneSymbol" as-child size="sm" class="mt-1 w-full">
+        <RouterLink :to="`/curation/associations/${nextGeneSymbol}`">
+          Next gene in batch ({{ nextGeneSymbol }})
+          <ArrowRight class="size-4" aria-hidden="true" />
+        </RouterLink>
+      </Button>
     </div>
 
     <div
@@ -254,19 +323,43 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
     <template v-else>
       <fieldset class="m-0 space-y-2 border-0 p-0">
-        <legend class="mb-2 text-sm font-semibold">Checks</legend>
-        <label
+        <legend class="sr-only">Checks</legend>
+        <div class="flex items-center justify-between gap-2">
+          <span aria-hidden="true" class="text-sm font-semibold">Checks</span>
+          <button
+            type="button"
+            class="cursor-pointer rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            @click="toggleAllChecks"
+          >
+            {{ allChecked ? 'Clear' : 'Check all 6' }}
+          </button>
+        </div>
+        <div
           v-for="item in REVIEW_CHECK_ITEMS"
           :key="item.key"
-          class="flex min-h-6 cursor-pointer items-start gap-2.5 text-sm leading-snug"
+          class="flex min-h-6 items-start justify-between gap-1.5"
         >
-          <input
-            v-model="checks[item.key]"
-            type="checkbox"
-            class="mt-0.5 size-4 shrink-0 cursor-pointer rounded-xs accent-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          />
-          <span>{{ item.label }}</span>
-        </label>
+          <label class="flex flex-1 cursor-pointer items-start gap-2.5 text-sm leading-snug">
+            <input
+              v-model="checks[item.key]"
+              type="checkbox"
+              class="mt-0.5 size-4 shrink-0 cursor-pointer rounded-xs accent-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            />
+            <span>{{ item.label }}</span>
+          </label>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <button
+                type="button"
+                :aria-label="`Help: ${item.label}`"
+                class="mt-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <HelpCircle class="size-3.5" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent class="max-w-xs">{{ item.help }}</TooltipContent>
+          </Tooltip>
+        </div>
       </fieldset>
 
       <fieldset class="m-0 space-y-2 border-0 p-0">
@@ -304,6 +397,17 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
       <div class="space-y-1.5">
         <label for="review-comment" class="block text-sm font-semibold">Comment</label>
+        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Quick comment templates">
+          <button
+            v-for="tpl in QUICK_COMMENT_TEMPLATES"
+            :key="tpl"
+            type="button"
+            class="cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            @click="insertTemplate(tpl)"
+          >
+            {{ tpl }}
+          </button>
+        </div>
         <textarea
           id="review-comment"
           ref="commentRef"

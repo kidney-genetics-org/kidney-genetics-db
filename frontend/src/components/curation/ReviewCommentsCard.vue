@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-vue-next'
 import {
+  QUICK_COMMENT_TEMPLATES,
   extractReviewApiError,
   reviewsApi,
   type ReviewCommentItem,
@@ -187,6 +188,11 @@ function replaceComment(updated: ReviewCommentItem): void {
   if (idx !== -1) {
     comments.value[idx] = updated
   }
+}
+
+function insertTemplate(template: string): void {
+  newBody.value = newBody.value.trim() ? `${newBody.value.trimEnd()}\n${template}` : template
+  composerRef.value?.focus()
 }
 
 async function submitNewComment(): Promise<void> {
@@ -641,6 +647,18 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
               </option>
             </select>
           </template>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Quick comment templates">
+          <button
+            v-for="tpl in QUICK_COMMENT_TEMPLATES"
+            :key="tpl"
+            type="button"
+            class="cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            @click="insertTemplate(tpl)"
+          >
+            {{ tpl }}
+          </button>
         </div>
 
         <textarea

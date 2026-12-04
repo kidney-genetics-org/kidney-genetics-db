@@ -532,17 +532,25 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
     if assignment is None:
         return GeneReviewContextResponse(assigned=False)
 
-    batch_ids = [
-        row[0]
-        for row in db.query(ReviewAssignment.id)
+    batch_rows = (
+        db.query(ReviewAssignment.id, ReviewAssignment.state, Gene.approved_symbol)
+        .join(Gene, Gene.id == ReviewAssignment.gene_id)
         .filter(
             ReviewAssignment.reviewer_id == reviewer.id,
             ReviewAssignment.batch_number == assignment.batch_number,
         )
         .order_by(ReviewAssignment.id.asc())
         .all()
-    ]
+    )
+    batch_ids = [row[0] for row in batch_rows]
     batch_position = batch_ids.index(assignment.id) + 1 if assignment.id in batch_ids else 1
+    next_gene_symbol = next(
+        (sym for aid, state, sym in batch_rows if state == "assigned" and aid > assignment.id),
+        next(
+            (sym for aid, state, sym in batch_rows if state == "assigned" and aid < assignment.id),
+            None,
+        ),
+    )
 
     rev_rows = (
         db.query(GdaReview)
@@ -572,6 +580,7 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
         batch_total=len(batch_ids),
         clinical_group=assignment.clinical_group,
         assignment_state=assignment.state,
+        next_gene_symbol=next_gene_symbol,
         reviews_by_association=by_assoc,
     )
 

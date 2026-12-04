@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { CircleX, ClipboardCheck } from 'lucide-vue-next'
+import { BookOpen, CircleX, ClipboardCheck, TriangleAlert, X } from 'lucide-vue-next'
 import {
   CLINICAL_GROUP_LABELS,
   extractReviewApiError,
@@ -41,6 +41,30 @@ import {
 
 const authStore = useAuthStore()
 const reviewsStore = useReviewsStore()
+
+const LINK = 'text-primary underline-offset-4 hover:underline'
+const ONBOARDING_STORAGE_KEY = 'kgdb-reviews-onboarding-dismissed'
+
+function readOnboardingDismissed(): boolean {
+  try {
+    return (
+      typeof localStorage !== 'undefined' && localStorage.getItem(ONBOARDING_STORAGE_KEY) === 'true'
+    )
+  } catch {
+    return false
+  }
+}
+
+const onboardingDismissed = ref(readOnboardingDismissed())
+
+function dismissOnboarding(): void {
+  onboardingDismissed.value = true
+  try {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true')
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
 
 const queue = ref<MyQueueResponse | null>(null)
 const loading = ref(true)
@@ -127,7 +151,74 @@ onMounted(load)
           </BreadcrumbList>
         </Breadcrumb>
       </template>
+      <template #actions>
+        <Button variant="outline" size="sm" as-child>
+          <RouterLink to="/curation/guide">
+            <BookOpen class="size-4" aria-hidden="true" />
+            Reviewer guide
+          </RouterLink>
+        </Button>
+      </template>
     </PageHeader>
+
+    <Card v-if="!onboardingDismissed" data-testid="reviews-onboarding" class="mb-4 gap-3 p-4">
+      <div class="flex items-start justify-between gap-3">
+        <h2 class="text-sm font-semibold text-foreground">Quick start for expert reviewers</h2>
+        <button
+          type="button"
+          aria-label="Dismiss quick start"
+          title="Dismiss quick start"
+          class="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          @click="dismissOnboarding"
+        >
+          <X class="size-4" aria-hidden="true" />
+        </button>
+      </div>
+      <ol class="grid gap-3 text-sm sm:grid-cols-3">
+        <li class="space-y-0.5">
+          <p class="font-medium text-foreground">1. Set ORCID &amp; credit on Profile</p>
+          <p class="text-xs text-muted-foreground">
+            Add your ORCID iD and public-credit preference on your
+            <RouterLink to="/profile" :class="LINK">Profile</RouterLink>.
+          </p>
+        </li>
+        <li class="space-y-0.5">
+          <p class="font-medium text-foreground">2. Pull a batch of 10 genes</p>
+          <p class="text-xs text-muted-foreground">
+            Pull genes from your clinical group and work through them at your own pace.
+          </p>
+        </li>
+        <li class="space-y-0.5">
+          <p class="font-medium text-foreground">
+            3. Inspect lumping/splitting &amp; evidence, then score
+          </p>
+          <p class="text-xs text-muted-foreground">
+            Audit precuration rationale and evidence rows, score 0–10, and submit your decision.
+          </p>
+        </li>
+      </ol>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <RouterLink to="/curation/guide" :class="LINK">Read the Reviewer guide</RouterLink>
+        <RouterLink to="/tutorials#07-expert-review" :class="LINK">
+          Watch the expert review walkthrough
+        </RouterLink>
+      </div>
+    </Card>
+
+    <div
+      v-if="authStore.isAuthenticated && !authStore.user?.orcid"
+      data-testid="missing-orcid-reminder"
+      role="status"
+      class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-4 py-2.5 text-sm"
+    >
+      <p class="flex items-center gap-2 text-foreground">
+        <TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
+        <span>Add your ORCID iD before releasing records so your public credit links cleanly.</span>
+      </p>
+      <RouterLink to="/profile" class="font-medium text-primary underline-offset-4 hover:underline">
+        Add ORCID on Profile
+      </RouterLink>
+    </div>
 
     <div
       v-if="pullError"
@@ -292,7 +383,7 @@ onMounted(load)
       </Card>
     </DataState>
 
-    <p class="mt-4 max-w-[70ch] text-sm text-muted-foreground">
+    <p data-testid="credit-consent-footer" class="mt-4 max-w-[70ch] text-sm text-muted-foreground">
       Not your field? Use “Outside my expertise” on the record; the gene goes back to the pool. Your
       reviews appear under your name and ORCID once a record is released.<template
         v-if="!authStore.user?.display_consent"

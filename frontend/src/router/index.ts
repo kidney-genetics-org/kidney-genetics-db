@@ -118,6 +118,16 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/curation/guide',
+    name: 'reviewer-guide',
+    component: () => import('../views/ReviewerGuide.vue'),
+    meta: {
+      title: 'Reviewer guide',
+      description:
+        'Expert review handbook for Kidney-Genetics Database curations: quick start, decision matrix, ClinGen lumping & splitting, 0–10 agreement anchors, and privacy rules.'
+    }
+  },
+  {
     path: '/curation/associations',
     name: 'curated-associations',
     component: () => import('../views/CuratedAssociations.vue'),

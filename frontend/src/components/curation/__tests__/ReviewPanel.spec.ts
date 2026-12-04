@@ -1,9 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { h } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { RouterLinkStub, flushPromises, mount } from '@vue/test-utils'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { Association } from '@/api/curation'
-import { REVIEW_CHECK_ITEMS, SCORE_ANCHORS, reviewsApi } from '@/api/reviews'
+import {
+  QUICK_COMMENT_TEMPLATES,
+  REVIEW_CHECK_ITEMS,
+  SCORE_ANCHORS,
+  reviewsApi
+} from '@/api/reviews'
 import ReviewPanel from '@/components/curation/ReviewPanel.vue'
 
 vi.mock('@/api/reviews', async importOriginal => ({
@@ -53,7 +58,14 @@ const mountPanel = (props: Record<string, unknown> = {}) =>
           })
         )
     },
-    { attachTo: document.body }
+    {
+      attachTo: document.body,
+      global: {
+        stubs: {
+          RouterLink: RouterLinkStub
+        }
+      }
+    }
   )
 
 describe('ReviewPanel', () => {
@@ -233,6 +245,101 @@ describe('ReviewPanel', () => {
     expect(w.text()).toContain('9/10')
     expect(w.text()).toContain('Looks accurate.')
     expect(w.find('[role="radiogroup"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('Next gene in batch')
+    w.unmount()
+  })
+
+  it('toggles the inline rubric box with agreement bands and link to the reviewer guide', async () => {
+    const w = mountPanel()
+    const toggle = w.findAll('button').find(b => b.text().includes('Rubric'))!
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(w.find('[data-testid="review-rubric-box"]').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    const box = w.get('[data-testid="review-rubric-box"]')
+    expect(box.text()).toContain('0–3')
+    expect(box.text()).toContain('4–6')
+    expect(box.text()).toContain('7–10')
+    expect(box.text()).toContain('Full reviewer guide')
+    const guideLink = box.getComponent(RouterLinkStub)
+    expect(guideLink.props('to')).toBe('/curation/guide')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(w.find('[data-testid="review-rubric-box"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('supports Check all 6 / Clear toggle and renders help triggers for every check', async () => {
+    const w = mountPanel()
+    const checkboxes = w.findAll('input[type="checkbox"]')
+    for (const item of REVIEW_CHECK_ITEMS) {
+      expect(item.help.length).toBeGreaterThan(10)
+      expect(w.find(`button[aria-label="Help: ${item.label}"]`).exists()).toBe(true)
+    }
+
+    const checkAllBtn = w.findAll('button').find(b => b.text().trim() === 'Check all 6')!
+    await checkAllBtn.trigger('click')
+    for (const cb of checkboxes) {
+      expect((cb.element as { checked: boolean }).checked).toBe(true)
+    }
+    expect(checkAllBtn.text().trim()).toBe('Clear')
+
+    await checkAllBtn.trigger('click')
+    for (const cb of checkboxes) {
+      expect((cb.element as { checked: boolean }).checked).toBe(false)
+    }
+    expect(checkAllBtn.text().trim()).toBe('Check all 6')
+    w.unmount()
+  })
+
+  it('inserts quick comment templates into #review-comment and focuses it', async () => {
+    const w = mountPanel()
+    const textarea = w.get('#review-comment')
+    const firstTpl = QUICK_COMMENT_TEMPLATES[0]!
+    const secondTpl = QUICK_COMMENT_TEMPLATES[1]!
+
+    const firstBtn = w.findAll('button').find(b => b.text().trim() === firstTpl)!
+    await firstBtn.trigger('click')
+    expect((textarea.element as { value: string }).value).toBe(firstTpl)
+    expect(document.activeElement).toBe(textarea.element)
+
+    const secondBtn = w.findAll('button').find(b => b.text().trim() === secondTpl)!
+    await secondBtn.trigger('click')
+    expect((textarea.element as { value: string }).value).toBe(`${firstTpl}\n${secondTpl}`)
+    w.unmount()
+  })
+
+  it('renders Next gene in batch CTA in existing review summary when nextGeneSymbol is provided', () => {
+    const w = mountPanel({
+      association: {
+        ...ASSOCIATION,
+        human_reviewed_at: '2026-12-03T19:00:00Z',
+        review_state: null
+      },
+      existingReview: {
+        id: 100,
+        association_id: 42,
+        checks: {
+          entity: true,
+          lumping_splitting: true,
+          evidence: true,
+          classification: true,
+          kidney_phenotype: true,
+          summary: true
+        },
+        score: 9,
+        decision: 'release',
+        comment: null,
+        created_at: '2026-12-03T19:00:00Z'
+      },
+      nextGeneSymbol: 'PKD1'
+    })
+    const summary = w.get('[data-testid="existing-review-summary"]')
+    const link = summary.getComponent(RouterLinkStub)
+    expect(link.props('to')).toBe('/curation/associations/PKD1')
+    expect(link.text()).toContain('Next gene in batch (PKD1)')
     w.unmount()
   })
 })
