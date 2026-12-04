@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.1] - 2026-12-04
+
+Backend and frontend 0.36.1; MCP server 1.0.1.
+
+### Fixed & Improved
+
+- **Profile self-service & layout (`/profile`)**: Added a self-service ORCID and institutional affiliation form alongside a balanced 2-column grid layout.
+- **ReviewPanel usability**: Added a pinned decision footer, live privacy/public credit preview, draft preservation across edits, and differentiated 6-item vs. 7-item rubric jump anchors.
+- **Responsive mobile layouts**: Added responsive mobile card layouts on `/reviews` (`MyReviews`) and `/curation/guide` (`ReviewerGuide`).
+- **Multi-association curation polish (`CuratedGene`)**: Synchronized multi-association sort order across views, scoped unique DOM IDs per association, and added a `"Reviewing now"` highlight for the active review target.
+- **Evidence, comments & admin review clarity**: Humanized comment row anchor labels (`ReviewCommentsCard`), right-aligned numeric evidence columns (`AssociationEvidence`), and replaced the unstructured needs-attention list in `AdminReview` with a structured ledger.
+
 ## [0.36.0] - 2026-12-04
 
 Backend and frontend 0.36.0; MCP server 1.0.1.
