@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.0] - 2026-12-04
+
+Backend and frontend 0.36.0; MCP server 1.0.1.
+
+### Added
+
+- **Reviewer Handbook (`/curation/guide`)**: Added a dedicated reviewer guide documenting the ClinGen-aligned 6-item review rubric, review outcomes, lumping/splitting checks, and ORCID attribution workflow.
+- **ReviewPanel ergonomics & batch flow**: Added a collapsible `? Rubric` drawer, per-check clinical tooltips, a `"Check all 6"` shortcut, quick-comment template chips for common review notes, and a `Next gene in batch` CTA backed by batch navigation metadata.
+- **Reviewer onboarding & section navigation**: Added an onboarding strip and ORCID linking prompt on `/reviews` (`MyReviews`), plus section jump navigation across curated gene review cards (`CuratedGene`, `AssociationEvidence`, `ReviewCommentsCard`).
+
+### Changed
+
+- **About page**: Updated `About.vue` to reflect the expert review workflow and link to the Reviewer Handbook.
+
 ## [0.35.0] - 2026-12-03
 
 Backend and frontend 0.35.0; MCP server 1.0.1.
