@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.3] - 2026-12-05
+
+Backend and frontend 0.36.3; MCP server 1.0.1.
+
+### Improved
+
+- **Assigned review task discoverability (`AppHeader`, `UserMenu`, `CuratedAssociations`)**: Surfaced **My reviews** with live open-gene count in the header (desktop and mobile) for admins with active assignments as well as reviewers, added **My Reviews** to the account dropdown, added a compact assigned-genes chip strip at the top of `/curation/associations`, and added inline **Assigned to you** badges on matching published association rows.
+
 ## [0.36.2] - 2026-12-05
 
 Backend and frontend 0.36.2; MCP server 1.0.1.
