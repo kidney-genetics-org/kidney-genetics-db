@@ -45,15 +45,19 @@ const reviewsStore = useReviewsStore()
 const { isDark, toggleTheme } = useAppTheme()
 
 watch(
-  () => authStore.isReviewer,
-  isReviewer => {
-    if (isReviewer) {
+  () => authStore.canReview,
+  canReview => {
+    if (canReview) {
       void reviewsStore.refreshOpenCount()
     } else {
       reviewsStore.reset()
     }
   },
   { immediate: true }
+)
+
+const showMyReviews = computed(
+  () => authStore.isReviewer || (authStore.canReview && reviewsStore.openCount > 0)
 )
 
 const drawerOpen = ref(false)
@@ -143,7 +147,7 @@ const drawerItem =
       </nav>
 
       <div class="hidden items-center gap-2 lg:flex">
-        <Button v-if="authStore.isReviewer" variant="outline" size="sm" as-child>
+        <Button v-if="showMyReviews" variant="outline" size="sm" as-child>
           <RouterLink to="/reviews">
             <ClipboardCheck class="size-4" aria-hidden="true" />
             My reviews
@@ -220,7 +224,7 @@ const drawerItem =
             My Profile
           </button>
           <button
-            v-if="authStore.isReviewer"
+            v-if="showMyReviews"
             :class="[drawerItem, 'text-foreground']"
             @click="navigateMobile('/reviews')"
           >

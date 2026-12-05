@@ -8,7 +8,7 @@
  */
 import { ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ChevronDown } from 'lucide-vue-next'
+import { ChevronDown, ClipboardCheck } from 'lucide-vue-next'
 import {
   clinicalGroupLabel,
   clinicalGroupText,
@@ -32,6 +32,8 @@ const props = defineProps<{
   /** Number of trailing cells the parent renders through the `trailing` slot */
   trailing: number
   rowTestId: (_record: Association) => string
+  /** Symbols currently assigned to the signed-in reviewer/admin */
+  assignedSymbols?: ReadonlySet<string>
 }>()
 
 defineSlots<{ trailing(_props: { record: Association }): unknown }>()
@@ -91,6 +93,16 @@ const citationTerms = (r: Association) => r.citations.map(id => ({ id }))
             class="rounded-sm font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {{ pair.gene }}
+          </RouterLink>
+          <RouterLink
+            v-if="assignedSymbols?.has(pair.gene)"
+            :to="`/curation/associations/${pair.gene}`"
+            data-testid="gda-assigned-chip"
+            :title="`Assigned to you — open expert review for ${pair.gene}`"
+            class="inline-flex items-center gap-1 rounded-md border border-info/30 bg-info-subtle px-1.5 py-0.5 text-xs font-medium text-info transition-colors hover:border-info focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <ClipboardCheck class="size-3" aria-hidden="true" />
+            Assigned to you
           </RouterLink>
           <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
             <OntologyTerm :id="pair.id" :name="pair.name" />

@@ -15,11 +15,21 @@ vi.mock('@/api/curation', async importOriginal => ({
   }
 }))
 
+vi.mock('@/api/reviews', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/reviews')>()),
+  reviewsApi: {
+    getMyQueue: vi.fn(),
+    getOpenCount: vi.fn()
+  }
+}))
+
 import { curationApi, type Association } from '@/api/curation'
+import { reviewsApi } from '@/api/reviews'
 import { useAuthStore } from '@/stores/auth'
 import CuratedAssociations from '@/views/CuratedAssociations.vue'
 
 const api = vi.mocked(curationApi)
+const revApi = vi.mocked(reviewsApi)
 const has = (o: object) => expect.objectContaining(o)
 const base = {
   gene_id: 1,
@@ -46,7 +56,10 @@ const page = (data: Association[]) => ({
   meta: { total: data.length, limit: 100, offset: 0 }
 })
 
-async function mountAs(role: 'curator' | 'public' | null, url = '/curation/associations') {
+async function mountAs(
+  role: 'admin' | 'reviewer' | 'curator' | 'public' | null,
+  url = '/curation/associations'
+) {
   const pinia = createPinia()
   setActivePinia(pinia)
   if (role) {
@@ -75,6 +88,16 @@ describe('CuratedAssociations', () => {
     vi.clearAllMocks()
     api.listPublished.mockResolvedValue(page([RECORDS[3]!]))
     api.listWorkflow.mockResolvedValue(page(RECORDS))
+    revApi.getMyQueue.mockResolvedValue({
+      batch_number: null,
+      clinical_group: null,
+      total_genes: 0,
+      done_genes: 0,
+      open_genes: 0,
+      can_pull_next: false,
+      available_groups: [],
+      rows: []
+    })
   })
 
   it('shows anonymous visitors published records with outbound links and no form', async () => {
@@ -461,5 +484,63 @@ describe('CuratedAssociations', () => {
     await w.find('[data-testid="wf-5"] [data-testid="wf-actions"] button').trigger('click')
     await flushPromises()
     expect(api.transition).toHaveBeenCalledWith(ai, 'human-review')
+  })
+
+  it('shows assigned review chips and inline row badges for admins and reviewers, never anonymous users', async () => {
+    revApi.getMyQueue.mockResolvedValueOnce({
+      batch_number: 1,
+      clinical_group: 'neoplasia',
+      total_genes: 2,
+      done_genes: 0,
+      open_genes: 2,
+      can_pull_next: false,
+      available_groups: ['neoplasia'],
+      rows: [
+        {
+          assignment_id: 1,
+          gene_id: 1,
+          gene_symbol: 'PKD1',
+          state: 'assigned',
+          assigned_at: '2026-12-05T00:00:00Z',
+          due_at: '2026-12-26T00:00:00Z',
+          completed_at: null,
+          associations: []
+        },
+        {
+          assignment_id: 2,
+          gene_id: 2,
+          gene_symbol: 'WT1',
+          state: 'assigned',
+          assigned_at: '2026-12-05T00:00:00Z',
+          due_at: '2026-12-26T00:00:00Z',
+          completed_at: null,
+          associations: []
+        }
+      ]
+    })
+
+    const w = await mountAs('admin')
+    const strip = w.find('[data-testid="assigned-review-strip"]')
+    expect(strip.exists()).toBe(true)
+    expect(strip.text()).toContain('2 genes open')
+    expect(strip.text()).toContain('Batch 1')
+    expect(strip.find('a[href="/reviews"]').exists()).toBe(true)
+
+    const chips = strip.findAll('[data-testid="assigned-gene-chip"]')
+    expect(chips.map(c => c.text())).toEqual(['PKD1', 'WT1'])
+    expect(chips[0]!.attributes('href')).toBe('/curation/associations/PKD1')
+
+    // Published PKD1 row gets the inline "Assigned to you" badge
+    const rowBadge = w.find('[data-testid="gda-assigned-chip"]')
+    expect(rowBadge.exists()).toBe(true)
+    expect(rowBadge.text()).toContain('Assigned to you')
+    expect(rowBadge.attributes('href')).toBe('/curation/associations/PKD1')
+
+    // Anonymous visitors never see the strip or row badge
+    revApi.getMyQueue.mockClear()
+    const anon = await mountAs(null)
+    expect(anon.find('[data-testid="assigned-review-strip"]').exists()).toBe(false)
+    expect(anon.find('[data-testid="gda-assigned-chip"]').exists()).toBe(false)
+    expect(revApi.getMyQueue).not.toHaveBeenCalled()
   })
 })

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useReviewsStore } from '@/stores/reviews'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -15,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
   CircleUser,
+  ClipboardCheck,
   ShieldEllipsis,
   LogOut,
   ChevronDown,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-vue-next'
 
 const authStore = useAuthStore()
+const reviewsStore = useReviewsStore()
 const router = useRouter()
 
 const userInitials = computed(() => authStore.user?.username?.charAt(0).toUpperCase() ?? 'U')
@@ -75,6 +78,16 @@ const handleLogout = async () => {
       <DropdownMenuItem @click="goToProfile">
         <CircleUser class="mr-2 size-4" />
         My Profile
+      </DropdownMenuItem>
+      <DropdownMenuItem v-if="authStore.canReview" @click="router.push('/reviews')">
+        <ClipboardCheck class="mr-2 size-4" />
+        <span>My Reviews</span>
+        <span
+          v-if="reviewsStore.openCount > 0"
+          class="ml-auto rounded-md border border-info/30 bg-info-subtle px-1.5 text-xs font-medium text-info tabular-nums"
+        >
+          {{ reviewsStore.openCount }}
+        </span>
       </DropdownMenuItem>
       <DropdownMenuItem v-if="authStore.isCurator" @click="router.push('/curation/reports')">
         <MessageSquareWarning class="mr-2 size-4" />
