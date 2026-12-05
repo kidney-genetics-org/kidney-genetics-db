@@ -42,9 +42,9 @@ immutable `X.Y.Z` tag and the moving `X.Y` and `X` series tags. Pin `X.Y.Z`
 for a reproducible deployment:
 
 ```bash
-docker pull ghcr.io/kidney-genetics-org/kidney-genetics-db/backend:0.36.3
-docker pull ghcr.io/kidney-genetics-org/kidney-genetics-db/frontend:0.36.3
-docker pull ghcr.io/kidney-genetics-org/kidney-genetics-db/mcp:0.36.3
+docker pull ghcr.io/kidney-genetics-org/kidney-genetics-db/backend:0.36.4
+docker pull ghcr.io/kidney-genetics-org/kidney-genetics-db/frontend:0.36.4
+docker pull ghcr.io/kidney-genetics-org/kidney-genetics-db/mcp:0.36.4
 ```
 
 ## Documentation

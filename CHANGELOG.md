@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.4] - 2026-12-05
+
+Backend and frontend 0.36.4; MCP server 1.0.1.
+
+### Fixed & Improved
+
+- **Evidence point breakdown (`AssociationEvidence`)**: Fixed parsing of Gene Curator `score_trace` keys (`key`, `items`, `score`, `raw`, `cap`) so section names, row counts, and capped/raw point totals display accurately instead of dashes; dimmed zero-row categories and humanized `review_flags.*` warning prefixes.
+- **Scannable probands table & row collapsing (`AssociationEvidence`)**: Replaced the overflowing 14-column probands dump with a compact 4-column clinical layout (`Proband & variant`, `Direction`, `Evidence & citation`, `Points`) and collapsed tables longer than 6 rows to the top 5 with a one-click expand toggle (cutting `WT1` scroll height by ~75% with zero horizontal overflow).
+- **Multi-video header & mobile breadcrumb fix (`PageHeader`, `VideoIntro`)**: Wrapped the breadcrumb header row on narrow screens and grouped multi-video routes into a single `Tutorials (n)` dropdown with video titles and durations, eliminating mobile breadcrumb overlap and duplicate `2-min intro` chips.
+- **Review workspace polish (`CuratedGene`, `GeneCuratedAssociations`, `ReviewPanel`, `CuratedAssociations`)**: Synced smooth scrolling when switching between associations on multi-entity genes, tightened `ReviewPanel` desktop vertical rhythm, and unified the mobile batch badge on `/curation/associations`.
+
 ## [0.36.3] - 2026-12-05
 
 Backend and frontend 0.36.3; MCP server 1.0.1.
