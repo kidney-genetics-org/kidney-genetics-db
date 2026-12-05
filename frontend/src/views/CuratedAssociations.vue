@@ -119,6 +119,12 @@ const visibleAssignedSymbols = computed(() =>
 const overflowAssignedCount = computed(() =>
   Math.max(0, reviewsStore.openSymbols.length - MAX_INLINE_TASK_CHIPS)
 )
+let prefetchedGeneView = false
+function prefetchGeneView(): void {
+  if (prefetchedGeneView) return
+  prefetchedGeneView = true
+  void import('@/views/CuratedGene.vue')
+}
 
 const { copied, copy, download, printPdf } = useShareExport()
 // The address bar as-is, so the search and page travel with the link
@@ -324,6 +330,7 @@ async function onSave(input: AssociationInput) {
 
 const loadAll = () => {
   setPublished(routeQuery())
+  if (auth.user?.id && auth.displayCanReview) reviewsStore.hydrateFromCache(auth.user.id)
   if (canCurate.value) store.loadWorkflow()
   if (auth.canReview) void reviewsStore.refreshOpenQueue()
 }
@@ -369,72 +376,77 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
         </template>
       </PageHeader>
 
-      <div class="space-y-6">
+      <div class="flex flex-col gap-6">
         <DataState :error="store.error" error-title="Request failed" @retry="loadAll" />
 
-        <!-- Contextual task strip for signed-in reviewers/admins with open assignments -->
-        <section
-          v-if="auth.canReview && reviewsStore.openCount > 0"
-          data-testid="assigned-review-strip"
-          aria-label="Your assigned expert reviews"
-          class="rounded-xl border border-info/25 bg-info-subtle/40 px-4 py-3"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2 text-sm">
-              <ClipboardCheck class="size-4 shrink-0 text-info" aria-hidden="true" />
-              <span class="font-medium text-foreground">Assigned to you for review</span>
-              <span
-                class="rounded-md border border-info/30 bg-card px-1.5 py-0.5 text-xs font-medium text-info tabular-nums"
-              >
-                {{ reviewsStore.openCount }}
-                {{ reviewsStore.openCount === 1 ? 'gene' : 'genes' }} open
-                <template v-if="reviewsStore.batchNumber">
-                  · Batch {{ reviewsStore.batchNumber }}
-                </template>
-              </span>
-            </div>
-            <div class="flex items-center gap-2">
-              <Button variant="ghost" size="sm" class="h-8 text-xs" as-child>
-                <RouterLink to="/curation/guide">
-                  <BookOpen class="size-3.5" aria-hidden="true" />
-                  Handbook
-                </RouterLink>
-              </Button>
-              <Button variant="default" size="sm" class="h-8" as-child>
-                <RouterLink to="/reviews">
-                  Open My reviews
-                  <ArrowRight class="size-3.5" aria-hidden="true" />
-                </RouterLink>
-              </Button>
-            </div>
-          </div>
-          <div
-            v-if="visibleAssignedSymbols.length"
-            class="mt-2.5 flex flex-wrap items-center gap-1.5"
-            role="list"
-            aria-label="Open assigned genes"
+        <!-- Contextual task strip for signed-in reviewers/admins with open assignments.
+             Reserved via html.has-open-reviews before hydration to keep reload CLS at 0. -->
+        <div class="assigned-strip-slot">
+          <section
+            v-if="auth.displayCanReview && reviewsStore.openCount > 0"
+            data-testid="assigned-review-strip"
+            aria-label="Your assigned expert reviews"
+            class="rounded-xl border border-info/25 bg-info-subtle/40 px-4 py-3"
           >
-            <RouterLink
-              v-for="sym in visibleAssignedSymbols"
-              :key="sym"
-              role="listitem"
-              :to="`/curation/associations/${sym}`"
-              :title="`Open expert review for ${sym}`"
-              data-testid="assigned-gene-chip"
-              class="inline-flex items-center rounded-md border border-border bg-card px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:border-primary hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 text-sm">
+                <ClipboardCheck class="size-4 shrink-0 text-info" aria-hidden="true" />
+                <span class="font-medium text-foreground">Assigned to you for review</span>
+                <span
+                  class="rounded-md border border-info/30 bg-card px-1.5 py-0.5 text-xs font-medium text-info tabular-nums"
+                >
+                  {{ reviewsStore.openCount }}
+                  {{ reviewsStore.openCount === 1 ? 'gene' : 'genes' }} open
+                  <template v-if="reviewsStore.batchNumber">
+                    · Batch {{ reviewsStore.batchNumber }}
+                  </template>
+                </span>
+              </div>
+              <div class="flex items-center gap-2">
+                <Button variant="ghost" size="sm" class="h-8 text-xs" as-child>
+                  <RouterLink to="/curation/guide">
+                    <BookOpen class="size-3.5" aria-hidden="true" />
+                    Handbook
+                  </RouterLink>
+                </Button>
+                <Button variant="default" size="sm" class="h-8" as-child>
+                  <RouterLink to="/reviews">
+                    Open My reviews
+                    <ArrowRight class="size-3.5" aria-hidden="true" />
+                  </RouterLink>
+                </Button>
+              </div>
+            </div>
+            <div
+              v-if="visibleAssignedSymbols.length"
+              class="mt-2.5 flex flex-wrap items-center gap-1.5"
+              role="list"
+              aria-label="Open assigned genes"
             >
-              {{ sym }}
-            </RouterLink>
-            <RouterLink
-              v-if="overflowAssignedCount > 0"
-              role="listitem"
-              to="/reviews"
-              class="inline-flex items-center rounded-md border border-dashed border-info/40 px-2 py-0.5 text-xs font-medium text-info tabular-nums transition-colors hover:border-info focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              +{{ overflowAssignedCount }} more
-            </RouterLink>
-          </div>
-        </section>
+              <RouterLink
+                v-for="sym in visibleAssignedSymbols"
+                :key="sym"
+                role="listitem"
+                :to="`/curation/associations/${sym}`"
+                :title="`Open expert review for ${sym}`"
+                data-testid="assigned-gene-chip"
+                class="inline-flex items-center rounded-md border border-border bg-card px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:border-primary hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                @mouseenter="prefetchGeneView"
+                @focus="prefetchGeneView"
+              >
+                {{ sym }}
+              </RouterLink>
+              <RouterLink
+                v-if="overflowAssignedCount > 0"
+                role="listitem"
+                to="/reviews"
+                class="inline-flex items-center rounded-md border border-dashed border-info/40 px-2 py-0.5 text-xs font-medium text-info tabular-nums transition-colors hover:border-info focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                +{{ overflowAssignedCount }} more
+              </RouterLink>
+            </div>
+          </section>
+        </div>
 
         <!-- Search & filter bar, as on the genes table -->
         <Card class="gap-0 py-0">
@@ -591,7 +603,7 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
               </DropdownMenu>
             </div>
           </CardHeader>
-          <CardContent class="space-y-6">
+          <CardContent class="min-h-[540px] space-y-6">
             <!-- Kept in the DOM while loading so the table does not shift (as on the genes table) -->
             <PaginationBar
               :class="['px-0', { invisible: !store.publishedTotal }]"
@@ -639,7 +651,9 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
                     :records="group.records"
                     :trailing="1"
                     :row-test-id="() => 'gda-row'"
-                    :assigned-symbols="auth.canReview ? reviewsStore.openSymbolSet : undefined"
+                    :assigned-symbols="
+                      auth.displayCanReview ? reviewsStore.openSymbolSet : undefined
+                    "
                   >
                     <template #trailing="{ record }">
                       <TableCell
@@ -654,8 +668,8 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
                   </AssociationRows>
                   <template v-if="group.type === 'mendelian'">
                     <template v-if="store.loading && !store.published.length">
-                      <TableRow v-for="n in 3" :key="`skeleton-${n}`" aria-hidden="true">
-                        <TableCell v-for="c in 4" :key="c">
+                      <TableRow v-for="n in 8" :key="`skeleton-${n}`" aria-hidden="true">
+                        <TableCell v-for="c in 4" :key="c" class="py-5">
                           <div class="h-4 rounded-md bg-muted motion-safe:animate-pulse" />
                         </TableCell>
                       </TableRow>

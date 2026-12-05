@@ -10,6 +10,11 @@
 /* dark: follows the .dark class set by useAppTheme, not the OS preference */
 @custom-variant dark (&:is(.dark *));
 
+/* Prevent SSG-rendered Login button from flashing for signed-in users before auth hydration */
+html.has-session [data-auth-login] {
+  visibility: hidden;
+}
+
 /* ============================================================
    Theme — CSS custom properties for light/dark mode (OKLCH)
    ============================================================ */

@@ -45,11 +45,21 @@ const reviewsStore = useReviewsStore()
 const { isDark, toggleTheme } = useAppTheme()
 
 watch(
+  () => authStore.user?.id,
+  uid => {
+    if (uid && authStore.displayCanReview) {
+      reviewsStore.hydrateFromCache(uid)
+    }
+  },
+  { immediate: true }
+)
+
+watch(
   () => authStore.canReview,
   canReview => {
     if (canReview) {
       void reviewsStore.refreshOpenCount()
-    } else {
+    } else if (!authStore.isInitializing) {
       reviewsStore.reset()
     }
   },
@@ -57,7 +67,7 @@ watch(
 )
 
 const showMyReviews = computed(
-  () => authStore.isReviewer || (authStore.canReview && reviewsStore.openCount > 0)
+  () => authStore.displayIsReviewer || (authStore.displayCanReview && reviewsStore.openCount > 0)
 )
 
 const drawerOpen = ref(false)
@@ -158,8 +168,8 @@ const drawerItem =
             </span>
           </RouterLink>
         </Button>
-        <UserMenu v-if="authStore.isAuthenticated" />
-        <Button v-else variant="default" size="sm" @click="loginModalOpen = true">
+        <UserMenu v-if="authStore.hasDisplaySession" />
+        <Button v-else data-auth-login variant="default" size="sm" @click="loginModalOpen = true">
           <LogIn class="mr-2 size-4" aria-hidden="true" />
           Login
         </Button>
@@ -205,8 +215,8 @@ const drawerItem =
         <SheetDescription class="sr-only">Navigation menu</SheetDescription>
       </SheetHeader>
 
-      <!-- User Section (authenticated) -->
-      <div v-if="authStore.isAuthenticated" class="px-4 py-3">
+      <!-- User Section (authenticated or restoring cached session) -->
+      <div v-if="authStore.hasDisplaySession" class="px-4 py-3">
         <div class="flex items-center gap-3">
           <div
             class="flex size-10 items-center justify-center rounded-full bg-primary text-primary-foreground"

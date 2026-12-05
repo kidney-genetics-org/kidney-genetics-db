@@ -10,12 +10,23 @@
         var m
         try {
           m = localStorage.getItem('kgdb-color-mode')
+          if (localStorage.getItem('user')) document.documentElement.classList.add('has-session')
+          var rc = sessionStorage.getItem('kgdb-reviews-cache')
+          if (rc && JSON.parse(rc).openCount > 0) document.documentElement.classList.add('has-open-reviews')
         } catch (e) {}
         var d = m === 'dark' || (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.classList.toggle('dark', d)
         document.querySelector('meta[name="color-scheme"]').content = d ? 'dark' : 'light'
       })()
     </script>
+    <style>
+      html.has-session [data-auth-login] { visibility: hidden; }
+      html:not(.has-open-reviews) .assigned-strip-slot:empty { display: none; }
+      html.has-open-reviews .assigned-strip-slot:empty {
+        min-height: 5.625rem;
+        border-radius: 0.75rem;
+      }
+    </style>
 
     <!-- Favicon Links (2025 Best Practice) -->
     <link rel="icon" href="/favicon.ico" sizes="32x32">

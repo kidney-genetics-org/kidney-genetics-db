@@ -262,6 +262,36 @@ describe('useAuthStore', () => {
       expect(store.user).toBeNull()
       expect(store.accessToken).toBeNull()
     })
+
+    it('keeps role getters false until accessToken arrives while exposing hasDisplaySession for zero-flash UI', async () => {
+      localStorage.setItem('user', JSON.stringify(mockAdminUser))
+      let resolveRefresh!: (_val: { access_token: string }) => void
+      mockAuthApi.refreshToken.mockReturnValue(
+        new Promise<{ access_token: string }>(resolve => {
+          resolveRefresh = resolve
+        })
+      )
+      mockAuthApi.getCurrentUser.mockResolvedValue(mockAdminUser)
+
+      const store = useAuthStore()
+      const initPromise = store.initialize()
+
+      // Mid-refresh: cached user avoids Login flash, but API capability getters stay false (no 401s)
+      expect(store.isInitializing).toBe(true)
+      expect(store.hasDisplaySession).toBe(true)
+      expect(store.displayCanReview).toBe(true)
+      expect(store.isAuthenticated).toBe(false)
+      expect(store.canReview).toBe(false)
+      expect(store.isAdmin).toBe(false)
+
+      resolveRefresh({ access_token: 'fresh-tok' })
+      await initPromise
+
+      expect(store.isInitializing).toBe(false)
+      expect(store.isAuthenticated).toBe(true)
+      expect(store.canReview).toBe(true)
+      expect(store.isAdmin).toBe(true)
+    })
   })
 
   describe('changePassword', () => {

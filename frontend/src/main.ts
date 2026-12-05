@@ -37,12 +37,12 @@ export const createApp = ViteSSG(
     app.use(pinia)
 
     if (!import.meta.env.SSR) {
-      // Navigation guards (client-only — SSG doesn't need auth)
+      // Start auth refresh immediately in parallel with other client-only module imports
       const { useAuthStore } = await import('./stores/auth')
+      const authStore = useAuthStore()
+      void authStore.initialize()
 
       router!.beforeEach(async to => {
-        const authStore = useAuthStore()
-
         // Wait for the silent token refresh to complete before evaluating guards.
         // This prevents redirecting to /login on page refresh while the HttpOnly
         // cookie refresh is still in-flight.
@@ -66,21 +66,19 @@ export const createApp = ViteSSG(
         }
       })
 
-      // Browser-only initialization
-      const { logService } = await import('./services/logService')
-      const { sanitizeUrl } = await import('./utils/logSanitizer')
-      const { useLogStore } = await import('./stores/logStore')
-      const { toast } = await import('vue-sonner')
+      // Browser-only initialization (loaded in parallel instead of serially)
+      const [{ logService }, { sanitizeUrl }, { useLogStore }, { toast }] = await Promise.all([
+        import('./services/logService'),
+        import('./utils/logSanitizer'),
+        import('./stores/logStore'),
+        import('vue-sonner')
+      ])
 
       const logStore = useLogStore()
       logService.initStore(logStore)
 
       app.config.globalProperties['$log'] = logService
       window.logService = logService
-
-      // Start auth before the first navigation: guards await initReady and
-      // vite-ssg awaits router.isReady() before mounting, so App cannot do it.
-      void useAuthStore().initialize()
 
       logService.info('Kidney Genetics Database application starting', {
         timestamp: new Date().toISOString(),

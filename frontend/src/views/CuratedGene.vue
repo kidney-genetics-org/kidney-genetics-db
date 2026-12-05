@@ -104,7 +104,7 @@
     </p>
 
     <DataState
-      :loading="loading"
+      :loading="pageLoading"
       :error="error"
       error-title="Could not load the associations"
       :empty="!records.length && !noAssociation"
@@ -113,7 +113,40 @@
       @retry="load"
     >
       <template #loading>
-        <div class="space-y-4 rounded-xl border border-border bg-card p-6">
+        <div
+          v-if="expectReviewMode"
+          class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
+        >
+          <div class="space-y-4">
+            <div class="h-10 rounded-lg border border-border bg-card" />
+            <div class="space-y-4 rounded-xl border border-border bg-card p-6">
+              <div class="h-5 w-48 rounded-md bg-muted motion-safe:animate-pulse" />
+              <div class="space-y-2">
+                <div class="h-4 w-full rounded-md bg-muted motion-safe:animate-pulse" />
+                <div class="h-4 w-5/6 rounded-md bg-muted motion-safe:animate-pulse" />
+                <div class="h-4 w-2/3 rounded-md bg-muted motion-safe:animate-pulse" />
+              </div>
+              <div class="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-4">
+                <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+                <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+                <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+                <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+              </div>
+            </div>
+          </div>
+          <div class="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div class="h-5 w-28 rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="space-y-2 pt-1">
+              <div class="h-4 w-full rounded-md bg-muted motion-safe:animate-pulse" />
+              <div class="h-4 w-5/6 rounded-md bg-muted motion-safe:animate-pulse" />
+              <div class="h-4 w-4/5 rounded-md bg-muted motion-safe:animate-pulse" />
+              <div class="h-4 w-full rounded-md bg-muted motion-safe:animate-pulse" />
+            </div>
+            <div class="h-9 w-full rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="h-10 w-full rounded-md bg-muted motion-safe:animate-pulse" />
+          </div>
+        </div>
+        <div v-else class="space-y-4 rounded-xl border border-border bg-card p-6">
           <div class="h-5 w-48 rounded-md bg-muted motion-safe:animate-pulse" />
           <div class="space-y-2">
             <div class="h-4 w-full rounded-md bg-muted motion-safe:animate-pulse" />
@@ -359,6 +392,23 @@ const isReviewMode = computed(() =>
   )
 )
 
+const reviewContextLoading = ref(false)
+const expectReviewMode = computed(() =>
+  Boolean(
+    isReviewMode.value ||
+    (authStore.displayCanReview && reviewsStore.openSymbolSet.has(props.symbol.toUpperCase()))
+  )
+)
+// Keep the 2-column skeleton visible until reviewContext resolves for an assigned gene
+// so the page never flashes 1-column public view and jumps into 2-column review mode.
+const pageLoading = computed(
+  () =>
+    loading.value ||
+    (expectReviewMode.value &&
+      reviewContext.value === null &&
+      (authStore.isInitializing || reviewContextLoading.value))
+)
+
 const commentsAssociationLabel = computed(() => {
   const assoc = activeAssociation.value
   if (!assoc || records.value.length <= 1) return undefined
@@ -439,26 +489,39 @@ const DECISION_TOASTS: Record<SubmittedReviewResponse['decision'], string> = {
   outside_expertise: 'Marked as outside your expertise.'
 }
 
-const load = async () => {
+const loadPublic = async () => {
   loading.value = true
   error.value = null
   try {
-    const [list, g, ctx] = await Promise.all([
+    const [list, g] = await Promise.all([
       curationApi.listPublished({ gene_symbol: props.symbol }),
-      geneApi.getGene(props.symbol).catch(() => null),
-      authStore.canReview
-        ? reviewsApi.getGeneContext(props.symbol).catch(() => null)
-        : Promise.resolve(null)
+      geneApi.getGene(props.symbol).catch(() => null)
     ])
     records.value = list.data
     noAssociation.value = list.no_association ?? null
     gene.value = g
-    reviewContext.value = ctx
   } catch (e) {
     error.value = e instanceof Error ? e : new Error(String(e))
   } finally {
     loading.value = false
   }
+}
+
+const loadReviewContext = async () => {
+  if (!authStore.canReview) {
+    reviewContext.value = null
+    return
+  }
+  reviewContextLoading.value = true
+  try {
+    reviewContext.value = await reviewsApi.getGeneContext(props.symbol).catch(() => null)
+  } finally {
+    reviewContextLoading.value = false
+  }
+}
+
+const load = async () => {
+  await Promise.all([loadPublic(), loadReviewContext()])
 }
 
 const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
@@ -467,14 +530,30 @@ const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
 }
 
 watch(
-  () => [props.symbol, authStore.canReview] as const,
-  ([symbol], prev) => {
-    if (prev && symbol !== prev[0]) {
+  () => props.symbol,
+  (symbol, prev) => {
+    if (prev && symbol !== prev) {
       selectedAssociationId.value = null
       selectedAnchor.value = null
+      reviewContext.value = null
     }
-    void load()
+    if (authStore.user?.id && authStore.displayCanReview) {
+      reviewsStore.hydrateFromCache(authStore.user.id)
+    }
+    void loadPublic()
+    if (authStore.canReview) void loadReviewContext()
   },
   { immediate: true }
+)
+
+watch(
+  () => authStore.canReview,
+  canRev => {
+    if (canRev) {
+      void loadReviewContext()
+    } else if (!authStore.isInitializing) {
+      reviewContext.value = null
+    }
+  }
 )
 </script>

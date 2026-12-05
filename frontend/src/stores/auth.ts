@@ -29,7 +29,14 @@ export const useAuthStore = defineStore('auth', () => {
   const accessToken = ref<string | null>(null)
   const refreshToken = ref<string | null>(null)
   const isLoading = ref(false)
+  const isInitializing = ref(false)
   const error = ref<string | null>(null)
+
+  function setSessionHtmlClass(active: boolean): void {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('has-session', active)
+    }
+  }
 
   // Tracks whether initialize() has completed (awaited by router guard)
   let _initResolve: (() => void) | null = null
@@ -38,11 +45,29 @@ export const useAuthStore = defineStore('auth', () => {
   })
 
   // Getters - computed properties
+  // Role/capability getters require isAuthenticated (valid access token + user) so
+  // authenticated API watchers never fire prematurely without a Bearer header on reload.
   const isAuthenticated = computed<boolean>(() => !!accessToken.value && !!user.value)
-  const isAdmin = computed<boolean>(() => user.value?.role === 'admin')
-  const isCurator = computed<boolean>(() => user.value?.role === 'curator' || isAdmin.value)
-  const isReviewer = computed<boolean>(() => user.value?.role === 'reviewer')
-  const canReview = computed<boolean>(() => isReviewer.value || isAdmin.value)
+  const hasDisplaySession = computed<boolean>(
+    () => isAuthenticated.value || (isInitializing.value && !!user.value)
+  )
+  const displayIsReviewer = computed<boolean>(
+    () => hasDisplaySession.value && user.value?.role === 'reviewer'
+  )
+  const displayCanReview = computed<boolean>(
+    () =>
+      hasDisplaySession.value && (user.value?.role === 'reviewer' || user.value?.role === 'admin')
+  )
+  const isAdmin = computed<boolean>(() => isAuthenticated.value && user.value?.role === 'admin')
+  const isCurator = computed<boolean>(
+    () => isAuthenticated.value && (user.value?.role === 'curator' || user.value?.role === 'admin')
+  )
+  const isReviewer = computed<boolean>(
+    () => isAuthenticated.value && user.value?.role === 'reviewer'
+  )
+  const canReview = computed<boolean>(
+    () => isAuthenticated.value && (user.value?.role === 'reviewer' || user.value?.role === 'admin')
+  )
   const userRole = computed<UserRole | 'anonymous'>(() => user.value?.role ?? 'anonymous')
   const userPermissions = computed<string[]>(() => [])
 
@@ -120,7 +145,14 @@ export const useAuthStore = defineStore('auth', () => {
       user.value = null
       accessToken.value = null
       refreshToken.value = null
+      isInitializing.value = false
       localStorage.removeItem('user')
+      try {
+        window.sessionStorage.removeItem('kgdb-reviews-cache')
+      } catch {
+        // Ignore storage errors
+      }
+      setSessionHtmlClass(false)
       _loggingOut = false
 
       window.location.href = redirectTo
@@ -137,6 +169,7 @@ export const useAuthStore = defineStore('auth', () => {
       const userData = await authApi.getCurrentUser()
       user.value = userData
       localStorage.setItem('user', JSON.stringify(userData))
+      setSessionHtmlClass(true)
     } catch (err: unknown) {
       window.logService.error('Failed to fetch user:', err)
       // If fetch fails, token might be invalid
@@ -158,30 +191,43 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const storedUser = localStorage.getItem('user')
       if (!storedUser) {
+        setSessionHtmlClass(false)
         // Never logged in — skip the network request entirely
         return
       }
 
-      // Restore cached user as optimistic state while we verify the session
+      // Restore cached user as optimistic display state while we verify the session
       try {
         user.value = JSON.parse(storedUser) as User
       } catch {
         localStorage.removeItem('user')
+        setSessionHtmlClass(false)
         return
       }
 
-      // Attempt silent refresh to get a fresh access token from the cookie
+      isInitializing.value = true
+      setSessionHtmlClass(true)
+
+      // Attempt silent refresh to get a fresh access token from the HttpOnly cookie
       try {
         const response = await authApi.refreshToken()
         accessToken.value = response.access_token
-        await fetchCurrentUser()
+        // Refresh profile metadata in parallel instead of blocking route data on /auth/me
+        void fetchCurrentUser()
       } catch {
         // Cookie expired or was cleared — clean up stale local state
         accessToken.value = null
         user.value = null
         localStorage.removeItem('user')
+        try {
+          window.sessionStorage.removeItem('kgdb-reviews-cache')
+        } catch {
+          // Ignore storage errors
+        }
+        setSessionHtmlClass(false)
       }
     } finally {
+      isInitializing.value = false
       // Signal that initialization is complete (router guard awaits this)
       _initResolve?.()
     }
@@ -381,10 +427,14 @@ export const useAuthStore = defineStore('auth', () => {
     accessToken,
     refreshToken,
     isLoading,
+    isInitializing,
     error,
 
     // Getters
     isAuthenticated,
+    hasDisplaySession,
+    displayIsReviewer,
+    displayCanReview,
     isAdmin,
     isCurator,
     isReviewer,
