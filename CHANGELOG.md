@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.2] - 2026-12-05
+
+Backend and frontend 0.36.2; MCP server 1.0.1.
+
+### Added
+
+- **Targeted expert review gene assignment (`POST /api/admin/reviews/assign-genes`)**: Allows admins to assign an explicit, ordered list of unassigned AI-curated genes to a specific reviewer across one or multiple clinical groups, with atomic conflict checks, audit logging, and customizable due window (`due_days`).
+
 ## [0.36.1] - 2026-12-04
 
 Backend and frontend 0.36.1; MCP server 1.0.1.
