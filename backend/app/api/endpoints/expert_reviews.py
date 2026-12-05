@@ -11,6 +11,7 @@ from app.core.exceptions import GeneNotFoundError
 from app.models.user import User
 from app.schemas.expert_review import (
     AdminReviewOverviewResponse,
+    AssignGenesRequest,
     BatchAssignResponse,
     FederationStatusResponse,
     GeneReviewContextResponse,
@@ -156,6 +157,20 @@ def assign_next_batch(
 ) -> BatchAssignResponse:
     """Admin: assign the next 10-gene batch to the least-loaded reviewer in `clinical_group`."""
     return expert_review_service.admin_assign_next_batch(db, clinical_group, admin)
+
+
+@admin_router.post(
+    "/assign-genes",
+    response_model=BatchAssignResponse,
+    status_code=201,
+)
+def assign_genes(
+    body: AssignGenesRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> BatchAssignResponse:
+    """Admin: assign an explicit list of unassigned AI-pending genes to a reviewer."""
+    return expert_review_service.admin_assign_genes(db, body, admin)
 
 
 @admin_router.get("/federation-status", response_model=FederationStatusResponse)

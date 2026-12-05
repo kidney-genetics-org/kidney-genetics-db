@@ -577,3 +577,104 @@ async def test_gene_context_returns_next_open_gene_in_batch_and_none_when_done(
     ctx_done = await async_client.get(f"/api/reviews/genes/{third}", headers=_bearer(rev))
     assert ctx_done.status_code == 200
     assert ctx_done.json()["next_gene_symbol"] is None
+
+
+@pytest.mark.integration
+async def test_admin_assign_genes_supports_cross_group_batches_and_rejects_conflicts(
+    async_client, db_session
+) -> None:
+    admin = get_or_create_user(
+        db_session, "p0_cust_adm", "p0_cust_adm@example.org", "Pw-1!", "admin"
+    )
+    rev1 = _make_reviewer(db_session, "p0_cust_rev1", ["tubulopathy", "cyst_cilio"])
+    rev2 = _make_reviewer(db_session, "p0_cust_rev2", ["cakut"])
+    pub_user = get_or_create_user(
+        db_session, "p0_cust_pub", "p0_cust_pub@example.org", "Pw-1!", "public"
+    )
+
+    _, rec_tub = _seed_ai_record(
+        db_session, symbol="P0CST1", hgnc_id="HGNC:999151", clinical_group="tubulopathy"
+    )
+    _, rec_cys = _seed_ai_record(
+        db_session, symbol="P0CST2", hgnc_id="HGNC:999152", clinical_group="cyst_cilio"
+    )
+    _, rec_cak = _seed_ai_record(
+        db_session, symbol="P0CST3", hgnc_id="HGNC:999153", clinical_group="cakut"
+    )
+
+    # Non-admin rejected
+    forbid = await async_client.post(
+        "/api/admin/reviews/assign-genes",
+        json={"reviewer_id": rev1.id, "gene_symbols": ["P0CST1"]},
+        headers=_bearer(rev1),
+    )
+    assert forbid.status_code == 403
+
+    # Public user cannot be assigned genes
+    bad_role = await async_client.post(
+        "/api/admin/reviews/assign-genes",
+        json={"reviewer_id": pub_user.id, "gene_symbols": ["P0CST1"]},
+        headers=_bearer(admin),
+    )
+    assert bad_role.status_code in (400, 422)
+
+    # Unknown gene symbol rejected atomically (no partial assignment)
+    bad_sym = await async_client.post(
+        "/api/admin/reviews/assign-genes",
+        json={"reviewer_id": rev1.id, "gene_symbols": ["P0CST1", "NO_SUCH_GENE"]},
+        headers=_bearer(admin),
+    )
+    assert bad_sym.status_code in (400, 422)
+    db_session.refresh(rec_tub)
+    assert rec_tub.review_state is None
+
+    # Cross-group custom assignment derives per-gene clinical_group and preserves order (deduplicating)
+    ok = await async_client.post(
+        "/api/admin/reviews/assign-genes",
+        json={
+            "reviewer_id": rev1.id,
+            "gene_symbols": ["p0cst2", "P0CST1", "P0CST2"],
+            "due_days": 14,
+        },
+        headers=_bearer(admin),
+    )
+    assert ok.status_code == 201, ok.text
+    body = ok.json()
+    assert body["reviewer_id"] == rev1.id
+    assert body["clinical_group"] == "mixed"
+    assert body["assigned_count"] == 2
+    assert body["gene_symbols"] == ["P0CST2", "P0CST1"]
+
+    db_session.refresh(rec_tub)
+    db_session.refresh(rec_cys)
+    assert rec_tub.review_state == "in_review"
+    assert rec_cys.review_state == "in_review"
+
+    # Appears in reviewer's queue in requested order
+    queue = await async_client.get("/api/reviews/my-queue", headers=_bearer(rev1))
+    assert queue.status_code == 200
+    assert [r["gene_symbol"] for r in queue.json()["rows"]] == ["P0CST2", "P0CST1"]
+
+    # Assigning an already-assigned gene fails atomically (P0CST3 must stay unassigned!)
+    conflict = await async_client.post(
+        "/api/admin/reviews/assign-genes",
+        json={"reviewer_id": rev2.id, "gene_symbols": ["P0CST3", "P0CST1"]},
+        headers=_bearer(admin),
+    )
+    assert conflict.status_code == 409
+    db_session.refresh(rec_cak)
+    assert rec_cak.review_state is None
+
+    # Single-group assignment with explicit clinical_group override succeeds cleanly
+    single = await async_client.post(
+        "/api/admin/reviews/assign-genes",
+        json={
+            "reviewer_id": rev2.id,
+            "gene_symbols": ["P0CST3"],
+            "clinical_group": "cakut",
+        },
+        headers=_bearer(admin),
+    )
+    assert single.status_code == 201, single.text
+    assert single.json()["clinical_group"] == "cakut"
+    assert single.json()["gene_symbols"] == ["P0CST3"]

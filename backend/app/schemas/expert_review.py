@@ -193,6 +193,29 @@ class PullBatchRequest(BaseModel):
     clinical_group: ClinicalGroupKey | None = None
 
 
+class AssignGenesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewer_id: int = Field(..., ge=1)
+    gene_symbols: list[str] = Field(..., min_length=1, max_length=50)
+    clinical_group: ClinicalGroupKey | None = None
+    due_days: int = Field(default=21, ge=1, le=90)
+
+    @field_validator("gene_symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for raw in v:
+            sym = raw.strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                cleaned.append(sym)
+        if not cleaned:
+            raise ValueError("At least one valid gene symbol is required")
+        return cleaned
+
+
 class BatchAssignResponse(BaseModel):
     batch_number: int
     clinical_group: str

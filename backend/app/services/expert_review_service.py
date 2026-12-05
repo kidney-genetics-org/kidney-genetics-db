@@ -7,7 +7,7 @@ from sqlalchemy import column, func, table
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.exceptions import PermissionDeniedError, ResourceConflictError
+from app.core.exceptions import GeneNotFoundError, PermissionDeniedError, ResourceConflictError
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene import Gene
@@ -18,6 +18,7 @@ from app.schemas.expert_review import (
     AdminGroupRow,
     AdminReviewOverviewResponse,
     AdminReviewStats,
+    AssignGenesRequest,
     BatchAssignResponse,
     ExistingReviewSummary,
     GeneReviewContextResponse,
@@ -255,6 +256,146 @@ def admin_assign_next_batch(
 
     raise ResourceConflictError(
         "Batch", f"no unassigned genes remain in clinical group '{clinical_group}'"
+    )
+
+
+def admin_assign_genes(
+    db: Session,
+    payload: AssignGenesRequest,
+    admin: User,
+) -> BatchAssignResponse:
+    """Admin assigns an explicit list of unassigned AI-pending genes to a specific reviewer."""
+    reviewer = db.query(User).filter(User.id == payload.reviewer_id).first()
+    if reviewer is None:
+        raise GeneNotFoundError(f"User {payload.reviewer_id} not found")
+    if not reviewer.is_active or reviewer.role not in ("reviewer", "curator", "admin"):
+        raise DomainValidationError(
+            "reviewer_id", "target user must be an active reviewer, curator, or admin"
+        )
+
+    requested_upper = payload.gene_symbols
+    gene_rows = db.query(Gene).filter(func.upper(Gene.approved_symbol).in_(requested_upper)).all()
+    by_upper = {g.approved_symbol.upper(): g for g in gene_rows}
+    missing = [sym for sym in requested_upper if sym not in by_upper]
+    if missing:
+        raise DomainValidationError("gene_symbols", f"unknown gene symbol(s): {', '.join(missing)}")
+
+    ordered_genes = [by_upper[sym] for sym in requested_upper]
+    gene_ids = [g.id for g in ordered_genes]
+
+    active_ids = {
+        gid
+        for (gid,) in db.query(ReviewAssignment.gene_id)
+        .filter(
+            ReviewAssignment.gene_id.in_(gene_ids),
+            ReviewAssignment.state == "assigned",
+        )
+        .all()
+    }
+    if active_ids:
+        taken = [g.approved_symbol for g in ordered_genes if g.id in active_ids]
+        raise ResourceConflictError("Batch", f"gene(s) already assigned: {', '.join(taken)}")
+
+    pending_records = (
+        db.query(GDA)
+        .filter(
+            GDA.gene_id.in_(gene_ids),
+            GDA.status == "published",
+            GDA.approval_kind == "ai",
+            GDA.human_reviewed_at.is_(None),
+            GDA.review_state.is_(None),
+        )
+        .order_by(GDA.id.asc())
+        .with_for_update()
+        .all()
+    )
+    pending_by_gene: dict[int, list[GDA]] = defaultdict(list)
+    for rec in pending_records:
+        pending_by_gene[rec.gene_id].append(rec)
+
+    not_pending = [g.approved_symbol for g in ordered_genes if not pending_by_gene.get(g.id)]
+    if not_pending:
+        raise ResourceConflictError(
+            "Batch",
+            "gene(s) have no unassigned AI-curated associations awaiting review: "
+            + ", ".join(not_pending),
+        )
+
+    group_by_gene: dict[int, str] = {}
+    missing_group: list[str] = []
+    for g in ordered_genes:
+        if payload.clinical_group is not None:
+            group_by_gene[g.id] = payload.clinical_group
+            continue
+        derived = next(
+            (
+                (r.clinical_group or {}).get("primary")
+                for r in pending_by_gene[g.id]
+                if (r.clinical_group or {}).get("primary") in CLINICAL_GROUPS
+            ),
+            None,
+        )
+        if derived is None:
+            missing_group.append(g.approved_symbol)
+        else:
+            group_by_gene[g.id] = derived
+
+    if missing_group:
+        raise DomainValidationError(
+            "clinical_group",
+            "gene(s) lack a valid primary clinical_group and no clinical_group override was given: "
+            + ", ".join(missing_group),
+        )
+
+    last_batch = (
+        db.query(func.max(ReviewAssignment.batch_number))
+        .filter(ReviewAssignment.reviewer_id == reviewer.id)
+        .scalar()
+        or 0
+    )
+    batch_number = last_batch + 1
+    now = datetime.now(UTC)
+    due_at = now + timedelta(days=payload.due_days)
+
+    for g in ordered_genes:
+        db.add(
+            ReviewAssignment(
+                batch_number=batch_number,
+                clinical_group=group_by_gene[g.id],
+                reviewer_id=reviewer.id,
+                gene_id=g.id,
+                state="assigned",
+                assigned_at=now,
+                due_at=due_at,
+            )
+        )
+
+    for rec in pending_records:
+        rec.review_state = "in_review"
+        gda_service._log(db, rec, "review_assign", admin)
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ResourceConflictError(
+            "Batch", "one or more genes were assigned concurrently; please try again"
+        ) from exc
+
+    unique_groups = {group_by_gene[g.id] for g in ordered_genes}
+    batch_group = (
+        payload.clinical_group
+        if payload.clinical_group is not None
+        else (next(iter(unique_groups)) if len(unique_groups) == 1 else "mixed")
+    )
+    return BatchAssignResponse(
+        batch_number=batch_number,
+        clinical_group=batch_group,
+        reviewer_id=reviewer.id,
+        reviewer_name=_display_name(reviewer),
+        assigned_count=len(ordered_genes),
+        gene_symbols=[g.approved_symbol for g in ordered_genes],
+        due_at=due_at,
     )
 
 
