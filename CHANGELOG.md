@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.5] - 2026-12-05
+
+Backend and frontend 0.36.5; MCP server 1.0.1.
+
+### Performance & Accessibility
+
+- **SSG prerendering for curation pages (`vite.config.ts`)**: Prerendered `/curation/guide` and `/curation/associations` into static HTML for instant first paint and faster mobile LCP.
+- **Smaller `/curation/associations` initial bundle (`CuratedAssociations`)**: Lazy-loaded `AssociationForm` via `defineAsyncComponent`, removing `vee-validate` + `zod` (~153 KB raw / 42.6 KB gzipped) from public page loads.
+- **Zero-CLS layout stabilization (`Home`, `AppFooter`, `CuratedGene`)**: Locked responsive hero logo height across SSR/hydration, reserved the async video tutorials slot in `AppFooter` and `Home`, and added a fixed-height score placeholder and final-layout loading skeleton on `CuratedGene`.
+- **WCAG 2.2 AA touch targets (`AssociationRows`)**: Ensured gene and multi-association pair-header links meet `min-h-6` (`24px`) target sizing.
+
 ## [0.36.4] - 2026-12-05
 
 Backend and frontend 0.36.4; MCP server 1.0.1.
