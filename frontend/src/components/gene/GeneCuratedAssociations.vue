@@ -39,6 +39,7 @@
               <a
                 :href="`#gda-${r.id}`"
                 class="rounded-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                @click="emit('select-association', r.id)"
                 >{{ r.disease_name }}</a
               >
               <span class="ml-1 font-mono text-xs whitespace-nowrap text-muted-foreground">{{
@@ -324,6 +325,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'anchor-comment': [associationId: number, anchorPath: string]
+  'select-association': [associationId: number]
 }>()
 
 const SOURCE_LABELS: Record<string, string> = {

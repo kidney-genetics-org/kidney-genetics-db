@@ -250,7 +250,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
   <aside
     id="review-panel"
     aria-label="Your review"
-    class="scroll-mt-20 space-y-3.5 rounded-xl border border-border bg-card p-4 lg:sticky lg:top-18 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
+    class="scroll-mt-20 space-y-2.5 rounded-xl border border-border bg-card p-3.5 lg:sticky lg:top-16 lg:max-h-[calc(100vh-4.5rem)] lg:overflow-y-auto"
   >
     <div class="space-y-1">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -316,16 +316,16 @@ async function submit(decision: ReviewDecision): Promise<void> {
       </div>
     </div>
 
-    <div v-if="associations && associations.length > 1" class="space-y-1.5">
+    <div v-if="associations && associations.length > 1" class="space-y-1">
       <p class="text-xs font-medium text-muted-foreground">Associations for this gene</p>
-      <div class="flex flex-col gap-1.5">
+      <div class="flex flex-col gap-1">
         <button
           v-for="item in associations"
           :key="item.id"
           type="button"
           :aria-current="item.id === association.id ? 'true' : undefined"
           :class="[
-            'flex min-h-11 w-full flex-col items-start gap-1 rounded-md border px-3 py-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            'flex min-h-9 w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
             item.id === association.id
               ? 'border-primary bg-info-subtle text-foreground'
               : 'border-border bg-card text-foreground hover:bg-muted'
@@ -374,7 +374,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
     </div>
 
     <template v-else>
-      <fieldset class="m-0 space-y-2 border-0 p-0">
+      <fieldset class="m-0 space-y-1.5 border-0 p-0">
         <legend class="sr-only">Checks</legend>
         <div class="flex items-center justify-between gap-2">
           <span aria-hidden="true" class="text-sm font-semibold">Checks</span>
@@ -389,9 +389,9 @@ async function submit(decision: ReviewDecision): Promise<void> {
         <div
           v-for="item in REVIEW_CHECK_ITEMS"
           :key="item.key"
-          class="flex min-h-6 items-start justify-between gap-1.5"
+          class="flex min-h-5 items-start justify-between gap-1.5"
         >
-          <label class="flex flex-1 cursor-pointer items-start gap-2.5 text-sm leading-snug">
+          <label class="flex flex-1 cursor-pointer items-start gap-2 text-[13px] leading-snug">
             <input
               v-model="checks[item.key]"
               type="checkbox"
@@ -486,7 +486,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
       <div
         data-testid="review-decision-footer"
-        class="sticky bottom-0 z-10 -mx-4 -mb-4 mt-3 space-y-2 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-xs"
+        class="sticky bottom-0 z-10 -mx-3.5 -mb-3.5 mt-2 space-y-1.5 border-t border-border bg-card/95 px-3.5 py-2.5 backdrop-blur-xs"
       >
         <div
           v-if="errorMessage"
@@ -521,7 +521,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
         <div class="space-y-1.5">
           <Button
             type="button"
-            class="min-h-11 w-full lg:min-h-10"
+            class="min-h-11 w-full lg:min-h-9"
             :disabled="!canRelease || submitting"
             @click="submit('release')"
           >
@@ -531,7 +531,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
           <Button
             type="button"
             variant="outline"
-            class="min-h-11 w-full lg:min-h-10"
+            class="min-h-11 w-full lg:min-h-9"
             :disabled="submitting"
             @click="submit('release_minor_edits')"
           >
@@ -540,7 +540,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
           <Button
             type="button"
             variant="outline"
-            class="min-h-11 w-full border-warning/40 text-warning hover:bg-warning-subtle hover:text-warning lg:min-h-10"
+            class="min-h-11 w-full border-warning/40 text-warning hover:bg-warning-subtle hover:text-warning lg:min-h-9"
             :disabled="submitting"
             @click="submit('do_not_release')"
           >
@@ -549,7 +549,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
           </Button>
           <button
             type="button"
-            class="min-h-10 w-full cursor-pointer rounded-md text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-8"
+            class="min-h-10 w-full cursor-pointer rounded-md text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-7"
             :disabled="submitting"
             @click="submit('outside_expertise')"
           >

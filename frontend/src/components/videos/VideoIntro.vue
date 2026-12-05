@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * "n-min intro" chips for the videos whose `pages` match the current route; each opens the
- * player in place. Renders nothing without the bundle or without a matching video.
+ * Contextual tutorial trigger for the videos whose `pages` match the current route; opens the
+ * player in place. Single video renders an "n-min intro" chip; multiple videos group cleanly into
+ * a single "Tutorials (n)" dropdown showing each video's title and duration.
  */
 import { computed, inject, ref } from 'vue'
 import { RouterLink, routeLocationKey } from 'vue-router'
-import { CirclePlay } from 'lucide-vue-next'
+import { ChevronDown, CirclePlay } from 'lucide-vue-next'
 import { Chip } from '@/components/shared'
 import {
   Dialog,
@@ -14,6 +15,12 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import VideoPlayer from './VideoPlayer.vue'
 import { durationMinutes, videoMatchesRoute, type Video } from '@/api/videos'
 import { useVideos } from '@/composables/useVideos'
@@ -34,17 +41,47 @@ const open = ref<Video | null>(null)
 <template>
   <div v-if="manifest && videos.length" class="flex shrink-0 items-center gap-2">
     <Chip
-      v-for="video in videos"
-      :key="video.id"
+      v-if="videos.length === 1 && videos[0]"
       kind="neutral"
       :icon="CirclePlay"
-      :label="`${durationMinutes(video.duration)}-min intro`"
-      :tooltip="`Watch: ${video.title}`"
-      :aria-label="`Watch the ${durationMinutes(video.duration)}-minute intro: ${video.title}`"
+      :label="`${durationMinutes(videos[0].duration)}-min intro`"
+      :tooltip="`Watch: ${videos[0].title}`"
+      :aria-label="`Watch the ${durationMinutes(videos[0].duration)}-minute intro: ${videos[0].title}`"
       aria-haspopup="dialog"
       class="h-6"
-      @click="open = video"
+      @click="open = videos[0]"
     />
+
+    <DropdownMenu v-else>
+      <DropdownMenuTrigger as-child>
+        <button
+          type="button"
+          data-testid="video-intro-menu"
+          class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-border bg-muted/60 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <CirclePlay class="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span>Tutorials</span>
+          <span class="tabular-nums text-muted-foreground">({{ videos.length }})</span>
+          <ChevronDown class="size-3 text-muted-foreground" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" class="w-72">
+        <DropdownMenuItem
+          v-for="video in videos"
+          :key="video.id"
+          class="flex items-start justify-between gap-2"
+          @click="open = video"
+        >
+          <span class="flex items-start gap-2">
+            <CirclePlay class="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span class="text-xs leading-snug">{{ video.title }}</span>
+          </span>
+          <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
+            {{ durationMinutes(video.duration) }}m
+          </span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
 
     <Dialog :open="!!open" @update:open="value => !value && (open = null)">
       <DialogContent v-if="open" class="gap-4 sm:max-w-3xl">

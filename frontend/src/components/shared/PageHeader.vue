@@ -14,8 +14,11 @@ defineProps<{
 
 <template>
   <header data-slot="page-header" class="mb-6 space-y-3">
-    <!-- min-h fits the intro chip, so the row keeps its height when the chip appears -->
-    <div v-if="$slots.breadcrumb" class="flex min-h-6 items-center justify-between gap-3">
+    <!-- flex-wrap prevents multi-video controls from overlapping breadcrumbs on narrow screens -->
+    <div
+      v-if="$slots.breadcrumb"
+      class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-2"
+    >
       <div class="min-w-0"><slot name="breadcrumb" /></div>
       <VideoIntro />
     </div>

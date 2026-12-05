@@ -61,12 +61,65 @@ const KNOWN_SECTIONS: ReadonlyArray<[string[], string]> = [
 const SKIP_COLS = new Set([
   'id',
   'row_id',
+  'alleles',
   'added_by',
   'added_at',
   'changed_by',
   'changed_at',
   'record_sha256'
 ])
+
+const DEFAULT_VISIBLE_ROWS = 5
+const expandedSections = ref<Record<string, boolean>>({})
+
+function isSectionExpanded(key: string): boolean {
+  return Boolean(expandedSections.value[key])
+}
+
+function toggleSectionRows(key: string): void {
+  expandedSections.value = {
+    ...expandedSections.value,
+    [key]: !expandedSections.value[key]
+  }
+}
+
+function visibleRows(sec: EvidenceSection): Array<Record<string, unknown>> {
+  if (sec.rows.length <= DEFAULT_VISIBLE_ROWS + 1 || isSectionExpanded(sec.key)) {
+    return sec.rows
+  }
+  return sec.rows.slice(0, DEFAULT_VISIBLE_ROWS)
+}
+
+function isProbandSection(sec: EvidenceSection): boolean {
+  return (
+    sec.key === 'genetic.probands' && sec.rows.some(r => 'proband_label' in r || 'variant' in r)
+  )
+}
+
+function probandMetaTags(row: Record<string, unknown>): string[] {
+  const tags: string[] = []
+  if (row.zygosity) tags.push(String(row.zygosity).replaceAll('_', ' '))
+  if (row.variant_class) tags.push(String(row.variant_class).replaceAll('_', ' '))
+  if (
+    row.de_novo &&
+    String(row.de_novo).toLowerCase() !== 'no' &&
+    String(row.de_novo).toLowerCase() !== 'unknown'
+  ) {
+    tags.push(`de novo: ${String(row.de_novo).replaceAll('_', ' ')}`)
+  }
+  if (row.population) tags.push(String(row.population))
+  if (row.af_checked === true) {
+    const af =
+      row.allele_frequency != null && row.allele_frequency !== ''
+        ? ` (${row.allele_frequency})`
+        : ''
+    tags.push(`AF checked${af}`)
+  } else if (row.af_checked === false) {
+    tags.push('AF unchecked')
+  }
+  if (row.variant_source) tags.push(String(row.variant_source).replaceAll('_', ' '))
+  return tags
+}
 
 const PREFERRED_COL_ORDER = [
   'proband_label',
@@ -201,6 +254,8 @@ interface TraceRow {
   label: string
   count: number | null
   points: number | null
+  rawPoints: number | null
+  cap: number | null
 }
 
 const traceRows = computed<TraceRow[]>(() => {
@@ -211,20 +266,38 @@ const traceRows = computed<TraceRow[]>(() => {
   for (const sec of rawSections) {
     if (!sec || typeof sec !== 'object') continue
     const sObj = sec as Record<string, unknown>
-    const secName = String(sObj.name ?? sObj.label ?? sObj.id ?? '')
+    const secName = String(sObj.name ?? sObj.label ?? sObj.key ?? sObj.id ?? '')
     const categories = Array.isArray(sObj.categories) ? sObj.categories : []
     for (const cat of categories) {
       if (!cat || typeof cat !== 'object') continue
       const cObj = cat as Record<string, unknown>
+      const catCap = typeof cObj.cap === 'number' ? cObj.cap : null
+      const catScore = typeof cObj.score === 'number' ? cObj.score : null
+      const catRaw = typeof cObj.raw === 'number' ? cObj.raw : null
       const types = Array.isArray(cObj.types) ? cObj.types : []
       for (const t of types) {
         if (!t || typeof t !== 'object') continue
         const tObj = t as Record<string, unknown>
+        const count =
+          typeof tObj.count === 'number'
+            ? tObj.count
+            : typeof tObj.items === 'number'
+              ? tObj.items
+              : null
+        const rawTypePts =
+          typeof tObj.points === 'number'
+            ? tObj.points
+            : typeof tObj.score === 'number'
+              ? tObj.score
+              : null
+        const cappedPts = types.length === 1 && catScore !== null ? catScore : rawTypePts
         out.push({
           section: humanize(secName),
-          label: humanize(String(tObj.name ?? tObj.path ?? cObj.name ?? '')),
-          count: typeof tObj.count === 'number' ? tObj.count : null,
-          points: typeof tObj.points === 'number' ? tObj.points : null
+          label: humanize(String(tObj.name ?? tObj.path ?? cObj.name ?? cObj.key ?? '')),
+          count,
+          points: cappedPts,
+          rawPoints: types.length === 1 && catRaw !== null ? catRaw : rawTypePts,
+          cap: types.length === 1 ? catCap : null
         })
       }
     }
@@ -232,9 +305,16 @@ const traceRows = computed<TraceRow[]>(() => {
   return out
 })
 
+function humanizeWarning(raw: string): string {
+  const match = /^review_flags\.([a-z0-9_]+):\s*(.*)$/i.exec(raw.trim())
+  if (!match) return raw
+  const label = humanize(match[1] ?? '')
+  return `${label}: ${match[2] ?? ''}`
+}
+
 const scoreWarnings = computed<string[]>(() => {
   const w = (data.value?.score_trace as Record<string, unknown> | undefined)?.warnings
-  return Array.isArray(w) ? w.map(String).filter(Boolean) : []
+  return Array.isArray(w) ? w.map(x => humanizeWarning(String(x))).filter(Boolean) : []
 })
 
 const notes = computed(() => {
@@ -529,12 +609,22 @@ function formatCell(val: unknown): string {
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-for="(tr, idx) in traceRows" :key="idx">
-                <TableCell class="text-xs font-medium">{{ tr.section }}</TableCell>
+              <TableRow
+                v-for="(tr, idx) in traceRows"
+                :key="idx"
+                :class="{ 'text-muted-foreground': tr.count === 0 && (tr.points ?? 0) === 0 }"
+              >
+                <TableCell class="text-xs font-medium">{{ tr.section || '–' }}</TableCell>
                 <TableCell class="text-xs">{{ tr.label }}</TableCell>
                 <TableCell class="text-right text-xs tabular-nums">{{ tr.count ?? '–' }}</TableCell>
                 <TableCell class="text-right text-xs font-medium tabular-nums">
-                  {{ tr.points ?? '–' }}
+                  <span>{{ tr.points ?? '–' }}</span>
+                  <span
+                    v-if="tr.rawPoints !== null && tr.points !== null && tr.rawPoints > tr.points"
+                    class="ml-1 font-normal text-muted-foreground"
+                  >
+                    (raw {{ tr.rawPoints }}{{ tr.cap !== null ? `, cap ${tr.cap}` : '' }})
+                  </span>
                 </TableCell>
               </TableRow>
             </TableBody>
@@ -560,7 +650,81 @@ function formatCell(val: unknown): string {
           </button>
         </div>
         <div class="overflow-x-auto rounded-lg border border-border">
-          <Table class="min-w-[34rem]">
+          <!-- Compact 4-column clinical layout for probands (avoids 14-column horizontal overflow) -->
+          <Table v-if="isProbandSection(sec)" data-testid="gda-probands-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead class="min-w-[14rem] text-xs">Proband &amp; variant</TableHead>
+                <TableHead class="w-24 whitespace-nowrap text-xs">Direction</TableHead>
+                <TableHead class="min-w-[15rem] text-xs">Evidence &amp; citation</TableHead>
+                <TableHead class="w-16 text-right text-xs tabular-nums">Points</TableHead>
+                <TableHead v-if="commentable" class="w-9 text-right text-xs">
+                  <span class="sr-only">Comment</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow v-for="(row, rIdx) in visibleRows(sec)" :key="rIdx">
+                <TableCell class="align-top text-xs whitespace-normal">
+                  <p v-if="row.proband_label" class="font-medium text-foreground">
+                    {{ row.proband_label }}
+                  </p>
+                  <p
+                    v-if="row.variant"
+                    class="mt-0.5 font-mono text-[11px] leading-snug text-foreground break-words"
+                  >
+                    {{ row.variant }}
+                  </p>
+                  <p
+                    v-if="probandMetaTags(row).length"
+                    class="mt-1 text-[11px] leading-snug text-muted-foreground"
+                  >
+                    {{ probandMetaTags(row).join(' · ') }}
+                  </p>
+                </TableCell>
+                <TableCell class="align-top text-xs whitespace-nowrap">
+                  <Chip
+                    v-if="row.direction"
+                    kind="status"
+                    :status="directionStatus(row.direction)"
+                    :label="humanize(String(row.direction))"
+                  />
+                  <span v-else class="text-muted-foreground">–</span>
+                </TableCell>
+                <TableCell class="align-top text-xs whitespace-normal">
+                  <q
+                    v-if="row.evidence_quote"
+                    class="block leading-relaxed italic text-muted-foreground"
+                  >
+                    {{ row.evidence_quote }}
+                  </q>
+                  <p v-if="row.explanation" class="mt-1 leading-snug text-foreground">
+                    {{ row.explanation }}
+                  </p>
+                  <div v-if="row.pmid" class="mt-1">
+                    <OntologyTerm :id="normalizePmid(row.pmid)" source="PubMed" />
+                  </div>
+                </TableCell>
+                <TableCell
+                  class="align-top text-right text-xs font-medium tabular-nums whitespace-nowrap"
+                >
+                  {{ formatCell(row.points ?? row.score) }}
+                </TableCell>
+                <TableCell v-if="commentable" class="w-9 align-top text-right">
+                  <button
+                    type="button"
+                    :aria-label="`Comment on ${sec.key}[${rIdx}]`"
+                    title="Comment on this evidence item"
+                    class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    @click="emit('anchor-comment', `${sec.key}[${rIdx}]`)"
+                  >
+                    <MessageSquarePlus class="size-3.5" aria-hidden="true" />
+                  </button>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+          <Table v-else class="min-w-[34rem]">
             <TableHeader>
               <TableRow>
                 <TableHead
@@ -579,7 +743,7 @@ function formatCell(val: unknown): string {
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-for="(row, rIdx) in sec.rows" :key="rIdx">
+              <TableRow v-for="(row, rIdx) in visibleRows(sec)" :key="rIdx">
                 <TableCell
                   v-for="col in sec.columns"
                   :key="col"
@@ -587,7 +751,7 @@ function formatCell(val: unknown): string {
                     'align-top text-xs',
                     NUMERIC_COLS.has(col)
                       ? 'text-right tabular-nums whitespace-nowrap'
-                      : col === 'pmid'
+                      : col === 'pmid' || col === 'organism' || col === 'direction'
                         ? 'whitespace-nowrap'
                         : 'whitespace-normal [overflow-wrap:anywhere]'
                   ]"
@@ -642,6 +806,25 @@ function formatCell(val: unknown): string {
               </TableRow>
             </TableBody>
           </Table>
+          <div
+            v-if="sec.rows.length > DEFAULT_VISIBLE_ROWS + 1"
+            class="border-t border-border bg-muted/30 px-3 py-1.5"
+          >
+            <button
+              type="button"
+              data-testid="gda-toggle-rows"
+              class="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              @click="toggleSectionRows(sec.key)"
+            >
+              <template v-if="isSectionExpanded(sec.key)">
+                Show fewer (top {{ DEFAULT_VISIBLE_ROWS }} of {{ sec.rows.length }})
+              </template>
+              <template v-else>
+                Show all {{ sec.rows.length }} rows (+{{ sec.rows.length - DEFAULT_VISIBLE_ROWS }}
+                more)
+              </template>
+            </button>
+          </div>
         </div>
       </div>
 

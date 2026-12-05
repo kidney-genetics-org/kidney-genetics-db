@@ -377,12 +377,9 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
               >
                 {{ reviewsStore.openCount }}
                 {{ reviewsStore.openCount === 1 ? 'gene' : 'genes' }} open
-              </span>
-              <span
-                v-if="reviewsStore.batchNumber"
-                class="text-xs text-muted-foreground tabular-nums"
-              >
-                · Batch {{ reviewsStore.batchNumber }}
+                <template v-if="reviewsStore.batchNumber">
+                  · Batch {{ reviewsStore.batchNumber }}
+                </template>
               </span>
             </div>
             <div class="flex items-center gap-2">

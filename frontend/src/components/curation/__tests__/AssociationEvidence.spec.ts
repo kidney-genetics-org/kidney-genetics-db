@@ -194,4 +194,75 @@ describe('AssociationEvidence', () => {
     )
     wrapper.unmount()
   })
+
+  it('parses Gene Curator score_trace keys, humanizes review_flags warnings, and collapses long proband lists', async () => {
+    const probands = Array.from({ length: 8 }, (_, idx) => ({
+      proband_label: `Case ${idx + 1}`,
+      variant: `NM_024426.6:c.${1000 + idx}C>T`,
+      zygosity: 'heterozygous',
+      variant_class: 'missense',
+      af_checked: true,
+      allele_frequency: 0,
+      direction: 'supports',
+      pmid: `3100000${idx}`,
+      evidence_quote: `Quote for case ${idx + 1}.`,
+      points: 1.5,
+      alleles: [{ variant: 'dup' }]
+    }))
+
+    const wrapper = mountEvidence({
+      record: {
+        id: 663,
+        external_url: 'https://gene-curator.org/scopes/abc/curations/663',
+        citations: ['PMID:31000000'],
+        evidence_data: {
+          genetic: { probands },
+          score_trace: {
+            warnings: ['review_flags.hotspot: 8.8 of 15.8 proband points come from 2 variants'],
+            trace: {
+              sections: [
+                {
+                  key: 'genetic',
+                  score: 12,
+                  cap: 12,
+                  categories: [
+                    {
+                      key: 'probands',
+                      raw: 21,
+                      score: 12,
+                      cap: 12,
+                      types: [{ path: 'probands', items: 13, score: 21 }]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      defaultOpen: true,
+      commentable: true
+    })
+
+    // Point breakdown shows real Section, row count, and capped/raw points
+    expect(wrapper.text()).toContain('Genetic')
+    expect(wrapper.text()).toContain('13')
+    expect(wrapper.text()).toContain('12')
+    expect(wrapper.text()).toContain('raw 21, cap 12')
+
+    // Warning strips internal review_flags. prefix
+    expect(wrapper.text()).toContain('Hotspot: 8.8 of 15.8 proband points come from 2 variants')
+    expect(wrapper.text()).not.toContain('review_flags.hotspot')
+
+    // Probands render in compact 4-column layout, collapsed to 5 rows initially
+    const table = wrapper.get('[data-testid="gda-probands-table"]')
+    expect(table.findAll('tbody tr')).toHaveLength(5)
+    const toggleBtn = wrapper.get('[data-testid="gda-toggle-rows"]')
+    expect(toggleBtn.text()).toContain('Show all 8 rows')
+
+    await toggleBtn.trigger('click')
+    expect(table.findAll('tbody tr')).toHaveLength(8)
+    expect(toggleBtn.text()).toContain('Show fewer')
+    wrapper.unmount()
+  })
 })

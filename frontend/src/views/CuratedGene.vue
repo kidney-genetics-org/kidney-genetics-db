@@ -159,6 +159,7 @@
             :commentable="canComment"
             standalone
             expand-evidence
+            @select-association="selectAssociation"
             @anchor-comment="(assocId, path) => handleAnchorComment(assocId, path)"
           />
           <div
@@ -346,6 +347,11 @@ const commentsAssociationLabel = computed(() => {
 function selectAssociation(associationId: number): void {
   selectedAssociationId.value = associationId
   selectedAnchor.value = null
+  void nextTick(() => {
+    document
+      .getElementById(`gda-${associationId}`)
+      ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 function handleAnchorComment(associationId: number, path: string): void {
