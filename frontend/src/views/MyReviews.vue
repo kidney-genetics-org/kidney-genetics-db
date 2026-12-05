@@ -455,7 +455,7 @@ onMounted(() => {
       </Card>
     </DataState>
 
-    <p data-testid="credit-consent-footer" class="mt-4 max-w-[70ch] text-sm text-muted-foreground">
+    <p data-testid="credit-consent-footer" class="mt-4 text-sm text-muted-foreground">
       Not your field? Use “Outside my expertise” on the record; the gene goes back to the pool. Your
       scores and comments stay internal. Public attribution (name and ORCID) appears on released
       records only when you opt in on Profile.<template v-if="!authStore.user?.display_consent">

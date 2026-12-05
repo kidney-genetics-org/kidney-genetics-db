@@ -177,7 +177,7 @@
           </CardContent>
         </Card>
 
-        <p class="mt-4 max-w-[80ch] text-sm text-muted-foreground">
+        <p class="mt-4 text-sm text-muted-foreground">
           Batches hold 10 genes, highest-scoring first, with all of a gene’s records together.
           “Assign next batch” goes to the reviewer in that group with the fewest open genes;
           reviewers can also pull their own next batch.
