@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.7] - 2026-12-05
+
+Backend and frontend 0.36.7; MCP server 1.0.1.
+
+### Improved
+
+- **Full-width review table footnotes (`MyReviews`, `AdminReview`)**: Removed the `max-w-[70ch]` and `max-w-[80ch]` caps on the review queue and admin batch footnotes so they align cleanly with the full-width tables above them.
+
 ## [0.36.6] - 2026-12-05
 
 Backend and frontend 0.36.6; MCP server 1.0.1.
