@@ -3,7 +3,7 @@
     <!-- Hero: identity, search and the current state of the ledger -->
     <section class="border-b bg-card">
       <div class="mx-auto w-full max-w-7xl px-4 py-10 text-center sm:px-6 md:py-14 lg:px-8">
-        <div class="mb-5 flex items-center justify-center">
+        <div class="mb-5 flex h-[60px] items-center justify-center sm:h-[96px] lg:h-[140px]">
           <KGDBLogo
             :size="logoSize"
             variant="with-text"
@@ -47,43 +47,51 @@
 
         <!-- Ledger line: every number comes from the data-sources API -->
         <div class="mx-auto max-w-xl text-left">
-          <DataState
-            :loading="!statsLoaded"
-            :error="statsError"
-            error-title="Database statistics are unavailable right now"
-            @retry="loadStats"
-          >
-            <template #loading>
-              <div
-                class="mx-auto h-5 w-80 max-w-full rounded-md bg-muted motion-safe:animate-pulse"
-              />
-            </template>
-            <p class="flex flex-wrap justify-center gap-x-5 gap-y-1 text-sm text-muted-foreground">
-              <RouterLink to="/genes" class="hover:text-foreground hover:underline">
-                <span class="font-semibold text-foreground tabular-nums">{{
-                  geneCount?.toLocaleString()
-                }}</span>
-                genes with evidence
-              </RouterLink>
-              <RouterLink to="/data-sources" class="hover:text-foreground hover:underline">
-                <span class="font-semibold text-foreground tabular-nums">{{ activeSources }}</span>
-                <template v-if="totalSources"> of {{ totalSources }}</template> sources active
-              </RouterLink>
-              <span>
-                Data updated
-                <span class="font-semibold text-foreground tabular-nums">{{ lastUpdate }}</span>
-              </span>
-            </p>
-          </DataState>
-          <p v-if="videoManifest" class="mt-4 text-sm">
+          <div class="min-h-6">
+            <DataState
+              :loading="!statsLoaded"
+              :error="statsError"
+              error-title="Database statistics are unavailable right now"
+              @retry="loadStats"
+            >
+              <template #loading>
+                <div
+                  class="mx-auto h-5 w-80 max-w-full rounded-md bg-muted motion-safe:animate-pulse"
+                />
+              </template>
+              <p
+                class="flex flex-wrap justify-center gap-x-5 gap-y-1 text-sm text-muted-foreground"
+              >
+                <RouterLink to="/genes" class="hover:text-foreground hover:underline">
+                  <span class="font-semibold text-foreground tabular-nums">{{
+                    geneCount?.toLocaleString()
+                  }}</span>
+                  genes with evidence
+                </RouterLink>
+                <RouterLink to="/data-sources" class="hover:text-foreground hover:underline">
+                  <span class="font-semibold text-foreground tabular-nums">{{
+                    activeSources
+                  }}</span>
+                  <template v-if="totalSources"> of {{ totalSources }}</template> sources active
+                </RouterLink>
+                <span>
+                  Data updated
+                  <span class="font-semibold text-foreground tabular-nums">{{ lastUpdate }}</span>
+                </span>
+              </p>
+            </DataState>
+          </div>
+          <!-- Reserved min-h avoids layout shift when /videos/videos.json resolves after paint -->
+          <div class="mt-4 min-h-5 text-center text-sm">
             <RouterLink
+              v-if="videoManifest"
               to="/tutorials"
               class="inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
             >
               <CirclePlay class="size-4" aria-hidden="true" />
               New here? Watch the video tutorials
             </RouterLink>
-          </p>
+          </div>
         </div>
       </div>
     </section>
@@ -274,10 +282,10 @@ function copyCitation() {
   }
 }
 
-// Responsive logo sizing
+// Responsive logo sizing (matches sm: 640px and lg: 1024px container height for 0 CLS)
 const logoSize = computed(() => {
   if (width.value < 640) return 60
-  if (width.value < 960) return 96
+  if (width.value < 1024) return 96
   return 140
 })
 

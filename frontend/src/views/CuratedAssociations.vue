@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onMounted,
+  ref,
+  watch,
+  type ComponentPublicInstance
+} from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useDebounceFn } from '@vueuse/core'
 import {
@@ -32,7 +40,10 @@ import {
   type AssociationInput,
   type WorkflowAction
 } from '@/api/curation'
-import AssociationForm from '@/components/curation/AssociationForm.vue'
+// Lazy-loaded: keeps vee-validate + zod (~150 KB) off the public associations table (#perf)
+const AssociationForm = defineAsyncComponent(
+  () => import('@/components/curation/AssociationForm.vue')
+)
 import AssociationRows from '@/components/curation/AssociationRows.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'

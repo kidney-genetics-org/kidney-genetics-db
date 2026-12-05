@@ -90,7 +90,7 @@ const citationTerms = (r: Association) => r.citations.map(id => ({ id }))
         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <RouterLink
             :to="`/curation/associations/${pair.gene}`"
-            class="rounded-sm font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            class="inline-flex min-h-6 items-center rounded-sm font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {{ pair.gene }}
           </RouterLink>
@@ -112,7 +112,7 @@ const citationTerms = (r: Association) => r.citations.map(id => ({ id }))
             v-if="geneCount(pair) > pair.rows.length"
             data-testid="gda-gene-count"
             :to="`/curation/associations/${pair.gene}`"
-            :class="['ml-auto text-xs tabular-nums', LINK]"
+            :class="['ml-auto inline-flex min-h-6 items-center text-xs tabular-nums', LINK]"
           >
             All {{ geneCount(pair) }} {{ pair.gene }} associations
           </RouterLink>

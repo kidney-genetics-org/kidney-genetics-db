@@ -195,6 +195,20 @@ function acknowledgeDisclaimer() {
       <!-- Right: Links + Log viewer -->
       <div class="flex items-center gap-0.5">
         <TooltipProvider :delay-duration="300">
+          <!-- Reserved size-8 slot prevents footer icon shift when /videos/videos.json resolves -->
+          <span class="inline-flex size-8 items-center justify-center">
+            <Tooltip v-if="videoManifest">
+              <TooltipTrigger as-child>
+                <Button variant="ghost" size="icon" class="size-8" as-child>
+                  <RouterLink to="/tutorials" aria-label="Video tutorials">
+                    <CirclePlay class="size-4" aria-hidden="true" />
+                  </RouterLink>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top"><p>Video tutorials</p></TooltipContent>
+            </Tooltip>
+          </span>
+
           <!-- GitHub -->
           <Tooltip>
             <TooltipTrigger as-child>
@@ -239,18 +253,6 @@ function acknowledgeDisclaimer() {
               </Button>
             </TooltipTrigger>
             <TooltipContent side="top"><p>MCP — connect an AI agent</p></TooltipContent>
-          </Tooltip>
-
-          <!-- Video tutorials, only when the deployment ships the video bundle -->
-          <Tooltip v-if="videoManifest">
-            <TooltipTrigger as-child>
-              <Button variant="ghost" size="icon" class="size-8" as-child>
-                <RouterLink to="/tutorials" aria-label="Video tutorials">
-                  <CirclePlay class="size-4" aria-hidden="true" />
-                </RouterLink>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top"><p>Video tutorials</p></TooltipContent>
           </Tooltip>
 
           <!-- FAQ -->

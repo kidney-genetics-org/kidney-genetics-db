@@ -40,7 +40,7 @@ export default defineConfig({
           !p.startsWith('/profile') &&
           !p.startsWith('/forgot-password') &&
           !p.startsWith('/reset-password') &&
-          !p.startsWith('/curation') && // data loads client-side only
+          !p.startsWith('/curation/reports') && // curator-only workflow queue
           !p.startsWith('/reviews') && // reviewer queue is auth-gated client-only
           p !== '/faq' && // redirect to /about#faq (nginx 301)
           !p.includes(':')

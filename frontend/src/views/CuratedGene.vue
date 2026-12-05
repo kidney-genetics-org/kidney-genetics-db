@@ -82,7 +82,7 @@
 
     <!-- The automated score is a separate layer: curations never feed it -->
     <p
-      class="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
+      class="mb-4 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
       data-testid="kgdb-score"
     >
       <template v-if="gene?.evidence_score != null">
@@ -93,6 +93,11 @@
         <Chip v-if="gene.evidence_tier" :tier="gene.evidence_tier" />
         <span>· not changed by these curations ·</span>
       </template>
+      <span
+        v-else-if="loading"
+        aria-hidden="true"
+        class="inline-block h-5 w-96 max-w-full rounded-md bg-muted motion-safe:animate-pulse"
+      />
       <RouterLink to="/about#scoring" :class="LINK">How the score works</RouterLink>
       <span aria-hidden="true">·</span>
       <RouterLink to="/about#curation" :class="LINK">How expert classifications work</RouterLink>
@@ -104,9 +109,25 @@
       error-title="Could not load the associations"
       :empty="!records.length && !noAssociation"
       :empty-message="`No published expert-reviewed associations for ${symbol}.`"
-      min-height="16rem"
+      min-height="24rem"
       @retry="load"
     >
+      <template #loading>
+        <div class="space-y-4 rounded-xl border border-border bg-card p-6">
+          <div class="h-5 w-48 rounded-md bg-muted motion-safe:animate-pulse" />
+          <div class="space-y-2">
+            <div class="h-4 w-full rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="h-4 w-5/6 rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="h-4 w-2/3 rounded-md bg-muted motion-safe:animate-pulse" />
+          </div>
+          <div class="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-4">
+            <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+            <div class="h-10 rounded-md bg-muted motion-safe:animate-pulse" />
+          </div>
+        </div>
+      </template>
       <div
         v-if="isReviewMode && activeAssociation"
         class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
