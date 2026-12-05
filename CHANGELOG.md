@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.36.6] - 2026-12-05
+
+Backend and frontend 0.36.6; MCP server 1.0.1.
+
+### Performance & Reliability
+
+- **Zero-flash signed-in header & review strip (`index.html`, `AppHeader`, `auth`, `reviews`)**: Added a pre-paint session/reviews hint script and inline CSS slot reservation so reloading while logged in never flashes the `Login` button or shifts the assigned-reviews strip.
+- **Eliminated premature reload `401` cascade (`auth`, `main.ts`)**: Guarded API capability getters (`isAdmin`, `isCurator`, `isReviewer`, `canReview`) on having a live access token, split optimistic display getters (`hasDisplaySession`, `displayCanReview`) for instant UI, started auth refresh before parallel startup imports, and stopped blocking `initReady` on the background `/auth/me` profile sync.
+- **Instant SWR review queue & zero-CLS curation pages (`reviews`, `CuratedAssociations`, `CuratedGene`)**: Cached the per-user review queue in `sessionStorage` with stale-while-revalidate refresh, added gene-chip route prefetching, stabilized the `Published associations` card height during loading, decoupled public gene loading from authenticated review context to avoid double-fetching, and matched the 2-column loading skeleton for assigned genes.
+
 ## [0.36.5] - 2026-12-05
 
 Backend and frontend 0.36.5; MCP server 1.0.1.
