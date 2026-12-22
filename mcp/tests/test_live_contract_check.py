@@ -56,6 +56,15 @@ def test_changes_outside_the_consumed_contract_are_ignored(
     operation["summary"] = operation["description"] = "reworded"
     operation["parameters"].reverse()
     live["components"]["schemas"]["ReleaseList"]["description"] = "reworded"
+    # A new parameter a client may leave out, with a schema of its own.
+    live["components"]["schemas"]["Shape"] = {"enum": ["a", "b"]}
+    operation["parameters"].append(
+        {
+            "name": "shape",
+            "in": "query",
+            "schema": {"$ref": "#/components/schemas/Shape"},
+        }
+    )
     assert _run(check, live, tmp_path) == 0
 
 
@@ -85,9 +94,33 @@ def _drop_field_named_like_a_keyword(live: dict[str, Any]) -> None:
     schema["properties"]["description"] = {"type": "string"}
 
 
+def _require_new_parameter(live: dict[str, Any]) -> None:
+    live["paths"]["/api/genes/"]["get"]["parameters"].append(
+        {"name": "tenant", "in": "query", "required": True, "schema": {}}
+    )
+
+
+def _require_path_level_parameter(live: dict[str, Any]) -> None:
+    live["paths"]["/api/genes/"]["parameters"] = [
+        {"name": "X-Tenant", "in": "header", "required": True, "schema": {}}
+    ]
+
+
+def _require_login(live: dict[str, Any]) -> None:
+    live["paths"]["/api/genes/"]["get"]["security"] = [{"HTTPBearer": []}]
+
+
+def _require_login_everywhere(live: dict[str, Any]) -> None:
+    live["security"] = [{"HTTPBearer": []}]
+
+
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
+        (_require_new_parameter, "query tenant"),
+        (_require_path_level_parameter, "header X-Tenant"),
+        (_require_login, "HTTPBearer"),
+        (_require_login_everywhere, "HTTPBearer"),
         (_remove_path, "GET /api/statistics/summary"),
         (_lower_page_size, "GET /api/genes/"),
         (_rename_tier, "tier_one"),

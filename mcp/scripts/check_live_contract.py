@@ -3,10 +3,16 @@
 
 ``make contract-verify`` proves that the generated modules match the snapshot, not
 that the snapshot matches the backend. This check does the latter, limited to what
-the MCP consumes: for each exposed path the parameters, the success response and
-every component schema reachable from it. Wording (titles, summaries,
-descriptions) is ignored, except the evidence tier and group vocabularies, which
-the API documents only in a parameter description.
+the MCP consumes: for each exposed path the security requirement, the parameters
+(path-level ones included), the success response and every component schema
+reachable from it. A new optional parameter is not drift. Wording (titles,
+summaries, descriptions) is ignored, except the evidence tier and group
+vocabularies, which the API documents only in a parameter description.
+
+Limit: most consumed endpoints, the gene and annotation ones among them, declare
+their response only as an object with ``additionalProperties: true``. A field that
+such a response loses or renames is not in the OpenAPI document, so this check
+cannot see it.
 
 Exit status: 0 when equal, 1 on drift (with a unified diff on stdout), 2 when the
 document cannot be read.
@@ -81,27 +87,51 @@ def _parameter(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def consumed_contract(spec: dict[str, Any]) -> dict[str, Any]:
+def _parameters(
+    item: dict[str, Any], known: dict[str, Any] | None
+) -> dict[str, dict[str, Any]]:
+    """Return the parameters of a path's GET operation by location and name.
+
+    Args:
+        item: The OpenAPI path item.
+        known: The parameters of the snapshot; an optional one missing there is
+            left out. ``None`` keeps all.
+    """
+    # The operation's own definition overrides the path-level one.
+    declared = [*item.get("parameters", []), *item["get"].get("parameters", [])]
+    found = {f"{raw.get('in')} {raw.get('name')}": _parameter(raw) for raw in declared}
+    return {
+        name: parameter
+        for name, parameter in found.items()
+        if known is None or name in known or parameter["required"]
+    }
+
+
+def consumed_contract(
+    spec: dict[str, Any], snapshot: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Reduce an OpenAPI document to the part the MCP consumes.
 
     Args:
         spec: A parsed OpenAPI document.
+        snapshot: The reduced snapshot, when *spec* is compared with it: optional
+            parameters it does not have are left out.
 
     Returns:
         ``{"paths": ..., "schemas": ...}``; a missing path or schema is ``None``.
     """
     paths: dict[str, Any] = {}
     for path in _EXPOSED_PATHS:
-        operation = spec.get("paths", {}).get(path, {}).get("get")
+        item = spec.get("paths", {}).get(path, {})
+        operation = item.get("get")
+        known = snapshot["paths"][path] if snapshot else None
         if operation is None:
             paths[path] = None
             continue
         content = operation.get("responses", {}).get("200", {}).get("content", {})
         paths[path] = {
-            "parameters": {
-                f"{raw.get('in')} {raw.get('name')}": _parameter(raw)
-                for raw in operation.get("parameters", [])
-            },
+            "security": operation.get("security", spec.get("security", [])),
+            "parameters": _parameters(item, known and known["parameters"]),
             "response": _strip_prose(
                 content.get("application/json", {}).get("schema", {})
             ),
@@ -128,7 +158,8 @@ def contract_diff(snapshot: dict[str, Any], live: dict[str, Any]) -> list[str]:
     Returns:
         Unified diff lines, one section per path or schema that differs.
     """
-    before, after = consumed_contract(snapshot), consumed_contract(live)
+    before = consumed_contract(snapshot)
+    after = consumed_contract(live, before)
     lines: list[str] = []
     for section, label in (("paths", "GET "), ("schemas", "schema ")):
         for name in sorted(before[section].keys() | after[section].keys()):
