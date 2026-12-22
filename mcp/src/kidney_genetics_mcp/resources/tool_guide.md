@@ -96,7 +96,7 @@ six codes:
 | `not_found` | The requested gene / record does not exist. | Re-resolve via `resolve_gene`. |
 | `ambiguous_query` | The query matched multiple records; carries `choices`. | Pick one of `choices` and re-call. |
 | `upstream_unavailable` | The upstream API is unreachable or failed (`retryable`). | Retry after a short delay. |
-| `rate_limited` | The server's request budget is exhausted (`retryable`). | Retry after a short delay. |
+| `rate_limited` | The request budget of this server or of the data API is exhausted (`retryable`). Carries `retry_after_seconds` when the delay is known. | Wait `retry_after_seconds` (or a short delay), then repeat the same call. |
 | `internal` | An unexpected server error. | Try another tool or report it. |
 
 ## V1 Exclusions

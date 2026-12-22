@@ -64,6 +64,8 @@ API serves the current database, not a data release; cite the release with
 `invalid_input`, `not_found`, `ambiguous_query`, `upstream_unavailable`,
 `rate_limited`, `internal`. Messages are fixed strings and never echo the
 caller's input or an upstream error body.
+A `rate_limited` error comes from this server's limiter or from the API's (HTTP
+429); it carries `retry_after_seconds` when the API said how long to wait.
 
 ---
 
@@ -183,13 +185,14 @@ generated-contract verification, use `make -C mcp contract-verify`.
 
 ## Environment variables
 
-All settings use the prefix `KGDB_MCP_`. No auth is configured (public reads
+All settings use the prefix `KGDB_MCP_`. No user auth is configured (public reads
 only); the security boundary is the code-enforced allowlist plus origin
 validation.
 
 | Variable | Default | Description |
 |---|---|---|
 | `KGDB_MCP_API_BASE_URL` | `http://localhost:8000` (compose: `http://backend:8000`) | Base URL of the KGDB REST API (paths under `/api/...`). |
+| `KGDB_MCP_BACKEND_SERVICE_TOKEN` | *(none)* | Secret sent to the API as `X-KGDB-Service-Token`; set it to the backend's `MCP_SERVICE_TOKEN` so the API counts this server in its own, higher rate-limit bucket. Unset: all MCP users share the API's anonymous per-IP limit. Sent only to `KGDB_MCP_API_BASE_URL`, never logged. |
 | `KGDB_MCP_REQUEST_TIMEOUT_SECONDS` | `30.0` | HTTP timeout for backend API calls (seconds). |
 | `KGDB_MCP_CACHE_TTL_DEFAULT_SECONDS` | `300` | In-process response cache TTL (seconds). |
 | `KGDB_MCP_HOST` | `0.0.0.0` | Bind address for the MCP HTTP server. |

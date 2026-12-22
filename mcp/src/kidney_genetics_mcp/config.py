@@ -5,16 +5,24 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     """Environment-driven settings (prefix ``KGDB_MCP_``)."""
 
-    model_config = SettingsConfigDict(env_prefix="KGDB_MCP_", env_file=".env")
+    model_config = SettingsConfigDict(
+        env_prefix="KGDB_MCP_",
+        env_file=".env",
+        # A validation error must not print the value: it could be the token.
+        hide_input_in_errors=True,
+    )
 
     api_base_url: str = "http://localhost:8000"
+    #: Sent as ``X-KGDB-Service-Token`` to ``api_base_url`` only, so the API counts
+    #: this server in its own rate-limit bucket. Unset: anonymous per-IP limits.
+    backend_service_token: SecretStr | None = None
     request_timeout_seconds: float = 30.0
     cache_ttl_default_seconds: int = 300
     host: str = "0.0.0.0"
@@ -54,6 +62,27 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
+
+    @field_validator("backend_service_token")
+    @classmethod
+    def _clean_token(cls, value: SecretStr | None) -> SecretStr | None:
+        """Strip the token; blank means unset (Compose passes ``""`` for unset).
+
+        Args:
+            value: The configured token.
+
+        Returns:
+            The stripped token, or ``None`` when blank.
+
+        Raises:
+            ValueError: If the token cannot be sent as an HTTP header value.
+        """
+        token = value.get_secret_value().strip() if value else ""
+        if not token:
+            return None
+        if not all("!" <= char <= "~" for char in token):
+            raise ValueError("must be printable ASCII without spaces")
+        return SecretStr(token)
 
 
 @lru_cache(maxsize=1)

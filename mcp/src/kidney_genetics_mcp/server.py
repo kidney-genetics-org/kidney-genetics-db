@@ -310,6 +310,11 @@ def build_app(settings: Settings | None = None) -> FastMCP:
         base_url=settings.api_base_url,
         timeout=settings.request_timeout_seconds,
         cache_ttl=settings.cache_ttl_default_seconds,
+        service_token=(
+            settings.backend_service_token.get_secret_value()
+            if settings.backend_service_token
+            else None
+        ),
     )
 
     limiter = RateLimiter.from_settings_params(

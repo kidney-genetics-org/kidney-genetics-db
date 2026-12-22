@@ -249,8 +249,14 @@ _ERROR_CODES: dict[str, dict[str, str]] = {
         ),
     },
     "rate_limited": {
-        "meaning": "The server's request budget is exhausted (retryable).",
-        "example": "a burst of calls → rate_limited; retry after a short delay.",
+        "meaning": (
+            "The request budget of this server or of the data API is exhausted "
+            "(retryable). Carries retry_after_seconds when the delay is known."
+        ),
+        "example": (
+            "a burst of calls → rate_limited; wait retry_after_seconds (or a "
+            "short delay), then repeat the same call."
+        ),
     },
     "internal": {
         "meaning": "An unexpected server error; the request was not completed.",
