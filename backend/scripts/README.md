@@ -24,7 +24,8 @@ Essential utility scripts for database and data pipeline management.
 **Usage:** `uv run python scripts/clean_database.py`
 - Truncates genes and the tables that reference them, in one transaction
 - Refuses, changing nothing, when one of those tables holds records the pipelines cannot
-  rebuild (curated associations, assessments, reviews, reports, applications)
+  rebuild (curated associations, assessments, reviews, reports, applications), or when a user
+  uploaded panel or literature files (`static_evidence_uploads.uploaded_by` is set)
 - Preserves users and configuration
 - To refill the database, start the backend: it seeds the panel and literature files and runs
   the automatic sources. `POST /api/datasources/update-all` does the latter on demand

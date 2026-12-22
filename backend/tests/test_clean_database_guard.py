@@ -100,6 +100,29 @@ def test_new_tables_that_reference_genes_are_protected(seeded):
 
 
 @pytest.mark.integration
+def test_refuses_when_people_uploaded_evidence(seeded):
+    """Panel and literature files uploaded by hand are not fetched again."""
+    engine, _, user = seeded
+    with engine.begin() as conn:
+        for uploaded_by in (user, None):  # the seeder's own uploads have no user
+            conn.execute(
+                text(
+                    "INSERT INTO static_evidence_uploads (source_id, file_name, file_path, "
+                    "uploaded_by) VALUES ((SELECT min(id) FROM static_sources), 'f', 'f', :u)"
+                ),
+                {"u": uploaded_by},
+            )
+    with pytest.raises(SystemExit, match=r"static_evidence_uploads \(1\)"):
+        clean_database.clean_database()
+    with engine.begin() as conn:
+        assert _count(conn, "gene_evidence") == 1
+        conn.execute(text("DELETE FROM static_evidence_uploads WHERE uploaded_by IS NOT NULL"))
+    clean_database.clean_database()
+    with engine.begin() as conn:
+        assert _count(conn, "gene_evidence") == 0
+
+
+@pytest.mark.integration
 def test_cleans_genes_and_scores_when_nothing_else_is_there(seeded):
     engine, _, _ = seeded
     clean_database.clean_database()

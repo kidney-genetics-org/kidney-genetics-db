@@ -6,7 +6,7 @@ from sqlalchemy import Connection, create_engine, inspect, text
 from app.core.config import settings
 from app.db.views import ALL_VIEWS
 
-# Machine-made tables, rebuilt by the pipelines
+# Rebuilt by the pipelines (uploaded evidence is checked separately)
 REBUILDABLE = {
     "annotation_history",
     "data_source_progress",
@@ -40,12 +40,16 @@ def clean_database() -> None:
         for table in set(tables) - REBUILDABLE:
             if count := conn.execute(text(f"SELECT count(*) FROM {table}")).scalar_one():
                 protected[table] = count
+        # Uploaded files end up in gene_evidence and, unlike the seed files, are not read again
+        uploads = "SELECT count(*) FROM static_evidence_uploads WHERE uploaded_by IS NOT NULL"
+        if count := conn.execute(text(uploads)).scalar_one():
+            protected["static_evidence_uploads"] = count
         if protected:
             listing = ", ".join(f"{table} ({n})" for table, n in sorted(protected.items()))
             raise SystemExit(
                 "Refusing to clean the database: emptying the gene tables would also delete "
-                f"records that cannot be rebuilt: {listing}. "
-                "Back them up and remove them first. Nothing was changed."
+                f"records or uploaded evidence that cannot be rebuilt: {listing}. "
+                "Back them up and remove these rows first. Nothing was changed."
             )
         conn.execute(text(f"TRUNCATE TABLE {', '.join(tables)}"))
         for view in ALL_VIEWS:
