@@ -8,6 +8,7 @@ providing rich context information.
 
 import asyncio
 import logging
+import threading
 from typing import Any
 
 from fastapi import BackgroundTasks
@@ -254,12 +255,13 @@ class UnifiedLogger:
         # Log to console synchronously
         self._log_to_console(level, message, extra_data)
 
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            # No event loop running, log only to console
-            # This can happen during application startup/shutdown
-            return
+        # Plain scripts and imports log only to the console. Everything else counts: the event
+        # loop, and the worker threads that run plain `def` endpoints and blocking work.
+        if threading.current_thread() is threading.main_thread():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return
 
         entry = self._database_entry(level, message, error, extra_data)
         if entry is not None:
