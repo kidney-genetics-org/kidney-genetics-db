@@ -13,7 +13,6 @@ vs 3 req/s) when the API fallback is needed.
 import asyncio
 import csv
 import gzip
-import os
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +22,7 @@ import httpx
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.gene import Gene
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
@@ -100,7 +100,10 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         self.max_concurrent_variant_fetches = config.get("max_concurrent_variant_fetches", 2)
 
         # NCBI API key (env var or config) — 3 req/s without, 10 req/s with
-        self.ncbi_api_key: str | None = os.environ.get("NCBI_API_KEY") or config.get("ncbi_api_key")
+        key = settings.NCBI_API_KEY
+        self.ncbi_api_key: str | None = (key.get_secret_value() if key else None) or config.get(
+            "ncbi_api_key"
+        )
         if self.ncbi_api_key:
             logger.sync_info("NCBI API key configured, using 10 req/s rate limit")
 

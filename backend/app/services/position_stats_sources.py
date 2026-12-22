@@ -5,7 +5,6 @@ annotation timestamps. The statistics run in a worker thread, never on the event
 """
 
 import asyncio
-import os
 import re
 from typing import Any
 
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.core.cache_service import get_cache_service
+from app.core.config import settings
 from app.core.exceptions import GeneNotFoundError
 from app.core.logging import get_logger
 from app.core.retry_utils import RetryableHTTPClient, RetryConfig
@@ -120,8 +120,8 @@ MAX_REFSEQ = 10  # transcripts fetched per gene; the rest stay unplaced (counted
 async def fetch_refseq_proteins(client: RetryableHTTPClient, txs: list[str]) -> dict[str, str]:
     """Protein translation of each versioned RefSeq transcript (NM_138711.6 -> its NP sequence)."""
     params = {"db": "nuccore", "id": ",".join(txs), "rettype": "fasta_cds_aa", "retmode": "text"}
-    if key := os.environ.get("NCBI_API_KEY"):
-        params["api_key"] = key
+    if settings.NCBI_API_KEY:
+        params["api_key"] = settings.NCBI_API_KEY.get_secret_value()
     res = await _request("NCBI", client.get, EFETCH, params=params)
     out: dict[str, str] = {}
     for block in _FASTA_RECORD.split(res.text)[1:]:

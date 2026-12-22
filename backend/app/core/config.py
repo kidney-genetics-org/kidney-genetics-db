@@ -102,9 +102,10 @@ class Settings(BaseSettings):
     STRING_CACHE_TTL_DAYS: int = 30
 
     # Gene Normalization
-    HGNC_BATCH_SIZE: int = 50  # Genes per HGNC API batch request
-    HGNC_RETRY_ATTEMPTS: int = 3  # Retry attempts for failed requests
-    HGNC_CACHE_ENABLED: bool = True  # Enable HGNC response caching
+    # Unused, accepted for existing .env files
+    HGNC_BATCH_SIZE: int = 50
+    HGNC_RETRY_ATTEMPTS: int = 3
+    HGNC_CACHE_ENABLED: bool = True
 
     # Configuration System
     CONFIG_DIR: str = "./config"  # Directory for YAML configuration files
@@ -112,6 +113,7 @@ class Settings(BaseSettings):
 
     # API Keys (optional)
     OPENAI_API_KEY: SecretStr | None = None
+    NCBI_API_KEY: SecretStr | None = None  # NCBI eUtils: 10 instead of 3 requests per second
 
     # Zenodo DOI Integration
     ZENODO_API_TOKEN: SecretStr | None = None  # Personal access token from zenodo.org
