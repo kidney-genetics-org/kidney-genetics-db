@@ -4,7 +4,6 @@ Centogene scraper - CentoNephro panel.
 
 import logging
 import os
-import re
 import sys
 from typing import Dict, List, Optional
 
@@ -14,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
-from utils import clean_gene_symbol
+from utils import find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -50,12 +49,9 @@ class CentogeneScraper(BaseDiagnosticScraper):
                 for elem in elements:
                     text = elem.get_text()
                     # Look for gene symbols
-                    potential_genes = re.findall(r'\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b', text)
-                    for gene in potential_genes:
-                        if 2 <= len(gene) <= 15 and not gene.startswith('HTTP'):
-                            cleaned = clean_gene_symbol(gene)
-                            if cleaned:
-                                genes.append(cleaned)
+                    for gene in find_gene_symbols(text):
+                        if not gene.startswith('HTTP'):
+                            genes.append(gene)
 
         # If no structured data found, search for gene patterns in text
         if not genes:
@@ -63,12 +59,10 @@ class CentogeneScraper(BaseDiagnosticScraper):
             for element in soup.find_all(['p', 'div', 'span', 'li']):
                 text = element.get_text()
                 if any(keyword in text.lower() for keyword in ['gene', 'panel', 'includes', 'covers']):
-                    potential_genes = re.findall(r'\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b', text)
-                    for gene in potential_genes:
-                        if 2 <= len(gene) <= 15 and not gene.startswith(('HTTP', 'DNA', 'RNA', 'NGS')):
-                            cleaned = clean_gene_symbol(gene)
-                            if cleaned:
-                                genes.append(cleaned)
+                    for gene in find_gene_symbols(text):
+                        # Whole words only: DNAJB11 and RNASEH2A are genes
+                        if gene not in ('DNA', 'RNA', 'NGS') and not gene.startswith('HTTP'):
+                            genes.append(gene)
 
         return list(set(genes))
 

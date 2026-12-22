@@ -241,6 +241,21 @@ def resolve_hgnc_symbol(symbol: str) -> Optional[Dict[str, Any]]:
         logger.error(f"Error resolving HGNC symbol {symbol}: {e}")
         return None
 
+# An HGNC-style symbol: PKD1, C8orf37, NKX2-5, MT-TL1, GNAS-AS1. Lower case is only
+# allowed in "orf", so that ordinary words of a page are not taken for genes.
+_SYMBOL = r"(?:C(?:\d+|X|Y)orf\d+|[A-Z][A-Z0-9]+)(?:-[A-Z0-9]+)*"
+_SYMBOL_ONLY = re.compile(_SYMBOL)
+# A whole symbol within text. The guards refuse a part of a longer one: "GNAS" in
+# "GNAS-AS1" is a different gene. "PKD1" in "PKD1-related" is still found.
+_SYMBOL_IN_TEXT = re.compile(
+    rf"(?<![A-Za-z0-9_])(?<![A-Z0-9]-){_SYMBOL}(?![A-Za-z0-9_])(?!-[A-Z0-9])"
+)
+# Typographic hyphens to "-"; soft hyphen, zero-width space and BOM to nothing.
+_HYPHENS = str.maketrans(
+    {"\u2010": "-", "\u2011": "-", "\u2013": "-", "\u00ad": "", "\u200b": "", "\ufeff": ""}
+)
+
+
 def clean_gene_symbol(symbol: str) -> str:
     """Clean a gene symbol by removing special characters and annotations.
 
@@ -248,23 +263,30 @@ def clean_gene_symbol(symbol: str) -> str:
         symbol: Raw gene symbol from source
 
     Returns:
-        Cleaned gene symbol
+        Cleaned gene symbol, or "" if the text is not one gene symbol
     """
+    symbol = symbol.translate(_HYPHENS)
     # Remove common annotations
     symbol = re.sub(r"\[.*?\]", "", symbol)  # Remove bracketed content
     symbol = re.sub(r"\(.*?\)", "", symbol)  # Remove parenthetical content
     symbol = symbol.replace("*", "").replace("#", "").replace(".", "")
     symbol = symbol.strip()
 
-    # Remove common suffixes/prefixes
-    if symbol.endswith("-AS1"):
-        symbol = symbol[:-4]
+    # A suffix is part of the symbol: GNAS-AS1 is another gene than GNAS.
+    return symbol if _SYMBOL_ONLY.fullmatch(symbol) else ""
 
-    # Validate basic gene symbol format
-    if not re.match(r"^[A-Z][A-Z0-9]{1,}[A-Z0-9]*$", symbol):
-        return ""
 
-    return symbol
+def find_gene_symbols(text: str) -> List[str]:
+    """Find the strings in free text that look like gene symbols.
+
+    Args:
+        text: Page text
+
+    Returns:
+        Candidates of 2 to 15 characters, in order of appearance
+    """
+    found = _SYMBOL_IN_TEXT.findall(text.translate(_HYPHENS))
+    return [symbol for symbol in found if len(symbol) <= 15]
 
 
 def normalize_panel_name(name: str) -> str:
@@ -291,26 +313,3 @@ def normalize_panel_name(name: str) -> str:
         name = name.replace(old, new)
 
     return name.strip()
-
-def validate_gene_list(genes: list) -> tuple[list, list]:
-    """Validate a list of gene symbols.
-
-    Args:
-        genes: List of gene symbols to validate
-
-    Returns:
-        Tuple of (valid_genes, invalid_genes)
-    """
-    valid_genes = []
-    invalid_genes = []
-
-    for gene in genes:
-        if gene and 2 <= len(gene) <= 15:
-            if re.match(r"^[A-Z][A-Z0-9]{1,}[A-Z0-9]*$", gene):
-                valid_genes.append(gene)
-            else:
-                invalid_genes.append(gene)
-        else:
-            invalid_genes.append(gene)
-
-    return valid_genes, invalid_genes

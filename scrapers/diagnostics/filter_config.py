@@ -153,7 +153,7 @@ def clean_gene_symbol(gene_symbol: str) -> str:
     for suffix in ["MLPA", "FISH", "PCR", "SEQ", "CNV"]:
         if gene_symbol.endswith(suffix) and len(gene_symbol) > len(suffix):
             # Check if what remains is a valid gene pattern
-            potential_gene = gene_symbol[:-len(suffix)]
+            potential_gene = gene_symbol[:-len(suffix)].rstrip("-")
             if potential_gene and not should_filter_gene(potential_gene):
                 return potential_gene
     
