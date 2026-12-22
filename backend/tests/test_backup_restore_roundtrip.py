@@ -24,6 +24,7 @@ from app.core.security import create_access_token
 from app.models.backup_job import BackupJob, BackupStatus, BackupTrigger
 from app.services import backup_service as bs
 from app.services.backup_service import BackupService
+from app.services.network_analysis_service import network_service
 from tests.conftest import get_test_database_url
 
 TOOLS = ("pg_dump", "pg_restore", "psql")
@@ -184,12 +185,14 @@ async def test_default_restore_brings_back_every_table(scratch, monkeypatch, old
         conn.execute(text("UPDATE alembic_version SET version_num = 'later'"))
     cache = get_cache_service()
     cache.memory_cache["stale"] = CacheEntry("stale", "test", None)
+    network_service._graph_cache["stale"] = object()
 
     result = await _restore(backup_id)
 
     assert result["success"] and result["analyzed"]
     assert result["migration_required"]  # the backup predates revision 'later'
     assert not cache.memory_cache
+    assert "stale" not in network_service._graph_cache
     with scratch.begin() as conn:
         assert _state(conn) == BACKED_UP
         # The audit trail survives; its user is unknown to the restored database

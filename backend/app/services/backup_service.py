@@ -26,7 +26,6 @@ from sqlalchemy import or_, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app.core.cache_service import get_cache_service
 from app.core.config import settings
 from app.core.constants import BACKUP_TIMEOUT_EXTENDED, BACKUP_TIMEOUT_STANDARD
 from app.core.database import SessionLocal, get_thread_pool_executor
@@ -637,7 +636,9 @@ class BackupService:
             finally:
                 # Values cached from a replaced database are stale; it may be replaced even
                 # after an error
-                get_cache_service()._drop_from_memory()
+                from app.core.background_tasks import _drop_in_process_caches
+
+                _drop_in_process_caches()
 
     def _schema_revision(self) -> str | None:
         """Alembic revision of the database (sync, runs in thread pool)"""

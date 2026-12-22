@@ -77,4 +77,8 @@ def refresh_score_views(session: Session, views: Iterable[str] = SCORE_VIEWS) ->
                 session.rollback()
                 logger.sync_error(f"Failed to refresh materialized view {view_name}: {e}")
                 ok = False
+    # The cached tier counts of the gene list come from these views; a failure is only logged
+    from app.api.endpoints.genes import invalidate_metadata_cache_sync
+
+    invalidate_metadata_cache_sync()
     return ok

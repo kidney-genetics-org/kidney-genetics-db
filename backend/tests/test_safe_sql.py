@@ -77,3 +77,15 @@ def test_blocking_fallback_logs_why_the_concurrent_refresh_failed(test_engine, m
     fields = logger.sync_warning.call_args.kwargs
     assert fields["view_name"] == "safe_sql_no_index"
     assert "unique index" in fields["error"]
+
+
+@pytest.mark.integration
+async def test_score_refresh_drops_the_cached_tier_counts_of_the_gene_list():
+    """They were up to five minutes old after an evidence run."""
+    from app.api.endpoints.genes import METADATA_CACHE_KEY, METADATA_CACHE_NAMESPACE
+    from app.core.cache_service import get_cache_service
+
+    cache = get_cache_service()
+    await cache.set(METADATA_CACHE_KEY, {"max_count": 1}, namespace=METADATA_CACHE_NAMESPACE)
+    refresh_score_views(MagicMock(), [])
+    assert await cache.get(METADATA_CACHE_KEY, namespace=METADATA_CACHE_NAMESPACE) is None
