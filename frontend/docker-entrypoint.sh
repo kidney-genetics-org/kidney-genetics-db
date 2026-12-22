@@ -6,16 +6,26 @@ set -e
 
 echo "Injecting runtime environment variables..."
 
+# Escape a value for a double-quoted JavaScript string
+js() {
+    printf '%s' "$1" | tr -d '\r\n' | sed 's|\\|\\\\|g; s|"|\\"|g; s|</|<\\/|g'
+}
+api_base_url=$(js "${API_BASE_URL:-}")
+ws_url=$(js "${WS_URL:-/ws}")
+mcp_base_url=$(js "${MCP_BASE_URL:-}")
+environment=$(js "${ENVIRONMENT:-production}")
+version=$(js "${VERSION:-0.2.0}")
+
 # Generate runtime config accessible to Vue.js app
 cat > /usr/share/nginx/html/env-config.js <<EOF
 // Runtime environment configuration
 // Injected at container startup
 window._env_ = {
-  API_BASE_URL: "${API_BASE_URL:-}",
-  WS_URL: "${WS_URL:-/ws}",
-  MCP_BASE_URL: "${MCP_BASE_URL:-}",
-  ENVIRONMENT: "${ENVIRONMENT:-production}",
-  VERSION: "${VERSION:-0.2.0}"
+  API_BASE_URL: "$api_base_url",
+  WS_URL: "$ws_url",
+  MCP_BASE_URL: "$mcp_base_url",
+  ENVIRONMENT: "$environment",
+  VERSION: "$version"
 };
 EOF
 

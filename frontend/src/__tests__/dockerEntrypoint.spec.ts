@@ -15,11 +15,13 @@ const pages = ['index.html', 'about/index.html', 'app-shell/index.html']
 let root: string
 const read = (path: string) => readFileSync(join(root, 'html', path), 'utf-8')
 
-function start() {
+function start(env: Record<string, string> = {}) {
   const script = readFileSync(resolve(import.meta.dirname, '../../docker-entrypoint.sh'), 'utf-8')
     .replaceAll('/usr/share/nginx/html', `${root}/html`)
     .replaceAll('/etc/nginx/conf.d', root)
-  execFileSync('sh', ['-c', script], { env: { ...process.env, API_BASE_URL: 'https://api.test' } })
+  execFileSync('sh', ['-c', script], {
+    env: { ...process.env, API_BASE_URL: 'https://api.test', ...env }
+  })
 }
 
 beforeAll(() => {
@@ -39,9 +41,20 @@ describe('docker-entrypoint.sh', () => {
     expect(read(page)).toBe(PAGE.replace('<head>', `<head>${TAG}`))
   })
 
-  it('writes the configured URLs', () => {
+  function runtimeConfig() {
     const window: { _env_?: Record<string, string> } = {}
     new Function('window', read('env-config.js'))(window)
-    expect(window._env_).toMatchObject({ API_BASE_URL: 'https://api.test', WS_URL: '/ws' })
+    return window._env_
+  }
+
+  it('writes the configured URLs', () => {
+    expect(runtimeConfig()).toMatchObject({ API_BASE_URL: 'https://api.test', WS_URL: '/ws' })
+  })
+
+  it('keeps the config readable when a value has special characters', () => {
+    const value = String.raw`https://x.test/"\n\${'$'}HOME$(id)&'</script>`
+    start({ MCP_BASE_URL: value })
+    expect(runtimeConfig()).toMatchObject({ MCP_BASE_URL: value, API_BASE_URL: 'https://api.test' })
+    expect(read('env-config.js')).not.toContain('</script>')
   })
 })
