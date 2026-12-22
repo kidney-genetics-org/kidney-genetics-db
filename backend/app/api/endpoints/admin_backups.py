@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dependencies import require_admin
-from app.models.backup_job import BackupJob, BackupStatus
+from app.models.backup_job import BackupJob, BackupStatus, BackupTrigger
 from app.models.user import User
 from app.services.backup_service import BackupService
 
@@ -150,13 +150,20 @@ async def cleanup_old_backups(
 @router.get("")
 async def list_backups(
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
+    offset: int = Query(0, ge=0, le=1_000_000, description="Result offset"),
     status: BackupStatus | None = Query(None, description="Filter by status"),
+    trigger_source: BackupTrigger | None = Query(None, description="Filter by trigger"),
+    search: str | None = Query(
+        None, max_length=200, description="Text in the filename or description"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ) -> dict[str, Any]:
-    """List all backups with optional status filter"""
+    """List backups, newest first; total counts all that match the filters"""
     service = BackupService(db)
-    backups = await service.list_backups(limit=limit, status=status)
+    backups, total = await service.list_backups(
+        limit=limit, offset=offset, status=status, trigger_source=trigger_source, search=search
+    )
 
     return {
         "backups": [
@@ -174,7 +181,7 @@ async def list_backups(
             }
             for b in backups
         ],
-        "total": len(backups),
+        "total": total,
     }
 
 

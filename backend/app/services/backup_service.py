@@ -21,8 +21,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
+from psycopg2.extensions import make_dsn
 from sqlalchemy import or_, text
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.core.cache_service import get_cache_service
@@ -43,6 +44,53 @@ BACKUP_FILE_PATTERN = re.compile(r"^backup_\d{8}_\d{6}(_\d{6})?\.dump$")
 
 # Longer than the 30 s idle_in_transaction_session_timeout of the app's own connections
 RESTORE_LOCK_TIMEOUT = "60s"
+
+# Holds the SQL of a dump during a restore. A restore takes far less than a day, so an older
+# directory was left behind by a killed process.
+RESTORE_DIR_PREFIX = ".restore_"
+RESTORE_DIR_MAX_AGE = timedelta(days=1)
+
+# Replaces the public schema with an empty one of the same owner and comment. Its privileges and
+# default privileges are kept, and the latter apply to the restored objects. Privileges granted
+# on single objects are not in our dumps (--no-acl) and have to be granted again.
+REPLACE_PUBLIC_SCHEMA = """
+DO $$
+DECLARE
+    owner text;
+    note text;
+    grants text[];
+    statement text;
+BEGIN
+    SELECT nspowner::regrole, obj_description(oid, 'pg_namespace') INTO owner, note
+    FROM pg_namespace WHERE nspname = 'public';
+
+    SELECT array_agg(
+        format('%s GRANT %s ON %s TO %s%s', prefix, a.privilege_type, target,
+               CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+               CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END))
+    INTO grants
+    FROM (
+        SELECT '' AS prefix, 'SCHEMA public' AS target, nspacl AS acl
+        FROM pg_namespace WHERE nspname = 'public'
+        UNION ALL
+        SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %s IN SCHEMA public',
+                      defaclrole::regrole),
+               CASE defaclobjtype WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES'
+                                  WHEN 'f' THEN 'FUNCTIONS' ELSE 'TYPES' END,
+               defaclacl
+        FROM pg_default_acl
+        WHERE defaclnamespace = 'public'::regnamespace
+          AND pg_has_role(defaclrole, 'USAGE')
+    ) acls, aclexplode(acls.acl) a;
+
+    DROP SCHEMA public CASCADE;
+    EXECUTE 'CREATE SCHEMA public AUTHORIZATION ' || owner;
+    EXECUTE format('COMMENT ON SCHEMA public IS %L', note);
+    FOREACH statement IN ARRAY COALESCE(grants, '{}') LOOP
+        EXECUTE statement;
+    END LOOP;
+END $$;
+"""
 
 
 def _restore_scripts(backup_id: int, dump_listing: str) -> tuple[str, str]:
@@ -76,16 +124,7 @@ def _restore_scripts(backup_id: int, dump_listing: str) -> tuple[str, str]:
     if absent:
         before.append("CREATE SCHEMA kgdb_restore;")
         before += [f"ALTER TABLE public.{t} SET SCHEMA kgdb_restore;" for t in absent]
-    before.append(
-        "DO $$ DECLARE owner text; note text; BEGIN"
-        " SELECT nspowner::regrole, obj_description(oid, 'pg_namespace') INTO owner, note"
-        " FROM pg_namespace WHERE nspname = 'public';"
-        " DROP SCHEMA public CASCADE;"
-        " EXECUTE 'CREATE SCHEMA public AUTHORIZATION ' || owner;"
-        " GRANT USAGE ON SCHEMA public TO PUBLIC;"
-        " EXECUTE format('COMMENT ON SCHEMA public IS %L', note);"
-        " END $$;"
-    )
+    before.append(REPLACE_PUBLIC_SCHEMA)
     for t in absent:
         before += [
             f"ALTER TABLE kgdb_restore.{t} SET SCHEMA public;",
@@ -175,15 +214,17 @@ class BackupService:
     def _pg_connection() -> str:
         """--dbname argument for the application's own database, without the password."""
         url = make_url(settings.DATABASE_URL.get_secret_value())
-        uri = URL.create(
-            "postgresql",
-            username=url.username,
-            host=url.host,
-            port=url.port,
-            database=url.database,
-            query=url.query,
-        )
-        return f"--dbname={uri.render_as_string(hide_password=False)}"
+        options = {
+            key: value if isinstance(value, str) else ",".join(value)
+            for key, value in url.query.items()
+        }
+        target = {
+            "host": url.host,
+            "port": url.port,
+            "user": url.username,
+            "dbname": url.database,
+        }
+        return f"--dbname={make_dsn(**{**target, **options})}"
 
     def _run_pg_tool(self, cmd: list[str], timeout: int) -> str:
         """Run a PostgreSQL client tool and return its stdout; raise with its last messages."""
@@ -222,6 +263,7 @@ class BackupService:
             BackupJob object with metadata
         """
         self._require_tool("pg_dump")
+        self._remove_stale_restore_dirs()
 
         compression_level = (
             settings.BACKUP_COMPRESSION_LEVEL if compression_level is None else compression_level
@@ -399,6 +441,7 @@ class BackupService:
         self._require_tool("psql")
         if create_safety_backup:
             self._require_tool("pg_dump")
+        self._remove_stale_restore_dirs()
 
         backup_job = self.db.get(BackupJob, backup_id)
         if not backup_job:
@@ -530,7 +573,7 @@ class BackupService:
         the database is touched; psql then runs it together with our own statements.
         """
         before, after = _restore_scripts(backup_id, dump_listing)
-        with tempfile.TemporaryDirectory(dir=self.backup_dir, prefix=".restore_") as tmp:
+        with tempfile.TemporaryDirectory(dir=self.backup_dir, prefix=RESTORE_DIR_PREFIX) as tmp:
             scripts = [Path(tmp) / name for name in ("before.sql", "dump.sql", "after.sql")]
             scripts[0].write_text(before)
             scripts[2].write_text(after)
@@ -598,15 +641,35 @@ class BackupService:
             )
             return result.scalar() or 0
 
+    def _remove_stale_restore_dirs(self) -> None:
+        """Delete the plaintext SQL that a restore leaves behind when its process is killed."""
+        cutoff = (datetime.now(timezone.utc) - RESTORE_DIR_MAX_AGE).timestamp()
+        for path in self.backup_dir.glob(f"{RESTORE_DIR_PREFIX}*"):
+            if path.is_dir() and not path.is_symlink() and path.stat().st_mtime < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+                logger.sync_warning("Deleted files of an interrupted restore", directory=path.name)
+
     def _cleanup_old_backups_sync(self) -> int:
-        """Delete expired backups and unrecorded backup files (sync for thread pool)"""
+        """Delete expired backups and unrecorded backup files (sync for thread pool).
+
+        The newest usable backup is kept even when it has expired. Without one, the records may
+        be new and empty while the files are not, so unrecorded files are kept as well.
+        """
+        self._remove_stale_restore_dirs()
         now = datetime.now(timezone.utc)
         in_progress = BackupJob.status.in_([BackupStatus.PENDING, BackupStatus.RUNNING])
 
         with SessionLocal() as db:
+            usable = (
+                db.query(BackupJob)
+                .filter(BackupJob.status.in_([BackupStatus.COMPLETED, BackupStatus.RESTORED]))
+                .order_by(BackupJob.created_at.desc(), BackupJob.id.desc())
+            )
+            newest_id = next((b.id for b in usable if Path(b.file_path).is_file()), None)
             old_backups = (
                 db.query(BackupJob)
                 .filter(
+                    BackupJob.id.is_distinct_from(newest_id),
                     BackupJob.expires_at < now,
                     # After a day, a backup still in progress was cut off by a crash
                     or_(~in_progress, BackupJob.created_at < now - timedelta(days=1)),
@@ -641,6 +704,8 @@ class BackupService:
             # Files no backup refers to, e.g. after a manual restore of an older database
             recorded = {name for (name,) in db.query(BackupJob.filename)}
 
+        if newest_id is None:
+            return deleted_count
         cutoff = (now - timedelta(days=settings.BACKUP_RETENTION_DAYS)).timestamp()
         for path in self.backup_dir.glob("backup_*.dump"):
             if path.name in recorded or not BACKUP_FILE_PATTERN.match(path.name):
@@ -660,25 +725,52 @@ class BackupService:
         return await loop.run_in_executor(self._executor, self._cleanup_old_backups_sync)
 
     def _list_backups_sync(
-        self, limit: int = 50, status: BackupStatus | None = None
-    ) -> list[BackupJob]:
+        self,
+        limit: int,
+        offset: int,
+        status: BackupStatus | None,
+        trigger_source: BackupTrigger | None,
+        search: str | None,
+    ) -> tuple[list[BackupJob], int]:
         """List backups with optional filtering (sync for thread pool)"""
         with SessionLocal() as db:
-            query = db.query(BackupJob).order_by(BackupJob.created_at.desc())
-
+            query = db.query(BackupJob)
             if status:
                 query = query.filter(BackupJob.status == status)
+            if trigger_source:
+                query = query.filter(BackupJob.trigger_source == trigger_source)
+            if search:
+                query = query.filter(
+                    or_(
+                        BackupJob.filename.icontains(search, autoescape=True),
+                        BackupJob.description.icontains(search, autoescape=True),
+                    )
+                )
 
-            backups = cast(list[BackupJob], query.limit(limit).all())
+            total = query.count()
+            backups = cast(
+                list[BackupJob],
+                query.order_by(BackupJob.created_at.desc(), BackupJob.id.desc())
+                .limit(limit)
+                .offset(offset)
+                .all(),
+            )
             db.expunge_all()
-            return backups
+            return backups, total
 
     async def list_backups(
-        self, limit: int = 50, status: BackupStatus | None = None
-    ) -> list[BackupJob]:
-        """List backups with optional filtering (non-blocking)"""
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        status: BackupStatus | None = None,
+        trigger_source: BackupTrigger | None = None,
+        search: str | None = None,
+    ) -> tuple[list[BackupJob], int]:
+        """One page of the backups that match all filters, and how many match (non-blocking)"""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._list_backups_sync, limit, status)
+        return await loop.run_in_executor(
+            self._executor, self._list_backups_sync, limit, offset, status, trigger_source, search
+        )
 
     def _get_backup_stats_sync(self) -> dict[str, Any]:
         """Get backup statistics (sync method for thread pool)"""

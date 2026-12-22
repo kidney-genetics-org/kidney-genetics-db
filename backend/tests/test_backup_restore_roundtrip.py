@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from psycopg2.extensions import parse_dsn
 from pydantic import SecretStr
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
@@ -316,6 +317,12 @@ async def test_cleanup_removes_expired_and_unrecorded_files_only(scratch, tmp_pa
             ]
         )
         db.commit()
+    stale, active = (tmp_path / name for name in (".restore_stale", ".restore_active"))
+    for path in (stale, active):
+        path.mkdir()
+        (path / "dump.sql").write_text("users")
+    two_days_ago = (now - timedelta(days=2)).timestamp()
+    os.utime(stale, (two_days_ago, two_days_ago))
     unrecorded, recent, foreign = (
         tmp_path / name
         for name in ("backup_20260102_000000.dump", "backup_20260103_000000.dump", "backup_x.dump")
@@ -334,7 +341,94 @@ async def test_cleanup_removes_expired_and_unrecorded_files_only(scratch, tmp_pa
         "backup_20260101_000007.dump",
         recent.name,
         foreign.name,
+        active.name,
     }
+
+
+async def test_cleanup_keeps_the_newest_usable_backup_and_files_of_a_rebuilt_database(
+    scratch, tmp_path
+):
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=400)).timestamp()
+    paths = [tmp_path / f"backup_20250101_00000{n}.dump" for n in range(4)]
+    for path in paths:
+        path.write_text("x")
+        os.utime(path, (old, old))
+    older, newest, lost, unrecorded = paths
+    lost.unlink()
+
+    async def cleanup() -> set[str]:
+        with SessionLocal() as db:
+            await BackupService(db).cleanup_old_backups()
+        return {p.name for p in tmp_path.iterdir()}
+
+    # No records at all: the files are all there is
+    assert await cleanup() == {p.name for p in (older, newest, unrecorded)}
+
+    with SessionLocal() as db:
+        for days, path in ((50, older), (40, newest), (30, lost)):
+            db.add(
+                BackupJob(
+                    filename=path.name,
+                    file_path=str(path),
+                    status=BackupStatus.COMPLETED,
+                    created_at=now - timedelta(days=days),
+                    expires_at=now - timedelta(days=days - 7),
+                )
+            )
+        db.commit()
+    assert await cleanup() == {newest.name}
+    assert await cleanup() == {newest.name}
+
+
+def test_connection_values_with_spaces_and_quotes_reach_the_tools(monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "DATABASE_URL",
+        SecretStr(
+            "postgresql+psycopg2://my%20user:secret@db.example.org:5433/my%20db"
+            "?application_name=it%27s%20kgdb&options=-c%20geqo%3Doff"
+        ),
+    )
+    argument = BackupService._pg_connection()
+    assert "secret" not in argument
+    assert parse_dsn(argument.removeprefix("--dbname=")) == {
+        "user": "my user",
+        "host": "db.example.org",
+        "port": "5433",
+        "dbname": "my db",
+        "application_name": "it's kgdb",
+        "options": "-c geqo=off",
+    }
+
+
+async def test_restore_keeps_privileges_on_the_schema(scratch):
+    backup_id = await _backup()
+    privileges = text(
+        "SELECT nspacl::text, (SELECT array_agg(defaclacl::text ORDER BY defaclobjtype)"
+        " FROM pg_default_acl WHERE defaclnamespace = n.oid)::text"
+        " FROM pg_namespace n WHERE nspname = 'public'"
+    )
+    with scratch.begin() as conn:
+        for kind in ("TABLES", "SEQUENCES", "FUNCTIONS", "TYPES"):
+            privilege = {"TABLES": "SELECT", "FUNCTIONS": "EXECUTE"}.get(kind, "USAGE")
+            conn.execute(
+                text(
+                    f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT {privilege} ON {kind}"
+                    " TO pg_read_all_data WITH GRANT OPTION"
+                )
+            )
+        conn.execute(text("GRANT CREATE ON SCHEMA public TO PUBLIC"))
+        before = tuple(conn.execute(privileges).one())
+    assert "pg_read_all_data" in before[1]
+
+    await _restore(backup_id, create_safety_backup=False)
+
+    with scratch.connect() as conn:
+        after = tuple(conn.execute(privileges).one())
+        granted = conn.execute(text("SELECT relacl::text FROM pg_class WHERE relname = 'genes'"))
+        assert "pg_read_all_data=r*" in granted.scalar_one()
+    assert after == before
 
 
 @pytest.fixture
@@ -342,6 +436,44 @@ def admin_api(async_client, admin_user):
     token = create_access_token(admin_user.username, role="admin")
     async_client.headers["Authorization"] = f"Bearer {token}"
     return async_client
+
+
+async def test_list_pages_filters_and_searches(scratch, admin_api):
+    same_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with SessionLocal() as db:
+        for n in range(5):
+            db.add(
+                BackupJob(
+                    filename=f"backup_{n}.dump",
+                    file_path="x",
+                    status=BackupStatus.FAILED if n == 4 else BackupStatus.COMPLETED,
+                    trigger_source=(
+                        BackupTrigger.PRE_RESTORE_SAFETY if n % 2 else BackupTrigger.MANUAL_API
+                    ),
+                    description={0: "Before 100% import", 1: "100 genes"}.get(n),
+                    created_at=same_time,
+                )
+            )
+        db.commit()
+
+    async def listed(**params) -> tuple[list[str], int]:
+        response = await admin_api.get("/api/admin/backups", params=params)
+        assert response.status_code == 200
+        body = response.json()
+        return [b["filename"][7:-5] for b in body["backups"]], body["total"]
+
+    assert await listed(limit=2) == (["4", "3"], 5)
+    assert await listed(limit=2, offset=2) == (["2", "1"], 5)
+    assert await listed(limit=2, offset=4) == (["0"], 5)
+    assert await listed(trigger_source="pre_restore_safety") == (["3", "1"], 2)
+    assert await listed(status="failed", trigger_source="manual_api") == (["4"], 1)
+    assert await listed(search="BACKUP_3") == (["3"], 1)
+    assert await listed(search="100%") == (["0"], 1)
+    assert await listed(search="_", limit=1) == (["4"], 5)
+    assert await listed(search="b%p") == ([], 0)
+    for bad in ({"offset": -1}, {"limit": 201}, {"trigger_source": "x"}, {"search": "x" * 201}):
+        response = await admin_api.get("/api/admin/backups", params=bad)
+        assert response.status_code == 400
 
 
 async def test_missing_client_tools_give_a_clear_503(admin_api, db_session, monkeypatch):
