@@ -77,11 +77,22 @@ def test_values_take_the_type_of_the_yaml_value(load):
         ("KG_PANELAPP__CACHE_TTL", "true"),
         ("KG_PANELAPP__AUTO_UPDATE", "1"),
         ("KG_PANELAPP__UK_PANELS", "384"),
+        ("KG_PANELAPP__UK_PANELS", "[NaN]"),
+        ("KG_PANELAPP__CACHE_TTL", "7200.5"),
+        ("KG_PANELAPP__CACHE_TTL", "1e999"),
+        ("KG_PUBTATOR__REQUESTS_PER_SECOND", "NaN"),
+        ("KG_PUBTATOR__REQUESTS_PER_SECOND", "Infinity"),
+        ("KG_PUBTATOR__REQUESTS_PER_SECOND", "1e999"),
     ],
 )
 def test_value_of_the_wrong_type_is_rejected_by_name(load, name, value):
     with pytest.raises(ValueError, match=name):
         load(**{name: value})
+
+
+def test_whole_number_for_an_integer_value_stays_an_integer(load):
+    cache_ttl = load(KG_PANELAPP__CACHE_TTL="7.2e3").datasources["PanelApp"]["cache_ttl"]
+    assert (cache_ttl, type(cache_ttl)) == (7200, int)
 
 
 def test_unknown_names_are_ignored(load):

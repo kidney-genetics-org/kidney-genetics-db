@@ -8,6 +8,7 @@ Maintains 100% backward compatibility with all existing APIs.
 """
 
 import json
+import math
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
@@ -22,19 +23,28 @@ from app.core.yaml_config_source import MultiYamlConfigSource
 logger = get_logger(__name__)
 
 
+def _finite_float(text: str) -> float:
+    """Reject the NaN and Infinity that json accepts, and overflow like 1e999."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(f"{text} is not a finite number")
+    return number
+
+
 def _parse_override(name: str, raw: str, current: Any) -> Any:
     """Parse an override as the type of the YAML value it replaces."""
     if isinstance(current, str):
         return raw
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
     except ValueError:
         value = raw
-    number = (int, float)
+    if type(current) is int and isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(current, bool) or isinstance(value, bool):
         valid = isinstance(current, bool) and isinstance(value, bool)
-    elif isinstance(current, number):
-        valid = isinstance(value, number)
+    elif isinstance(current, float):
+        valid = isinstance(value, (int, float))
     else:
         valid = current is None or isinstance(value, type(current))
     if not valid:
