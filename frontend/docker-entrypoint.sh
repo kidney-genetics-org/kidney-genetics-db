@@ -26,9 +26,10 @@ cat /usr/share/nginx/html/env-config.js
 # vite-ssg emits one index.html per route (index.html, mcp/index.html, ...),
 # so the tag must be injected into all of them — not just the root — or
 # window._env_ is undefined on prerendered subpages.
+# It goes first in <head>: the async app module may run before the parser reaches a later tag.
 find /usr/share/nginx/html -name 'index.html' -type f | while read -r html; do
     if ! grep -q "env-config.js" "$html"; then
-        sed -i 's|</head>|  <script src="/env-config.js"></script>\n  </head>|' "$html"
+        sed -i 's|<head>|<head><script src="/env-config.js"></script>|' "$html"
     fi
 done
 echo "Added env-config.js script tag to all prerendered pages"
