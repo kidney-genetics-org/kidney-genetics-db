@@ -392,8 +392,8 @@ class AnnotationPipeline:
                     from app.pipeline.tasks.percentile_updater import update_percentiles_for_source
 
                     await logger.info("Triggering STRING PPI global percentile recalculation")
-                    await update_percentiles_for_source(self.db, "string_ppi")
-                    await logger.info("STRING PPI percentiles updated successfully")
+                    refresh = await update_percentiles_for_source(self.db, "string_ppi")
+                    await logger.info("STRING PPI percentile update done", status=refresh["status"])
                 except Exception as e:
                     # Log but don't fail the pipeline
                     await logger.error(
