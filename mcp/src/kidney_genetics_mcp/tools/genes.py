@@ -23,6 +23,10 @@ from kidney_genetics_mcp.services import resolve as resolve_service
 from kidney_genetics_mcp.services.safe_tool import run_tool
 from kidney_genetics_mcp.services.shaping import ResponseMode, resolve_mode
 
+#: Longest free-text argument. The API sets no limit, but it goes into the URL, and
+#: httpx refuses one that is too long. No gene name or identifier comes near this.
+MAX_TEXT_LENGTH = 200
+
 
 def register(mcp: FastMCP, client: ApiClient | None) -> None:
     """Register the four gene-family tools on *mcp*.
@@ -45,7 +49,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         },
     )
     async def resolve_gene(
-        query: Annotated[str, Field(examples=["PKD1", "HGNC:9008"])],
+        query: Annotated[
+            str, Field(max_length=MAX_TEXT_LENGTH, examples=["PKD1", "HGNC:9008"])
+        ],
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
         """Resolve a free-text gene name or identifier to a canonical identity.
@@ -92,14 +98,14 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         },
     )
     async def search_genes(
-        query: str | None = None,
+        query: Annotated[str | None, Field(max_length=MAX_TEXT_LENGTH)] = None,
         tier: EvidenceTier | None = None,
         group: EvidenceGroup | None = None,
         min_score: float | None = None,
         max_score: float | None = None,
         min_count: Annotated[int | None, Field(ge=0)] = None,
         max_count: Annotated[int | None, Field(ge=0)] = None,
-        source: str | None = None,
+        source: Annotated[str | None, Field(max_length=MAX_TEXT_LENGTH)] = None,
         sort: str | None = None,
         page: Annotated[int, Field(ge=1)] = 1,
         page_size: Annotated[int, Field(ge=1, le=genes_service.MAX_PAGE_SIZE)] = 20,

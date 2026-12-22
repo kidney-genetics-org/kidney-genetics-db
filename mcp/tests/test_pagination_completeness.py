@@ -264,11 +264,10 @@ async def test_next_repeats_every_argument_of_the_search() -> None:
 async def test_long_query_repeated_in_next_does_not_cost_hits() -> None:
     rows = [_gene(i, f"G{i:03d}") for i in range(60)]
     tool = await _tool(register_genes, "search_genes", rows)
-    seen = await _follow_next(
-        tool, {"query": "G" + " " * 3000, "page_size": 50}, "genes"
-    )
+    query = "\u00e9" * 200  # the longest allowed; six characters each in JSON
+    seen = await _follow_next(tool, {"query": query, "page_size": 50}, "genes")
     assert [g["approved_symbol"] for g in seen] == [f"G{i:03d}" for i in range(60)]
-    out = unwrap(await tool.fn(query="G" + " " * 3000, page_size=50))
+    out = unwrap(await tool.fn(query=query, page_size=50))
     assert out["meta"]["effective_chars"] <= get_settings().mode_char_budgets["compact"]
 
 

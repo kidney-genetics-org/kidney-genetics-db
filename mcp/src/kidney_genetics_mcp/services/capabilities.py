@@ -338,7 +338,7 @@ def _filterable_fields() -> dict[str, Any]:
         "search_genes": {
             "query": {
                 "type": "string",
-                "hint": "free-text gene search (mapped to filter[search])",
+                "hint": "free-text gene search, at most 200 characters",
             },
             "tier": {
                 "values": list(EVIDENCE_TIER_VALUES),
