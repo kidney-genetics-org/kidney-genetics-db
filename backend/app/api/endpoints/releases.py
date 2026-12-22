@@ -289,7 +289,8 @@ async def update_release(
 
     Raises:
         404: Release not found
-        400: Release already published or version exists
+        409: Another request is changing the release
+        422: Release is not an editable draft or version exists
     """
     service = ReleaseService(db)
 
@@ -326,13 +327,17 @@ async def delete_release(
 
     Raises:
         404: Release not found
-        400: Release already published
+        409: Another request is changing the release
+        422: Release is not a draft without a DOI
+        503: The release may have a DOI; the message says what to do
     """
     service = ReleaseService(db)
 
     try:
         await service.delete_release(release_id=release_id)
         return {"message": f"Release {release_id} deleted successfully"}
+    except ReleasePublishError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except ValueError as e:
         if "not found" in str(e):
             raise GeneNotFoundError(release_id) from e

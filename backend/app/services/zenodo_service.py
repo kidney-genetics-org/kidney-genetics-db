@@ -28,8 +28,16 @@ ZENODO_RETRY_CONFIG = RetryConfig(
 )
 
 
+# Waits before asking for the state of a deposition whose publishing got no clear answer
+PUBLISH_CHECK_DELAYS = (0, 5, 10, 20)
+
+
 class MintOutcomeUnknownError(Exception):
-    """Publishing a deposition was requested, but whether Zenodo did it could not be found out."""
+    """Publishing a deposition was requested, and Zenodo may have done it or still do it."""
+
+
+class PublishRejectedError(ValueError):
+    """Zenodo refused to publish a deposition."""
 
 
 async def _iter_file(file_path: Path, chunk_size: int = 65536) -> AsyncIterator[bytes]:
@@ -94,9 +102,11 @@ class ZenodoService:
         except ValueError:
             return response.text[:200] or "Unknown error"
 
-    async def _post(self, url: str, **kwargs: Any) -> httpx.Response:
-        """POST request with auth headers and retry."""
+    async def _post(self, url: str, retry: bool = True, **kwargs: Any) -> httpx.Response:
+        """POST request with auth headers and, unless told otherwise, retry."""
         headers = {**self._auth_headers(), **kwargs.pop("headers", {})}
+        if not retry:
+            return await self._client.client.post(url, headers=headers, **kwargs)
         try:
             return await self._client.post(url, headers=headers, **kwargs)
         except httpx.HTTPStatusError as e:
@@ -106,13 +116,6 @@ class ZenodoService:
         """GET request with auth headers and retry."""
         try:
             return await self._client.get(url, headers=self._auth_headers())
-        except httpx.HTTPStatusError as e:
-            return e.response
-
-    async def _put_json(self, url: str, body: dict[str, Any]) -> httpx.Response:
-        """PUT request with a JSON body, auth headers and retry."""
-        try:
-            return await self._client.put(url, headers=self._auth_headers(), json=body)
         except httpx.HTTPStatusError as e:
             return e.response
 
@@ -293,16 +296,26 @@ class ZenodoService:
             dict with "doi", "doi_url", and "record_url"
 
         Raises:
-            ValueError: On API error
+            PublishRejectedError: If Zenodo refused; nothing was minted by this request
+            Exception: On any other failure; the DOI may have been minted all the same
         """
         logger.sync_info("Publishing Zenodo deposition", deposition_id=deposition_id)
 
+        # Sent once: the answer to a repetition would say nothing about the first request
         response = await self._post(
             f"{self.base_url}/deposit/depositions/{deposition_id}/actions/publish",
+            retry=False,
         )
 
         if response.status_code not in (200, 202):
-            raise ValueError(
+            # Timeout, conflict and rate limit answers are not about the deposition
+            rejected = 400 <= response.status_code < 500 and response.status_code not in (
+                408,
+                409,
+                425,
+                429,
+            )
+            raise (PublishRejectedError if rejected else ValueError)(
                 f"Zenodo publish error {response.status_code}: {self._error_detail(response)}"
             )
 
@@ -320,6 +333,31 @@ class ZenodoService:
         )
 
         return result
+
+    async def _minted_after_all(
+        self, deposition_id: int, certain: bool, error: Exception
+    ) -> dict[str, Any]:
+        """The DOI of a deposition after a failure, or else the right exception.
+
+        Args:
+            deposition_id: Deposition that could not be uploaded to or published
+            certain: Whether a deposition that is unpublished now will stay so
+            error: The failure
+        """
+        for delay in (0,) if certain else PUBLISH_CHECK_DELAYS:
+            await asyncio.sleep(delay)
+            try:
+                current = await self.get_deposition(deposition_id)
+            except Exception as e:
+                logger.sync_warning(
+                    "Could not check Zenodo deposition", deposition_id=deposition_id, error=str(e)
+                )
+                continue
+            if current and current["submitted"]:
+                return {key: current[key] for key in ("doi", "doi_url", "record_url")}
+            if certain:
+                raise error
+        raise MintOutcomeUnknownError(str(error)) from error
 
     async def mint_doi_for_release(
         self,
@@ -340,8 +378,8 @@ class ZenodoService:
             export_file_path: Path to the JSON export file
             gene_count: Number of genes in the release
             release_notes: Optional release notes
-            deposition: Unpublished deposition of an earlier attempt to use again, as
-                returned by get_deposition
+            deposition: Unpublished deposition that an earlier attempt created for the same
+                file, as returned by get_deposition, to go on with
             on_deposition: Called with the deposition's ID before anything is published, to
                 store it
 
@@ -375,17 +413,9 @@ class ZenodoService:
             "genomics",
         ]
 
-        # Step 1: Create deposition, or bring an earlier one up to date
-        if deposition:
-            metadata = self._metadata(title, description, version, creators, keywords)
-            response = await self._put_json(
-                f"{self.base_url}/deposit/depositions/{deposition['id']}", {"metadata": metadata}
-            )
-            if response.status_code != 200:
-                raise ValueError(
-                    f"Zenodo API error {response.status_code}: {self._error_detail(response)}"
-                )
-        else:
+        # Step 1: Create deposition
+        reused, requested = deposition is not None, False
+        if deposition is None:
             deposition = await self.create_deposition(
                 title=title,
                 description=description,
@@ -393,27 +423,22 @@ class ZenodoService:
                 creators=creators,
                 keywords=keywords,
             )
-        if on_deposition:
-            on_deposition(deposition["id"])
+            if on_deposition:
+                on_deposition(deposition["id"])
 
-        # Step 2: Upload export file
-        await self.upload_file(
-            bucket_url=deposition["bucket_url"],
-            file_path=export_file_path,
-        )
-
-        # Step 3: Publish to mint DOI. A lost answer or a retry of a request that did succeed
-        # looks like a failure, so ask for the deposition's state.
         try:
+            # Step 2: Upload export file
+            await self.upload_file(
+                bucket_url=deposition["bucket_url"],
+                file_path=export_file_path,
+            )
+            # Step 3: Publish to mint DOI
+            requested = True
             result = await self.publish_deposition(deposition_id=deposition["id"])
-        except Exception as publish_error:
-            try:
-                current = await self.get_deposition(deposition["id"])
-            except Exception as e:
-                raise MintOutcomeUnknownError(str(publish_error)) from e
-            if not current or not current["submitted"]:
-                raise
-            result = {key: current[key] for key in ("doi", "doi_url", "record_url")}
+        except Exception as error:
+            # An earlier attempt's request may still be under way, whatever this answer says
+            certain = not reused and (not requested or isinstance(error, PublishRejectedError))
+            result = await self._minted_after_all(deposition["id"], certain, error)
 
         await logger.info(
             "DOI minted for release",

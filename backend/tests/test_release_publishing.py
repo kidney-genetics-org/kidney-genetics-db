@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,8 +14,11 @@ from app.core.config import settings
 from app.core.exceptions import ResourceConflictError
 from app.core.retry_utils import RetryConfig
 from app.core.security import create_access_token
+from app.main import app
 from app.models.data_release import DataRelease
+from app.models.user import User
 from app.services import release_service as rs
+from app.services import zenodo_service as zs
 from app.services.release_service import ReleasePublishError, ReleaseService
 from app.services.zenodo_service import MintOutcomeUnknownError, ZenodoService
 
@@ -175,9 +179,75 @@ async def test_failed_or_cancelled_attempt_returns_to_draft(
         await task
     assert draft.status == "draft"
 
-    # The next attempt goes on with the deposition of the cancelled one
+    # The next attempt goes on with the deposition and the file of the cancelled one, which
+    # Zenodo may still publish
+    checksum = draft.export_checksum
+    _add_gene(db_session, "PUBLISH_LATER")
     released = await service.publish_release(draft.id, None)
     assert released.doi == DOI and zenodo.created == 1 and zenodo.minted == [77]
+    assert released.export_checksum == checksum
+
+
+@pytest.fixture
+async def real_app(test_engine):
+    """The app with its own sessions, and a committed published release and draft."""
+    with rs.SessionLocal() as db:
+        user = User(
+            email="lock@example.org", username="locktest", hashed_password="x", role="admin"
+        )
+        releases = [
+            DataRelease(version="2996.1", status="published"),
+            DataRelease(version="2996.2", status="draft"),
+        ]
+        db.add_all([user, *releases])
+        db.commit()
+        ids = [r.id for r in releases]
+        user_id = user.id
+    headers = {"Authorization": f"Bearer {create_access_token('locktest', role='admin')}"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
+        ) as client:
+            yield client, *ids
+    finally:
+        with rs.SessionLocal() as db:
+            db.query(DataRelease).filter(DataRelease.id.in_(ids)).delete()
+            db.query(User).filter_by(id=user_id).delete()
+            db.commit()
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(60)
+async def test_concurrent_edits_do_not_block_the_event_loop(real_app):
+    client, published, draft_id = real_app
+    start = time.monotonic()
+
+    url = f"/api/releases/{published}"
+    refused = await asyncio.gather(
+        client.patch(url, json={"release_notes": "x"}),
+        client.delete(url),
+        client.post(f"{url}/publish"),
+    )
+    assert {r.status_code for r in refused} == {422}
+    edits = await asyncio.gather(
+        *(
+            client.patch(f"/api/releases/{draft_id}", json={"release_notes": str(n)})
+            for n in range(3)
+        )
+    )
+    assert {r.status_code for r in edits} == {200}
+
+    # A lock held elsewhere is a conflict, not a wait
+    with rs.SessionLocal() as other:
+        other.get(DataRelease, draft_id, with_for_update=True)
+        for request in (
+            client.patch(f"/api/releases/{draft_id}", json={"release_notes": "x"}),
+            client.delete(f"/api/releases/{draft_id}"),
+            client.post(f"/api/releases/{draft_id}/publish"),
+        ):
+            assert (await request).status_code == 409
+    assert (await client.delete(f"/api/releases/{draft_id}")).status_code == 200
+    assert time.monotonic() - start < 10  # a blocked loop waits 30 s for the idle timeout
 
 
 # ---------------------------------------------------------------- one DOI
@@ -256,6 +326,40 @@ async def test_unknown_mint_outcome_stops_publishing_until_zenodo_answers(
 
 
 @pytest.mark.integration
+async def test_draft_with_unclear_deposition_cannot_be_deleted(
+    async_client, db_session, draft, exports, zenodo, admin_headers, monkeypatch
+):
+    zenodo.fail = MintOutcomeUnknownError("timeout")
+    zenodo.mint_before_failing = False
+    url = f"/api/releases/{draft.id}"
+    assert (await async_client.post(f"{url}/publish", headers=admin_headers)).status_code == 503
+
+    async def delete() -> httpx.Response:
+        return await async_client.delete(url, headers=admin_headers)
+
+    # Zenodo may still finish the request it did not answer
+    recent = await delete()
+    assert recent.status_code == 503 and "may still mint" in recent.text
+
+    zenodo.reachable = False
+    unreachable = await delete()
+    assert unreachable.status_code == 503 and "Try again later" in unreachable.text
+    zenodo.reachable = True
+    with monkeypatch.context() as m:
+        m.setattr(ReleaseService, "_get_zenodo_service", lambda self: None)
+        unset = await delete()
+    assert unset.status_code == 503 and "ZENODO_API_TOKEN" in unset.text
+
+    monkeypatch.setattr(rs, "ZENODO_SETTLE_TIME", timedelta(0))
+    zenodo.minted.append(77)
+    minted = await delete()
+    assert minted.status_code == 503 and DOI in minted.text and "Publish it again" in minted.text
+
+    zenodo.minted.clear()
+    assert (await delete()).status_code == 200
+
+
+@pytest.mark.integration
 async def test_zenodo_failure_before_minting_does_not_block_publishing(
     db_session, draft, exports, zenodo
 ):
@@ -269,18 +373,22 @@ async def test_zenodo_failure_before_minting_does_not_block_publishing(
 
 
 @pytest.fixture
-def api(tmp_path):
+def api(tmp_path, monkeypatch):
     """ZenodoService on a fake HTTP API: ``responses`` maps "METHOD path-suffix" to a status."""
 
     class Api:
         def __init__(self):
             self.submitted = False
             self.publish_status = 202
+            self.mints_on_get: int | None = None  # the check that first finds the DOI
             self.get_status = 200
             self.calls: list[str] = []
 
         def handle(self, request: httpx.Request) -> httpx.Response:
             path = request.url.path.removeprefix("/api/")
+            if request.method == "GET" and self.mints_on_get is not None:
+                self.mints_on_get -= 1
+                self.submitted = self.mints_on_get <= 0
             self.calls.append(f"{request.method} {path}")
             record = {
                 "id": 5,
@@ -290,7 +398,8 @@ def api(tmp_path):
                 "metadata": {"prereserve_doi": {"doi": DOI}},
             }
             if path.endswith("/publish"):
-                self.submitted = True
+                if self.mints_on_get is None and self.publish_status != 400:
+                    self.submitted = True
                 return httpx.Response(self.publish_status, json=record | {"doi": DOI})
             if request.method == "GET":
                 return httpx.Response(self.get_status, json=record)
@@ -298,6 +407,7 @@ def api(tmp_path):
                 return httpx.Response(201, json=record)
             return httpx.Response(200, json=record)
 
+    monkeypatch.setattr(zs, "PUBLISH_CHECK_DELAYS", (0, 0, 0))
     fake = Api()
     fake.service = ZenodoService(api_token="t")
     fake.service._client.client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
@@ -326,6 +436,28 @@ async def test_mint_reports_unknown_outcome(api):
     api.publish_status, api.get_status = 504, 503
     with pytest.raises(MintOutcomeUnknownError):
         await _mint(api)
+    assert sum(call.endswith("/publish") for call in api.calls) == 1
+
+
+@pytest.mark.unit
+async def test_mint_waits_for_slow_zenodo_before_giving_up(api):
+    api.publish_status, api.mints_on_get = 504, 3
+    assert (await _mint(api))["doi"] == DOI
+
+    # Not minted yet is not the same as not minted
+    api.mints_on_get = 100
+    with pytest.raises(MintOutcomeUnknownError):
+        await _mint(api)
+
+
+@pytest.mark.unit
+async def test_refusal_is_final_only_for_a_new_deposition(api):
+    api.publish_status = 400
+    with pytest.raises(zs.PublishRejectedError):
+        await _mint(api)
+    # An earlier attempt's request for this deposition may still be under way
+    with pytest.raises(MintOutcomeUnknownError):
+        await _mint(api, deposition=await api.service.get_deposition(5))
 
 
 @pytest.mark.unit
@@ -334,7 +466,7 @@ async def test_mint_uses_earlier_deposition_again(api):
     assert deposition["submitted"] is False and deposition["doi"] is None
     assert (await _mint(api, deposition=deposition))["doi"] == DOI
     assert "POST deposit/depositions" not in api.calls
-    assert "PUT deposit/depositions/5" in api.calls
+    assert "PUT files/b/x.json" in api.calls
 
     api.get_status = 404
     assert await api.service.get_deposition(5) is None
