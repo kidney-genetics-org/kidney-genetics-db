@@ -17,11 +17,20 @@ from sqlalchemy.orm import Session
 from app.core.logging import get_logger
 from app.core.security import get_password_hash, verify_password
 from app.db.safe_sql import refresh_score_views, safe_identifier
-from app.models.cache import CacheEntry
 from app.models.user import User
 from app.pipeline.aggregate import update_all_curations
 
 logger = get_logger(__name__)
+
+# Indexes the migrations create on each registered materialized view; without the unique one
+# REFRESH ... CONCURRENTLY fails. An unlisted view is not created (KeyError, logged below).
+MATVIEW_INDEXES: dict[str, tuple[str, ...]] = {
+    "gene_scores": (
+        "CREATE UNIQUE INDEX idx_gene_scores_gene_id ON gene_scores (gene_id)",
+        "CREATE INDEX idx_gene_scores_percentage_score ON gene_scores (percentage_score)",
+        "CREATE INDEX idx_gene_scores_evidence_tier ON gene_scores (evidence_tier)",
+    ),
+}
 
 
 async def initialize_database(db: Session) -> dict:
@@ -114,23 +123,36 @@ async def create_database_views(db: Session) -> None:
         # Check which views already exist (both regular views and materialized views)
         result = db.execute(
             text("""
-            SELECT table_name FROM information_schema.views
+            SELECT table_name, false FROM information_schema.views
             WHERE table_schema = 'public'
             UNION
-            SELECT matviewname FROM pg_matviews
+            SELECT matviewname, true FROM pg_matviews
             WHERE schemaname = 'public'
         """)
         )
-        existing_views = {row[0] for row in result.fetchall()}
+        existing_views = {row[0]: row[1] for row in result.fetchall()}
 
         # Create missing views in dependency order
         created_count = 0
         for view_def in ALL_VIEWS:
-            if view_def.name not in existing_views:
+            materialized = view_def.object_type == "MATERIALIZED VIEW"
+            if materialized and existing_views.get(view_def.name) is False:
+                await logger.error(
+                    f"{view_def.name} is a plain view but must be a materialized view, so scores "
+                    f"cannot be refreshed. Run DROP VIEW {view_def.name} CASCADE and restart; "
+                    "startup then creates it and its dependent views again",
+                    view_name=view_def.name,
+                )
+            elif view_def.name not in existing_views:
                 try:
                     # Use CREATE OR REPLACE for safer operation
                     name = safe_identifier(view_def.name)
-                    db.execute(text(f"CREATE OR REPLACE VIEW {name} AS {view_def.sqltext}"))
+                    if materialized:
+                        db.execute(text(f"CREATE MATERIALIZED VIEW {name} AS {view_def.sqltext}"))
+                        for index_sql in MATVIEW_INDEXES[view_def.name]:
+                            db.execute(text(index_sql))
+                    else:
+                        db.execute(text(f"CREATE OR REPLACE VIEW {name} AS {view_def.sqltext}"))
                     db.commit()  # Commit each view independently
                     created_count += 1
                     await logger.info(f"Created view: {view_def.name}")
@@ -318,38 +340,6 @@ async def prune_expired_cache(db: Session) -> int:
         return 0
 
 
-async def clear_cache(db: Session) -> int:
-    """
-    Clear all cache entries to avoid deserialization errors.
-
-    Args:
-        db: Database session
-
-    Returns:
-        int: Number of cache entries cleared
-    """
-    try:
-        # Count existing cache entries
-        count: int = db.query(CacheEntry).count()
-
-        if count > 0:
-            # Clear all cache
-            db.query(CacheEntry).delete()
-            db.commit()
-            await logger.info("Cleared cache entries", count=count)
-            return count
-        return 0
-
-    except Exception as e:
-        db.rollback()
-        await logger.error(
-            "Error clearing cache",
-            error=str(e),
-            error_type=type(e).__name__,
-        )
-        return 0
-
-
 async def check_aggregation_needed(db: Session) -> bool:
     """
     Check if evidence aggregation needs to be run.
@@ -378,68 +368,3 @@ async def check_aggregation_needed(db: Session) -> bool:
             error_type=type(e).__name__,
         )
         return False
-
-
-async def verify_database_ready(db: Session) -> dict:
-    """
-    Verify that the database is ready for use.
-
-    Args:
-        db: Database session
-
-    Returns:
-        dict: Verification status
-    """
-    status: dict[str, Any] = {
-        "ready": True,
-        "genes_count": 0,
-        "curations_count": 0,
-        "admin_exists": False,
-        "views_exist": False,
-    }
-
-    try:
-        # Check genes
-        status["genes_count"] = db.execute(text("SELECT COUNT(*) FROM genes")).scalar() or 0
-
-        # Check curations
-        status["curations_count"] = (
-            db.execute(text("SELECT COUNT(*) FROM gene_curations")).scalar() or 0
-        )
-
-        # Check admin
-        admin = db.query(User).filter(User.username == "admin").first()
-        status["admin_exists"] = admin is not None
-
-        # Check views
-        result = db.execute(
-            text("""
-            SELECT COUNT(*) FROM information_schema.views
-            WHERE table_name IN ('gene_scores')
-        """)
-        )
-        status["views_exist"] = result.scalar() > 0
-
-        # Determine if ready
-        status["ready"] = status["views_exist"] and status["admin_exists"]
-
-        if not status["ready"]:
-            reasons = []
-            if not status["views_exist"]:
-                reasons.append("Missing database views")
-            if not status["admin_exists"]:
-                reasons.append("No admin user")
-            status["reason"] = ", ".join(reasons)
-
-    except Exception as e:
-        db.rollback()
-        status["ready"] = False
-        status["error"] = str(e)
-        status["error_type"] = type(e).__name__
-        await logger.error(
-            "Error verifying database readiness",
-            error=str(e),
-            error_type=type(e).__name__,
-        )
-
-    return status
