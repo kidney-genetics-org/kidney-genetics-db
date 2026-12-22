@@ -99,4 +99,6 @@ def _public_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     if "retry_pages" in public:
         entries = public.pop("retry_pages") or []
         public["retry_page_count"] = sum(len(entry.get("pages") or []) for entry in entries)
+    if "interrupted_full" in public:
+        public["interrupted_full"] = bool(public["interrupted_full"])
     return public

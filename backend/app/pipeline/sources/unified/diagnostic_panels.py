@@ -9,24 +9,17 @@ import asyncio
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
-from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.cache_service import CacheService
 from app.core.cached_http_client import CachedHttpClient
 from app.core.datasource_config import get_source_parameter
 from app.core.logging import get_logger
-from app.models.gene import Gene, GeneEvidence
-from app.pipeline.sources.unified.base import UnifiedDataSource
-from app.pipeline.sources.unified.filtering_utils import (
-    apply_memory_filter,
-    validate_threshold_config,
-)
+from app.pipeline.sources.unified.filtering_utils import validate_threshold_config
+from app.pipeline.sources.unified.hybrid_base import HybridUploadSource, cell_text
 
 if TYPE_CHECKING:
     from app.core.progress_tracker import ProgressTracker
@@ -34,7 +27,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-class DiagnosticPanelsSource(UnifiedDataSource):
+class DiagnosticPanelsSource(HybridUploadSource):
     """
     Hybrid data source for commercial diagnostic panels.
 
@@ -78,10 +71,6 @@ class DiagnosticPanelsSource(UnifiedDataSource):
             min_panels=self.min_panels,
             filtering_enabled=self.filtering_enabled,
         )
-
-    def _get_default_ttl(self) -> int:
-        """Get default TTL - manual uploads don't expire."""
-        return 86400 * 365  # 1 year
 
     async def fetch_raw_data(
         self, tracker: "ProgressTracker | None" = None, mode: str = "smart"
@@ -194,15 +183,6 @@ class DiagnosticPanelsSource(UnifiedDataSource):
 
         return pd.DataFrame(gene_list)
 
-    def _parse_csv(self, content: bytes, file_type: str) -> pd.DataFrame:
-        """Parse CSV or TSV file."""
-        sep = "\t" if file_type == "tsv" else ","
-        return pd.read_csv(BytesIO(content), sep=sep)
-
-    def _parse_excel(self, content: bytes) -> pd.DataFrame:
-        """Parse Excel file."""
-        return pd.read_excel(BytesIO(content))
-
     async def process_data(self, df: pd.DataFrame) -> dict[str, Any]:
         """
         Process DataFrame and aggregate panel/provider data by gene.
@@ -243,18 +223,15 @@ class DiagnosticPanelsSource(UnifiedDataSource):
                 gene_data[symbol]["panels"].update(panels)
 
                 # Track provider - check for scalar value
-                if "provider" in row.index:
-                    provider_val = row["provider"]
-                    if provider_val is not None and not isinstance(provider_val, list | dict):
-                        gene_data[symbol]["providers"].add(str(provider_val))
-                        gene_data[symbol]["provider_panels"][str(provider_val)].update(panels)
+                provider = cell_text(row.get("provider"))
+                if provider:
+                    gene_data[symbol]["providers"].add(provider)
+                    gene_data[symbol]["provider_panels"][provider].update(panels)
 
                 # Track HGNC ID if available - check for scalar value
-                if "hgnc_id" in row.index:
-                    hgnc_val = row["hgnc_id"]
-                    if hgnc_val is not None and not isinstance(hgnc_val, list | dict):
-                        if pd.notna(hgnc_val):  # an empty CSV cell is NaN, not an ID
-                            gene_data[symbol]["hgnc_ids"].add(str(hgnc_val))
+                hgnc_id = cell_text(row.get("hgnc_id"))  # an empty CSV cell is NaN, not an ID
+                if hgnc_id:
+                    gene_data[symbol]["hgnc_ids"].add(hgnc_id)
 
             except Exception as e:
                 logger.sync_warning("Error processing row", row_index=idx, error_detail=str(e))
@@ -292,42 +269,6 @@ class DiagnosticPanelsSource(UnifiedDataSource):
             total_providers=len(all_providers),
         )
         return result
-
-    def _extract_gene_symbol(self, row: pd.Series) -> str | None:
-        """Extract gene symbol from various possible field names."""
-        field_names = [
-            "symbol",
-            "gene_symbol",
-            "gene",
-            "Gene",
-            "GENE",
-            "approved_symbol",
-            "reported_as",
-            "gene_name",
-            "geneName",
-            "SYMBOL",
-            "Symbol",
-        ]
-
-        for field in field_names:
-            if field in row.index:
-                field_value = row[field]
-                # Skip None and arrays/lists/dicts
-                if field_value is None or isinstance(field_value, list | tuple | dict):
-                    continue
-                # Check for pandas null (only for scalar values)
-                try:
-                    if pd.isna(field_value):
-                        continue
-                except (TypeError, ValueError):
-                    # pd.isna() failed, likely due to non-scalar type
-                    continue
-
-                value = str(field_value).strip().upper()
-                # Skip invalid values
-                if value and value not in ["NA", "NULL", "NONE", "", "N/A", "UNKNOWN"]:
-                    return value
-        return None
 
     @staticmethod
     def merge_provider_panels(data: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
@@ -431,85 +372,22 @@ class DiagnosticPanelsSource(UnifiedDataSource):
             logger.sync_warning("No gene data provided to store_evidence")
             return {"merged": 0, "created": 0, "failed": 0, "filtered": 0}
 
-        # Create upload record if tracking parameters provided
-        from app.models.static_sources import StaticEvidenceUpload, StaticSource
-
-        upload_record = None
-        if file_hash:
-            static_source = (
-                db.query(StaticSource).filter(StaticSource.source_name == self.source_name).first()
-            )
-
-            if static_source:
-                upload_record = StaticEvidenceUpload(
-                    source_id=static_source.id,
-                    file_name=original_filename or "unknown",
-                    file_path=f"uploads/{self.source_name}/{original_filename or 'unknown'}",
-                    evidence_name=source_detail or "unknown",
-                    file_hash=file_hash,
-                    original_filename=original_filename,
-                    upload_status="processing",
-                    uploaded_by=uploaded_by,
-                    upload_metadata={"mode": mode, **(upload_metadata or {})},
-                )
-                db.add(upload_record)
-                db.flush()  # Get upload.id
-
-                logger.sync_info(
-                    "Upload record created",
-                    upload_id=upload_record.id,
-                    provider=source_detail,
-                )
-
+        upload_record = self._start_upload_record(
+            db,
+            file_hash,
+            source_detail,
+            original_filename,
+            uploaded_by,
+            {"mode": mode, **(upload_metadata or {})},
+        )
         stats = {"merged": 0, "created": 0, "failed": 0, "filtered": 0}
-
-        # Get gene IDs for all symbols
-        gene_symbols = list(gene_data.keys())
-        gene_map = {}
-
-        logger.sync_debug(
-            "Fetching gene IDs from database",
-            symbol_count=len(gene_symbols),
-            first_symbols=gene_symbols[:5] if gene_symbols else [],
-        )
-
-        # Batch fetch genes
-        stmt = select(Gene).where(Gene.approved_symbol.in_(gene_symbols))
-        genes = db.execute(stmt).scalars().all()
-        gene_map = {g.approved_symbol: g.id for g in genes}
-        # IDs from normalization win: a raw symbol like C5orf42 is no approved symbol (#366)
-        gene_map.update(gene_ids or {})
-
-        logger.sync_debug(
-            "Gene IDs fetched",
-            found_count=len(gene_map),
-            missing_count=len(gene_symbols) - len(gene_map),
-        )
-
-        # Get existing evidence for these genes
-        gene_ids = list(gene_map.values())
-
-        logger.sync_debug(
-            "Fetching existing evidence", gene_id_count=len(gene_ids), source_name=self.source_name
-        )
-
-        stmt = select(GeneEvidence).where(
-            GeneEvidence.gene_id.in_(gene_ids), GeneEvidence.source_name == self.source_name
-        )
-        existing_evidence = db.execute(stmt).scalars().all()
-        existing_map = {e.gene_id: e for e in existing_evidence}
-
-        logger.sync_debug(
-            "Existing evidence fetched",
-            existing_count=len(existing_map),
-            new_count=len(gene_ids) - len(existing_map),
-        )
+        gene_map, existing_map = self._load_genes_and_evidence(db, list(gene_data), gene_ids)
 
         # Fallback provider for records without their own provider list
         current_provider = source_detail or "unknown"
 
         # First pass: merge data in memory
-        merged_gene_data = {}
+        merged_gene_data: dict[int, dict[str, Any]] = {}
 
         logger.sync_debug("Starting memory merge pass", total_genes=len(gene_data))
 
@@ -531,123 +409,22 @@ class DiagnosticPanelsSource(UnifiedDataSource):
             merged_data["hgnc_ids"] = sorted(
                 set(merged_data.get("hgnc_ids") or []) | set(data.get("hgnc_ids") or [])
             )
-            merged_gene_data[gene_id] = {
-                "gene_id": gene_id,
-                "data": merged_data,
-                "record": record,
-                "is_new": prev["is_new"] if prev else record is None,
-            }
+            merged_gene_data[gene_id] = {"data": merged_data, "record": record}
 
         logger.sync_info(
             "Memory merge complete",
             total_genes=len(merged_gene_data),
-            new_genes=sum(1 for info in merged_gene_data.values() if info["is_new"]),
-            existing_genes=sum(1 for info in merged_gene_data.values() if not info["is_new"]),
+            new_genes=sum(1 for info in merged_gene_data.values() if info["record"] is None),
         )
 
         # Apply filtering if enabled
         if self.filtering_enabled and self.min_panels > 1:
-            logger.sync_info(
-                "Applying filter",
-                min_panels=self.min_panels,
-                genes_before_filter=len(merged_gene_data),
-            )
-            # Extract data for filtering
-            data_to_filter = {symbol: info["data"] for symbol, info in merged_gene_data.items()}
-
-            filtered_data, filter_stats = apply_memory_filter(
-                data_dict=data_to_filter,
-                count_field="provider_count",
-                min_threshold=self.min_panels,
-                entity_name="providers",
-                source_name=self.source_name,
-                enabled=self.filtering_enabled,
+            self._remove_below_threshold(
+                db, merged_gene_data, "provider_count", self.min_panels, "providers", stats
             )
 
-            # Handle filtered genes
-            genes_to_remove = []
-            for symbol, info in merged_gene_data.items():
-                if symbol not in filtered_data:
-                    if not info["is_new"] and info["record"]:
-                        # Delete existing record that now fails filter
-                        db.delete(info["record"])
-                        logger.sync_info(
-                            "Removing gene below threshold",
-                            symbol=symbol,
-                            provider_count=info["data"]["provider_count"],
-                            threshold=self.min_panels,
-                        )
-                    genes_to_remove.append(symbol)
-                    stats["filtered"] += 1
-
-            # Remove filtered genes from processing
-            for symbol in genes_to_remove:
-                del merged_gene_data[symbol]
-
-            logger.sync_info(
-                "Filter applied",
-                removed_count=len(genes_to_remove),
-                remaining_count=len(merged_gene_data),
-            )
-
-            # Log filter statistics (metadata storage removed - method doesn't exist)
-            logger.sync_info(
-                "Filter statistics",
-                source=self.source_name,
-                filtered_count=filter_stats.filtered_count,
-                filter_rate=f"{filter_stats.filter_rate:.1f}%",
-            )
-
-        # Process remaining genes (after filtering)
-        logger.sync_info("Starting database updates", genes_to_process=len(merged_gene_data))
-
-        for symbol, info in merged_gene_data.items():
-            if info["is_new"]:
-                # CREATE: New evidence record
-                record = GeneEvidence(
-                    gene_id=info["gene_id"],
-                    source_name=self.source_name,
-                    source_detail=self._get_source_detail(info["data"]),
-                    evidence_data=info["data"],
-                    evidence_date=datetime.now(timezone.utc).date(),
-                )
-                db.add(record)
-
-                logger.sync_debug(
-                    "Created evidence",
-                    symbol=symbol,
-                    panel_count=info["data"]["panel_count"],
-                    provider=current_provider,
-                )
-                stats["created"] += 1
-            else:
-                # UPDATE: Existing record
-                record = info["record"]
-                record.evidence_data = info["data"]
-                record.source_detail = self._get_source_detail(info["data"])
-                record.evidence_date = datetime.now(timezone.utc).date()
-
-                logger.sync_debug(
-                    "Merged evidence",
-                    symbol=symbol,
-                    panel_count=info["data"]["panel_count"],
-                    provider_count=info["data"]["provider_count"],
-                )
-                stats["merged"] += 1
-
-        # Update upload record on completion
-        if upload_record:
-            upload_record.upload_status = "completed"
-            upload_record.gene_count = len(gene_data)
-            upload_record.genes_normalized = stats["created"] + stats["merged"]
-            upload_record.genes_failed = stats["failed"]
-            upload_record.processed_at = datetime.now(timezone.utc)
-
-            logger.sync_info(
-                "Upload record updated",
-                upload_id=upload_record.id,
-                stats=stats,
-            )
+        self._write_merged_evidence(db, merged_gene_data, stats)
+        self._finish_upload_record(upload_record, len(gene_data), stats)
 
         logger.sync_info(
             "DiagnosticPanels.store_evidence COMPLETE",
@@ -681,7 +458,3 @@ class DiagnosticPanelsSource(UnifiedDataSource):
             panels.add(str(row["panel_name"]).strip())
 
         return panels
-
-    def is_kidney_related(self, record: dict[str, Any]) -> bool:
-        """All manually uploaded diagnostic panel data is considered kidney-related."""
-        return True

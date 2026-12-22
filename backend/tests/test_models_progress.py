@@ -36,6 +36,11 @@ class TestDataSourceProgressModel:
         assert row.to_dict()["metadata"] == {**checkpoint, "retry_page_count": 3}
         assert row.progress_metadata["retry_pages"] == entries  # the checkpoint itself is untouched
 
+    @pytest.mark.parametrize("waiting", [{"last_page": 19, "mode": "full"}, None])
+    def test_public_metadata_tells_only_whether_a_full_run_is_interrupted(self, waiting):
+        row = DataSourceProgress(progress_metadata={"interrupted_full": waiting})
+        assert row.to_dict()["metadata"] == {"interrupted_full": waiting is not None}
+
     @pytest.mark.parametrize("retry_pages", [[], [{}], [{"pages": None}], None])
     def test_public_metadata_tolerates_missing_retry_details(self, retry_pages):
         row = DataSourceProgress(progress_metadata={"retry_pages": retry_pages})

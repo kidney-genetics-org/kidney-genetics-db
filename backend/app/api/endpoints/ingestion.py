@@ -284,11 +284,10 @@ async def upload_evidence_file(
             ),
         )
 
-        await logger.info("Evidence storage complete", stats=evidence_stats)
-
+        # Before any await: store_evidence holds the source's evidence write lock
         db.commit()
 
-        await logger.info("Database committed")
+        await logger.info("Evidence storage committed", stats=evidence_stats)
 
         # Uploads change scores in every mode, not only on replace (#367)
         await manager.recalculate_evidence_scores()
