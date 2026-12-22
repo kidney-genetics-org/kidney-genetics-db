@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from statsmodels.stats.multitest import fdrcorrection
 from urllib3.util.retry import Retry
+from urllib3.util.timeout import Timeout
 
 from app.core.cache_service import get_cache_service
 from app.core.database import get_thread_pool_executor
@@ -87,6 +88,20 @@ class EnrichrError(RuntimeError):
 
 class EnrichrTimeoutError(EnrichrError, TimeoutError):
     """Raised when the upstream Enrichr API times out."""
+
+
+class _DeadlineTimeout(Timeout):
+    """(connect, read) timeout, cut to the time left; urllib3 clones it for every attempt."""
+
+    def __init__(self, deadline: float, connect: float, read: float) -> None:
+        super().__init__(connect=connect, read=read)
+        self.deadline = deadline
+        self.limits = (connect, read)
+
+    def clone(self) -> Timeout:
+        remaining = max(self.deadline - time.monotonic(), 0.001)
+        connect, read = self.limits
+        return Timeout(connect=min(connect, remaining), read=min(read, remaining))
 
 
 class _DeadlineRetry(Retry):
@@ -630,12 +645,10 @@ class EnrichmentService:
     def _request_until(
         deadline: float, request: Any, *args: Any, timeout: tuple[float, float], **kwargs: Any
     ) -> Any:
-        """``request`` with its (connect, read) timeout cut to the time left before deadline."""
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        """``request`` whose attempts, retries included, all end by the deadline."""
+        if time.monotonic() >= deadline:
             raise EnrichrTimeoutError("Enrichr did not answer in time")
-        connect, read = timeout
-        return request(*args, timeout=(min(connect, remaining), min(read, remaining)), **kwargs)
+        return request(*args, timeout=_DeadlineTimeout(deadline, *timeout), **kwargs)
 
     async def _kidney_ontology(self) -> tuple[ClinicalGroupClassifier, frozenset[str]]:
         """Pinned HPO is_a graph and the configured kidney subtree (loaded once)."""

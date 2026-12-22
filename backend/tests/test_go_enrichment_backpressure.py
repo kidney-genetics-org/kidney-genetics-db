@@ -3,11 +3,14 @@
 import asyncio
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from httpx import ASGITransport, AsyncClient
+from requests.adapters import HTTPAdapter
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from urllib3.exceptions import MaxRetryError, ReadTimeoutError
@@ -189,15 +192,9 @@ async def test_call_that_times_out_in_the_queue_never_runs():
 @pytest.mark.unit
 def test_no_http_call_or_retry_starts_after_the_deadline():
     request = MagicMock()
-    timeout = (10, 120)
     with pytest.raises(EnrichrTimeoutError):
-        EnrichmentService._request_until(time.monotonic() - 1, request, timeout=timeout)
+        EnrichmentService._request_until(time.monotonic() - 1, request, timeout=(10, 120))
     request.assert_not_called()
-
-    EnrichmentService._request_until(time.monotonic() + 5, request, "GET", "u", timeout=timeout)
-    connect, read = request.call_args.kwargs["timeout"]
-    assert 0 < connect <= 5
-    assert 0 < read <= 5
 
     error = ReadTimeoutError(MagicMock(), "u", "slow")
     alive = _DeadlineRetry.until(time.monotonic() + 60).increment("GET", "u", error=error)
@@ -208,3 +205,47 @@ def test_no_http_call_or_retry_starts_after_the_deadline():
         retry = _DeadlineRetry.until(time.monotonic() + 60)
         for _ in range(6):
             retry = retry.increment("GET", "u", error=error)
+
+
+@pytest.mark.unit
+def test_a_hanging_retry_ends_at_the_deadline():
+    """Local server: a 500 after 0.6 s, then no answer. The retry has only the rest of the 1 s."""
+    release, attempts = threading.Event(), []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            attempts.append(time.monotonic())
+            if len(attempts) == 1:
+                time.sleep(0.6)
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                release.wait(10)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    started = time.monotonic()
+    deadline = started + 1
+    session = requests.Session()
+    session.trust_env = False  # no proxy
+    session.mount("http://", HTTPAdapter(max_retries=_DeadlineRetry.until(deadline)))
+    try:
+        # requests wraps the timeout; _run_gseapy_enrichr_safe reports it as EnrichrTimeoutError
+        with pytest.raises(requests.ConnectionError):
+            EnrichmentService._request_until(
+                deadline,
+                session.request,
+                "GET",
+                f"http://127.0.0.1:{server.server_port}/",
+                timeout=(1, 1),
+            )
+        assert time.monotonic() - started < 1.3  # 1.6 with a full read timeout per attempt
+        assert len(attempts) == 2
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()

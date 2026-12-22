@@ -846,8 +846,11 @@ class TestEnrichmentAndNetworkSchemaFixes:
         assert out[0]["odds_ratio"] == 0.0
         assert out[0]["combined_score"] == 0.0
 
-        with patch(
-            "app.services.enrichment_service.asyncio.wait_for", side_effect=asyncio.TimeoutError
+        with (
+            patch.object(svc, "_run_gseapy_enrichr_safe", return_value=fake_enr),
+            patch(
+                "app.services.enrichment_service.asyncio.wait_for", side_effect=asyncio.TimeoutError
+            ),
         ):
             with pytest.raises(EnrichrTimeoutError):
                 await svc.enrich_go_terms([1], fake_session, timeout_seconds=30)
