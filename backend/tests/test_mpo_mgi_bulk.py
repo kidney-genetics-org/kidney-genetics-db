@@ -381,8 +381,11 @@ async def test_fetch_batch_loads_mpo_terms_once(source):
         with patch.object(
             source, "_bulk_query_phenotypes", new_callable=AsyncMock, return_value={}
         ):
-            with patch.object(
-                source, "_bulk_query_zygosity", new_callable=AsyncMock, return_value={}
+            with (
+                patch.object(
+                    source, "_bulk_query_zygosity", new_callable=AsyncMock, return_value={}
+                ),
+                patch.object(source, "fetch_annotation", new_callable=AsyncMock, return_value=None),
             ):
                 await source.fetch_batch([_make_gene(1, "PKD1")])
 
