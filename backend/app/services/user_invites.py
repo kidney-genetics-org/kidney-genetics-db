@@ -56,17 +56,19 @@ def opened_on_unverified_email(db: Session, user: User) -> bool:
 
 
 def release_disowned_identity(db: Session, user: User) -> None:
-    """Free the Gene Curator subject once an admin separated this account from the address.
+    """Free the Gene Curator subject when an admin separates this account from the address.
 
-    That is, deactivated it and changed its email: the address's owner can then link the same
-    Gene Curator account to a new KGDB account. Deactivating alone keeps the subject, so a
-    blocked person cannot sign in to a fresh account. The row stays and marks the account.
+    Call it only when the email just changed. If the account is inactive too, the address's
+    owner can then link the same Gene Curator account to a new KGDB account. Deactivating alone
+    keeps the subject, whatever happened to the email before, so a blocked person cannot sign in
+    to a fresh account. The row stays and marks the account.
     """
     identity = _opening_identity(db, user)
     if identity is None or user.is_active:
         return
     released = f"released:{identity.id}"
-    if identity.subject == released or user.email == identity.external_metadata[OPENED_WITH_EMAIL]:
+    opened_with = identity.external_metadata[OPENED_WITH_EMAIL]
+    if identity.subject == released or user.email.lower() == opened_with.lower():
         return
     identity.external_metadata = {
         **identity.external_metadata,
@@ -86,8 +88,8 @@ def refuse_unproven_account(db: Session, user: User) -> None:
             "User",
             f"{user.email} belongs to an account opened through Gene Curator without a verified "
             "email address, so it may not be this person's. Delete that account (or, if other "
-            "records refer to it, deactivate it and change its email address), then invite the "
-            "person again",
+            "records refer to it, first deactivate it and then change its email address, in that "
+            "order), then invite the person again",
         )
 
 

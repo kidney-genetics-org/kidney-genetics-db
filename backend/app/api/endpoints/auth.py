@@ -670,6 +670,8 @@ async def update_user(
     ):
         user.refresh_token = None
 
+    old_email = user.email
+
     # Update fields if provided
     if user_update.email is not None:
         # Check if email already exists
@@ -702,7 +704,8 @@ async def update_user(
     if user_update.is_verified is not None:
         user.is_verified = user_update.is_verified
 
-    release_disowned_identity(db, user)
+    if user.email.lower() != old_email.lower():
+        release_disowned_identity(db, user)
     db.commit()
     db.refresh(user)
 

@@ -449,3 +449,41 @@ async def test_the_right_person_can_link_after_the_account_was_separated_from_th
         f"/api/auth/users/{account_id}", json={"role": "reviewer"}, headers=_bearer(admin)
     )
     assert resp.status_code == 409
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("changes", "released"),
+    [
+        ([{"email": "right@example.org"}, {"is_active": False}], False),
+        (
+            [{"email": "right@example.org"}, {"is_active": False, "email": "RIGHT@example.org"}],
+            False,
+        ),
+        ([{"is_active": False, "email": "right@example.org"}], True),
+        ([{"is_active": False}, {"email": "right@example.org"}], True),
+    ],
+    ids=["corrected-then-banned", "banned-with-email-resent", "one-request", "two-requests"],
+)
+async def test_only_changing_the_email_of_an_inactive_account_frees_the_subject(
+    async_client: AsyncClient,
+    sign_in: Callback,
+    db_session: Session,
+    changes: list[dict[str, Any]],
+    released: bool,
+) -> None:
+    """A ban after an earlier email correction must not let the person open a fresh account."""
+    admin = _user(db_session, "link_fadm", "admin")
+    claims = {"sub": "gc-free", "email": "wrnog@example.org"}
+    await sign_in(claims)
+    account_id = _linked_to(db_session, "gc-free")
+    for change in changes:
+        resp = await async_client.put(
+            f"/api/auth/users/{account_id}", json=change, headers=_bearer(admin)
+        )
+        assert resp.status_code == 200, resp.text
+
+    assert _linked_to(db_session, "gc-free") == (None if released else account_id)
+    if not released:
+        assert "inactive" in (await sign_in(claims))["oauth_error"][0]
+        assert _linked_to(db_session, "gc-free") == account_id
