@@ -3,15 +3,19 @@
  *
  * Kept outside the components so it survives page refreshes, navigation and reloads. Review content
  * is confidential, so it stays in this tab's sessionStorage, belongs to one user, and is removed
- * when that user signs out.
+ * when that user signs out, in this tab or another. A session that expires or cannot be checked
+ * (API outage) is not a sign-out: the drafts wait in storage until the same user is back.
  */
 
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { REVIEW_CHECK_ITEMS, type ReviewChecks } from '@/api/reviews'
 import { useAuthStore } from './auth'
 
 const STORAGE_KEY = 'kgdb-review-drafts'
+/** localStorage time of the last explicit sign-out; the auth store also fires the event below */
+const SIGNED_OUT_KEY = 'kgdb-signed-out'
+const SIGNED_OUT_EVENT = 'auth:signed-out'
 
 export interface ReviewDraft {
   checks: ReviewChecks
@@ -23,14 +27,14 @@ export interface ReviewDraft {
 
 export interface CommentDraft {
   body: string
-  /** Preset section the note refers to; empty for a general note */
+  /** Preset section or evidence row the note refers to; empty for a general note */
   anchor: string
 }
 
 interface DraftSnapshot {
   userId: number | null
   reviews: Record<string, ReviewDraft>
-  /** By "association:<id>" (new note) or "reply:<comment id>" */
+  /** By "association:<id>" (new note), "reply:<comment id>" or "edit:<comment id>" */
   comments: Record<string, CommentDraft>
 }
 
@@ -54,58 +58,133 @@ const hasInput = (draft: ReviewDraft): boolean =>
   draft.comment.length > 0 ||
   REVIEW_CHECK_ITEMS.some(item => draft.checks[item.key])
 
-function readStorage(userId: number): DraftSnapshot {
-  if (typeof window === 'undefined') return emptySnapshot(userId)
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+/** Stored JSON may come from another app version, so every field is checked before it is shown */
+function parseReview(value: unknown): ReviewDraft | null {
+  if (!isRecord(value)) return null
+  const { score } = value
+  const checks = emptyChecks()
+  for (const { key } of REVIEW_CHECK_ITEMS) {
+    checks[key] = isRecord(value.checks) && value.checks[key] === true
+  }
+  const draft: ReviewDraft = {
+    checks,
+    score:
+      Number.isInteger(score) && Number(score) >= 0 && Number(score) <= 10 ? Number(score) : null,
+    comment: text(value.comment),
+    recordVersion: text(value.recordVersion)
+  }
+  return hasInput(draft) ? draft : null
+}
+
+function parseComment(value: unknown): CommentDraft | null {
+  if (!isRecord(value)) return null
+  const draft = { body: text(value.body), anchor: text(value.anchor) }
+  return draft.body || draft.anchor ? draft : null
+}
+
+function parseAll<T>(value: unknown, parse: (_entry: unknown) => T | null): Record<string, T> {
+  const drafts: Record<string, T> = {}
+  for (const [key, entry] of Object.entries(isRecord(value) ? value : {})) {
+    const draft = parse(entry)
+    if (draft) drafts[key] = draft
+  }
+  return drafts
+}
+
+function removeStorage(): void {
+  if (typeof window === 'undefined') return
   try {
-    const raw = window.sessionStorage.getItem(STORAGE_KEY)
-    const parsed = raw ? (JSON.parse(raw) as Partial<DraftSnapshot> | null) : null
-    if (parsed?.userId === userId) {
-      return { userId, reviews: parsed.reviews ?? {}, comments: parsed.comments ?? {} }
-    }
-    // Another user's drafts never outlive a change of account
     window.sessionStorage.removeItem(STORAGE_KEY)
   } catch {
-    // Unreadable storage counts as no drafts
+    // Storage unavailable: nothing was stored
   }
-  return emptySnapshot(userId)
+}
+
+/** What this tab stored, unless someone signed out since it was written (e.g. in another tab) */
+function readStorage(): (DraftSnapshot & { userId: number }) | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_KEY)
+    if (raw === null) return null
+    const stored: unknown = JSON.parse(raw)
+    const signedOutAt = Number(window.localStorage.getItem(SIGNED_OUT_KEY) ?? 0)
+    if (
+      isRecord(stored) &&
+      typeof stored.userId === 'number' &&
+      typeof stored.savedAt === 'number' &&
+      stored.savedAt > signedOutAt
+    ) {
+      return {
+        userId: stored.userId,
+        reviews: parseAll(stored.reviews, parseReview),
+        comments: parseAll(stored.comments, parseComment)
+      }
+    }
+  } catch {
+    // Unreadable counts as no drafts
+  }
+  removeStorage()
+  return null
 }
 
 function writeStorage(snapshot: DraftSnapshot): void {
-  if (typeof window === 'undefined') return
+  // Without a user the stored drafts may belong to a session that is being restored
+  if (typeof window === 'undefined' || snapshot.userId === null) return
+  if (!Object.keys(snapshot.reviews).length && !Object.keys(snapshot.comments).length) {
+    removeStorage()
+    return
+  }
   try {
-    const drafts = Object.keys(snapshot.reviews).length + Object.keys(snapshot.comments).length
-    if (snapshot.userId !== null && drafts) {
-      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
-    } else {
-      window.sessionStorage.removeItem(STORAGE_KEY)
-    }
+    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...snapshot, savedAt: Date.now() }))
   } catch {
     // Private mode or quota: the drafts still live in memory
   }
 }
 
+// One store listens at a time: each Pinia (test) has its own, a hot reload keeps the store
+let stopListening: (() => void) | null = null
+
 export const useReviewDraftsStore = defineStore('reviewDrafts', () => {
   const auth = useAuthStore()
   const snapshot = ref<DraftSnapshot>(emptySnapshot())
 
-  function clear(): void {
-    snapshot.value = emptySnapshot()
-    writeStorage(snapshot.value)
+  function load(userId: number | null): void {
+    const stored = readStorage()
+    if (stored && userId !== null && stored.userId !== userId) removeStorage()
+    snapshot.value = stored?.userId === userId ? stored : emptySnapshot(userId)
   }
 
-  // Sync, so a sign-out clears the drafts before the page is replaced
+  /** Someone signed out: forget the drafts in memory and in the browser */
+  function clear(): void {
+    snapshot.value = emptySnapshot(auth.user?.id ?? null)
+    removeStorage()
+  }
+
+  // Sync, so no input is written for the previous user
   watch(
-    () => auth.user?.id,
-    (id, previous) => {
-      if (id) snapshot.value = readStorage(id)
-      else if (previous) clear()
-    },
+    () => auth.user?.id ?? null,
+    userId => load(userId),
     { immediate: true, flush: 'sync' }
   )
-  // Nobody is signed in once the session check is done: drop what an ended session left behind
-  void auth.initReady.then(() => {
-    if (!auth.user) clear()
-  })
+
+  if (typeof window !== 'undefined') {
+    const onStorage = (event: { key: string | null; newValue: string | null }) => {
+      if (event.key === SIGNED_OUT_KEY && event.newValue) clear()
+    }
+    const stop = () => {
+      window.removeEventListener(SIGNED_OUT_EVENT, clear)
+      window.removeEventListener('storage', onStorage)
+    }
+    stopListening?.()
+    stopListening = stop
+    window.addEventListener(SIGNED_OUT_EVENT, clear)
+    window.addEventListener('storage', onStorage)
+    onScopeDispose(stop)
+  }
 
   const reviewDraft = (associationId: number): ReviewDraft | null =>
     snapshot.value.reviews[associationId] ?? null
@@ -126,5 +205,5 @@ export const useReviewDraftsStore = defineStore('reviewDrafts', () => {
     writeStorage(snapshot.value)
   }
 
-  return { reviewDraft, saveReviewDraft, commentDraft, saveCommentDraft, clear }
+  return { reviewDraft, saveReviewDraft, commentDraft, saveCommentDraft }
 })
