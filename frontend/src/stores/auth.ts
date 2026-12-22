@@ -9,13 +9,15 @@ import { ref, computed, watch } from 'vue'
 import type { User, UserRole } from '@/types/auth'
 import * as authApi from '@/api/auth'
 import { setClientAccessToken } from '@/api/client'
+import { getApiErrorMessage } from '@/utils/apiError'
+import { isSessionRejected } from '@/utils/sessionErrors'
 
-/** Extract detail message from API error responses (supports JSON:API wrapper format) */
-type ApiError = { response?: { data?: { detail?: string; error?: { detail?: string } } } }
-function extractErrorDetail(err: unknown, fallback: string): string {
-  const apiErr = err as ApiError
-  return apiErr.response?.data?.error?.detail ?? apiErr.response?.data?.detail ?? fallback
-}
+// Page-load refresh when the API is temporarily unreachable (restart, 429, offline): the first
+// waits hold back the auth guards, the later ones run in the background and then give up.
+const INITIAL_RETRY_DELAYS_MS = [1_000, 3_000]
+const BACKGROUND_RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000]
+
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 // Module-level references to deduplicate window listeners across Pinia instances / HMR
 let _activeLogoutHandler: (() => void) | null = null
@@ -113,8 +115,8 @@ export const useAuthStore = defineStore('auth', () => {
       return true
     } catch (err: unknown) {
       // No response at all means the request never reached the API
-      error.value = (err as ApiError).response
-        ? extractErrorDetail(err, 'Login failed')
+      error.value = (err as { response?: unknown }).response
+        ? getApiErrorMessage(err, 'Login failed')
         : 'Could not reach the sign-in service. Check your connection and try again.'
       window.logService.error('Login error:', err)
       return false
@@ -180,6 +182,55 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /** User of the last session in this browser; unreadable data is dropped */
+  function readStoredUser(): User | null {
+    try {
+      return JSON.parse(localStorage.getItem('user') ?? 'null') as User | null
+    } catch {
+      localStorage.removeItem('user')
+      return null
+    }
+  }
+
+  /**
+   * Silent refresh: get an access token for the stored user from the HttpOnly cookie.
+   * Only a definite rejection forgets the user; 'unavailable' means try again later.
+   */
+  async function restoreSession(): Promise<'restored' | 'rejected' | 'unavailable'> {
+    try {
+      const response = await authApi.refreshToken()
+      const storedUser = readStoredUser()
+      // The user signed in or out while this was in flight: their action wins
+      if (accessToken.value || !storedUser) return 'restored'
+      user.value = storedUser
+      accessToken.value = response.access_token
+      setSessionHtmlClass(true)
+      // Refresh profile metadata in parallel instead of blocking route data on /auth/me
+      void fetchCurrentUser()
+      return 'restored'
+    } catch (err: unknown) {
+      if (!isSessionRejected(err)) return 'unavailable'
+      if (accessToken.value) return 'restored'
+      user.value = null
+      localStorage.removeItem('user')
+      try {
+        window.sessionStorage.removeItem('kgdb-reviews-cache')
+      } catch {
+        // Ignore storage errors
+      }
+      setSessionHtmlClass(false)
+      return 'rejected'
+    }
+  }
+
+  async function restoreSessionInBackground(): Promise<void> {
+    for (const delay of BACKGROUND_RETRY_DELAYS_MS) {
+      await wait(delay)
+      if (accessToken.value || !localStorage.getItem('user')) return
+      if ((await restoreSession()) !== 'unavailable') return
+    }
+  }
+
   /**
    * Initialize auth state — attempts silent refresh only if a prior session exists.
    *
@@ -189,7 +240,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function initialize(): Promise<void> {
     try {
-      const storedUser = localStorage.getItem('user')
+      const storedUser = readStoredUser()
       if (!storedUser) {
         setSessionHtmlClass(false)
         // Never logged in — skip the network request entirely
@@ -197,34 +248,22 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       // Restore cached user as optimistic display state while we verify the session
-      try {
-        user.value = JSON.parse(storedUser) as User
-      } catch {
-        localStorage.removeItem('user')
-        setSessionHtmlClass(false)
-        return
-      }
-
+      user.value = storedUser
       isInitializing.value = true
       setSessionHtmlClass(true)
 
-      // Attempt silent refresh to get a fresh access token from the HttpOnly cookie
-      try {
-        const response = await authApi.refreshToken()
-        accessToken.value = response.access_token
-        // Refresh profile metadata in parallel instead of blocking route data on /auth/me
-        void fetchCurrentUser()
-      } catch {
-        // Cookie expired or was cleared — clean up stale local state
-        accessToken.value = null
+      let outcome = await restoreSession()
+      for (const delay of INITIAL_RETRY_DELAYS_MS) {
+        if (outcome !== 'unavailable') break
+        await wait(delay)
+        outcome = await restoreSession()
+      }
+      if (outcome === 'unavailable') {
+        // The cookie may still be valid: keep the stored user for the next try, but show
+        // the signed-out UI meanwhile
         user.value = null
-        localStorage.removeItem('user')
-        try {
-          window.sessionStorage.removeItem('kgdb-reviews-cache')
-        } catch {
-          // Ignore storage errors
-        }
         setSessionHtmlClass(false)
+        void restoreSessionInBackground()
       }
     } finally {
       isInitializing.value = false
@@ -245,7 +284,7 @@ export const useAuthStore = defineStore('auth', () => {
       await authApi.requestPasswordReset(email)
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to send reset email')
+      error.value = getApiErrorMessage(err, 'Failed to send reset email')
       return false
     } finally {
       isLoading.value = false
@@ -265,7 +304,7 @@ export const useAuthStore = defineStore('auth', () => {
       await authApi.resetPassword(token, newPassword)
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to reset password')
+      error.value = getApiErrorMessage(err, 'Failed to reset password')
       return false
     } finally {
       isLoading.value = false
@@ -287,7 +326,7 @@ export const useAuthStore = defineStore('auth', () => {
       await logout('/login?reason=password_changed')
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to change password')
+      error.value = getApiErrorMessage(err, 'Failed to change password')
       return false
     } finally {
       isLoading.value = false
@@ -312,7 +351,7 @@ export const useAuthStore = defineStore('auth', () => {
       const newUser = await authApi.registerUser(userData)
       return newUser
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to register user')
+      error.value = getApiErrorMessage(err, 'Failed to register user')
       throw err
     } finally {
       isLoading.value = false
@@ -402,7 +441,7 @@ export const useAuthStore = defineStore('auth', () => {
       await fetchCurrentUser()
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Federated sign-in failed')
+      error.value = getApiErrorMessage(err, 'Federated sign-in failed')
       window.logService.error('OAuth login exchange error:', err)
       return false
     } finally {

@@ -10,6 +10,7 @@ import axios from 'axios'
 
 import type { AxiosInstance, InternalAxiosRequestConfig, AxiosError } from 'axios'
 import { config } from '@/config'
+import { isSessionRejected } from '@/utils/sessionErrors'
 
 /** Extended request config with retry flag */
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
@@ -60,11 +61,14 @@ function refreshAccessTokenOnce(): Promise<string> {
         return access_token
       })
       .catch(err => {
-        // Refresh failed — clear token and dispatch logout ONCE for all waiters
-        _accessToken = null
-        localStorage.removeItem('user')
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('auth:logout'))
+        // Session over: clear the token and dispatch logout ONCE for all waiters.
+        // Anything else is temporary: keep the session, the next 401 refreshes again.
+        if (isSessionRejected(err)) {
+          _accessToken = null
+          localStorage.removeItem('user')
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('auth:logout'))
+          }
         }
         throw err
       })
@@ -121,8 +125,10 @@ apiClient.interceptors.response.use(
         // Retry original request with new token
         originalRequest.headers.Authorization = `Bearer ${access_token}`
         return apiClient(originalRequest)
-      } catch {
-        // Logout already dispatched once inside refreshAccessTokenOnce
+      } catch (refreshError) {
+        // Report the temporary failure, not the 401: callers treat a 401 as "signed out".
+        // For a rejected session, logout was already dispatched inside refreshAccessTokenOnce.
+        if (!isSessionRejected(refreshError)) return Promise.reject(refreshError)
       }
     }
 

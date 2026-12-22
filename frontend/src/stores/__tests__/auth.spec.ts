@@ -251,14 +251,14 @@ describe('useAuthStore', () => {
       expect(store.accessToken).toBe('refreshed-token')
     })
 
-    it('clears auth state when silent refresh fails', async () => {
+    it('clears auth state when silent refresh is rejected', async () => {
       localStorage.setItem('user', JSON.stringify(mockAdminUser))
-      mockAuthApi.refreshToken.mockRejectedValue(new Error('No cookie'))
+      mockAuthApi.refreshToken.mockRejectedValue({ response: { status: 401 } })
 
       const store = useAuthStore()
       await store.initialize()
 
-      // User should be cleared since refresh failed
+      // User should be cleared since the cookie is no longer valid
       expect(store.user).toBeNull()
       expect(store.accessToken).toBeNull()
     })
