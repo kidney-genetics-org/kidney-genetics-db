@@ -44,7 +44,7 @@ _ENTRY_OVERHEAD_BYTES = 1024
 
 # One row per cleared namespace. Its token changes on every clear, which tells other processes
 # (ARQ worker, more web workers) to drop their memory copies.
-_VERSION_NAMESPACE = "_cache_versions"
+VERSION_NAMESPACE = "_cache_versions"
 _ALL_NAMESPACES = "*"
 _VERSION_CHECK_SECONDS = 5.0
 
@@ -121,13 +121,14 @@ class _Flight:
     caused the invalidation, so it must not (re)enter the cache.
     """
 
-    __slots__ = ("cache_key", "namespace", "outcome", "reading", "stale")
+    __slots__ = ("cache_key", "namespace", "outcome", "reading", "stale", "started")
 
     def __init__(self, cache_key: str, namespace: str, reading: bool):
         self.cache_key = cache_key
         self.namespace = namespace
         self.reading = reading  # copying a row from L2 to L1, which a newer write also overtakes
         self.stale = False
+        self.started = time.monotonic()
         # Set by get_or_set: (value, error) for the callers waiting on the same key, or None
         # when the caller doing the work was cancelled and one of them must take over
         self.outcome: asyncio.Future[tuple[Any, Exception | None] | None] | None = None
@@ -250,7 +251,7 @@ class CacheService:
         # Work in progress, and per key the get_or_set call others wait for (both under the lock)
         self._flights: set[_Flight] = set()
         self._computing: dict[str, _Flight] = {}
-        # Last seen token per cleared namespace, see _VERSION_NAMESPACE
+        # Last seen token per cleared namespace, see VERSION_NAMESPACE
         self._versions: dict[str, str] = {}
         self._versions_checked = float("-inf")
         self.last_cleanup: datetime | None = None
@@ -418,8 +419,13 @@ class CacheService:
             entry.touch()
             return entry.value
 
-    def _store_in_memory(self, cache_key: str, entry: CacheEntry, flight: _Flight) -> None:
-        """Put an entry in L1 unless it is stale or too large; evict down to the entry limit."""
+    def _store_in_memory(
+        self, cache_key: str, entry: CacheEntry, flight: _Flight, in_memory: bool = True
+    ) -> None:
+        """Replace the L1 entry unless ``flight`` is stale; evict down to the entry limit.
+
+        With ``in_memory=False``, or for a too large entry, the old L1 entry is only removed.
+        """
         with self._memory_lock:
             if flight.stale:
                 return
@@ -428,18 +434,30 @@ class CacheService:
                     other.stale = True
             self.memory_cache.pop(cache_key, None)
             # One entry may not push out most of the others; it is still served from L2
-            if entry.size > self._max_memory_bytes // 4:
+            if not in_memory or entry.size > self._max_memory_bytes // 4:
                 return
             self.memory_cache[cache_key] = entry
             while len(self.memory_cache) > settings.CACHE_MAX_MEMORY_SIZE:
                 self.memory_cache.popitem()
 
-    def _drop_from_memory(self, namespace: str | None = None, cache_key: str | None = None) -> int:
-        """Remove a key, a namespace or everything from L1 and mark matching work stale."""
+    def _drop_from_memory(
+        self,
+        namespace: str | None = None,
+        cache_key: str | None = None,
+        seconds_ago: float = 0.0,
+    ) -> int:
+        """Remove a key, a namespace or everything from L1 and mark matching work stale.
+
+        ``seconds_ago``: age of the invalidation. Work started after it is up to date. An age,
+        not a time, because the clocks of the database and of this process may differ.
+        """
         with self._memory_lock:
+            invalidated_at = time.monotonic() - seconds_ago
             for flight in self._flights:
-                if (namespace is None or flight.namespace == namespace) and (
-                    cache_key is None or flight.cache_key == cache_key
+                if (
+                    flight.started <= invalidated_at
+                    and (namespace is None or flight.namespace == namespace)
+                    and (cache_key is None or flight.cache_key == cache_key)
                 ):
                     flight.stale = True
             if cache_key is not None:
@@ -449,23 +467,29 @@ class CacheService:
                 del self.memory_cache[key]
             return len(keys)
 
-    async def _check_versions(self) -> None:
-        """Drop L1 namespaces that another process cleared (at most every few seconds)."""
+    async def _check_versions(self, force: bool = False) -> None:
+        """Drop L1 namespaces that another process cleared; every few seconds unless forced."""
         if not self.db_session:
             return
         now = time.monotonic()
-        if now - self._versions_checked < _VERSION_CHECK_SECONDS:
+        if not force and now - self._versions_checked < _VERSION_CHECK_SECONDS:
             return
         self._versions_checked = now
         try:
             rows = await self._run(
-                text("SELECT cache_key, data FROM cache_entries WHERE namespace = :namespace"),
-                {"namespace": _VERSION_NAMESPACE},
+                text(
+                    "SELECT cache_key, data, "
+                    "EXTRACT(EPOCH FROM clock_timestamp() - last_accessed)::float "
+                    "FROM cache_entries WHERE namespace = :namespace"
+                ),
+                {"namespace": VERSION_NAMESPACE},
             )
-            for namespace, token in ((row[0], row[1]) for row in rows):
+            for namespace, token, age in rows:
                 if self._versions.get(namespace) != token:
                     self._versions[namespace] = token
-                    self._drop_from_memory(None if namespace == _ALL_NAMESPACES else namespace)
+                    self._drop_from_memory(
+                        None if namespace == _ALL_NAMESPACES else namespace, seconds_ago=age
+                    )
         except Exception as e:
             logger.sync_debug("Could not check cache versions", error=str(e))
 
@@ -553,14 +577,13 @@ class CacheService:
                 return False
             if self.db_session:
                 await self._set_in_db(cache_key, entry, serialized)
+                # Another process may have cleared the namespace since this value was computed
+                await self._check_versions(force=True)
                 if flight.stale:
                     # The row may have been written after the invalidation deleted the old one
                     await self._remove(cache_key)
                     return False
-            if in_memory or not self.db_session:
-                self._store_in_memory(cache_key, entry, flight)
-            else:
-                self._drop_from_memory(namespace, cache_key)
+            self._store_in_memory(cache_key, entry, flight, in_memory or not self.db_session)
 
             self.stats.record_set(namespace)
             logger.sync_debug("Cache set", namespace=namespace, key=str(key), ttl=ttl)
@@ -921,6 +944,9 @@ class CacheService:
 
     def _clear_from_db(self, namespace: str | None) -> int:
         """Delete a namespace (or all) from database cache; returns the number of rows."""
+        # Before the delete: a process writing an outdated row either sees this and removes the
+        # row itself, or wrote it early enough to be deleted here
+        self._announce_clear(namespace)
         count = 0
         chunk_size = 1000
         # Delete in small chunks to prevent long locks
@@ -936,7 +962,7 @@ class CacheService:
         """
         )
         params = {
-            "versions": _VERSION_NAMESPACE,
+            "versions": VERSION_NAMESPACE,
             "namespace": namespace,
             "chunk_size": chunk_size,
         }
@@ -947,20 +973,24 @@ class CacheService:
             # Small delay between chunks
             time.sleep(0.01)
 
-        # Tell the other processes; this one has already dropped its memory copies
+        # Again: another process may have copied an old row to its memory before the delete
+        self._announce_clear(namespace)
+        return count
+
+    def _announce_clear(self, namespace: str | None) -> None:
+        """Tell the other processes; this one drops its memory copies itself."""
         version_key, token = namespace or _ALL_NAMESPACES, uuid.uuid4().hex
         self._execute(
             text(
                 """
                 INSERT INTO cache_entries (cache_key, namespace, data, data_size)
                 VALUES (:key, :versions, CAST(:token AS jsonb), 0)
-                ON CONFLICT (cache_key) DO UPDATE SET data = EXCLUDED.data
+                ON CONFLICT (cache_key) DO UPDATE SET data = EXCLUDED.data, last_accessed = NOW()
             """
             ),
-            {"key": version_key, "versions": _VERSION_NAMESPACE, "token": json.dumps(token)},
+            {"key": version_key, "versions": VERSION_NAMESPACE, "token": json.dumps(token)},
         )
         self._versions[version_key] = token
-        return count
 
     async def _get_db_totals(self, namespace: str | None = None) -> tuple[int, int]:
         """Number of entries and their serialized bytes in the database. Raises if L2 fails."""
@@ -974,7 +1004,7 @@ class CacheService:
                 AND (CAST(:namespace AS text) IS NULL OR namespace = :namespace)
             """
             ),
-            {"versions": _VERSION_NAMESPACE, "namespace": namespace},
+            {"versions": VERSION_NAMESPACE, "namespace": namespace},
         )
         return int(rows[0][0]), int(rows[0][1])
 
@@ -1000,7 +1030,7 @@ class CacheService:
                     "SELECT DISTINCT namespace FROM cache_entries "
                     "WHERE namespace <> :versions ORDER BY namespace"
                 ),
-                {"versions": _VERSION_NAMESPACE},
+                {"versions": VERSION_NAMESPACE},
             )
             namespaces = [row[0] for row in rows]
             logger.sync_debug(

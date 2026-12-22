@@ -336,7 +336,7 @@ async def test_percentile_service_force_skips_cache_and_allowlist_blocks_unknown
         res = await svc.calculate_global_percentiles("string_ppi", "ppi_score", force=True)
     assert res == {1: 0.25, 2: 0.75}
     cache.get.assert_not_awaited()
-    session.execute.assert_called_once()
+    assert session.execute.call_count == 2  # statement timeout, query
 
 
 # ── 9. kidney_assertions, clingen, pipeline_orchestrator ─────────────────

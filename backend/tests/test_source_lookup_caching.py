@@ -1,12 +1,16 @@
 """HTTP fallback entries, not-found HGNC lookups and percentile threads versus the shared cache."""
 
+import asyncio
+import time
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from sqlalchemy import text
 
 import app.core.cache_service as cache_module
+import app.core.percentile_service as percentile_module
 from app.core.cached_http_client import CachedHttpClient
 from app.core.hgnc_client import HGNCClientCached
 from app.core.percentile_service import PercentileService
@@ -39,6 +43,31 @@ async def test_http_fallback_copies_stay_out_of_the_memory_cache(svc):
 
     _transport(client, down)
     assert (await client.get("https://source.test/3", namespace=ns)).text == "x" * 1000
+
+
+async def test_parallel_requests_for_one_url_keep_the_outage_fallback(svc, monkeypatch):
+    ns = f"http-{uuid.uuid4().hex[:8]}"
+    client = CachedHttpClient(svc, max_retries=0)
+    _transport(client, lambda request: httpx.Response(200, text="data"))
+    await client.get("https://source.test/a", namespace=ns)
+
+    both_written = asyncio.Barrier(2)
+    set_in_db = svc._set_in_db
+
+    async def write_then_wait(*args):
+        result = await set_in_db(*args)
+        await both_written.wait()
+        return result
+
+    monkeypatch.setattr(svc, "_set_in_db", write_then_wait)
+    await asyncio.gather(*(client.get("https://source.test/a", namespace=ns) for _ in range(2)))
+
+    def down(request):
+        raise httpx.ConnectError("down")
+
+    _transport(client, down)
+    response = await client.get("https://source.test/a", namespace=ns)
+    assert (response.status_code, response.text) == (200, "data")
 
 
 async def test_download_without_cached_content_is_not_conditional(svc):
@@ -106,3 +135,12 @@ async def test_percentile_thread_does_not_use_the_callers_session(db_session, mo
     session = MagicMock(wraps=db_session)
     await PercentileService(session).calculate_global_percentiles("string_ppi", "ppi_score", True)
     session.execute.assert_not_called()
+
+
+async def test_abandoned_percentile_query_ends_with_the_callers_timeout(db_session, monkeypatch):
+    slow = {"string_ppi": text("SELECT 1, 0.5 FROM pg_sleep(3)")}
+    monkeypatch.setattr(percentile_module, "_PERCENTILE_QUERIES", slow)
+    monkeypatch.setattr(percentile_module, "_TIMEOUT_SECONDS", 0.2, raising=False)
+    started = time.monotonic()
+    assert PercentileService(db_session)._calculate_sync("string_ppi", "ppi_score") == {}
+    assert time.monotonic() - started < 2

@@ -103,6 +103,16 @@ async def test_stats_report_real_sizes(admin, svc, ns):
     assert body["total_size_bytes"] >= 5000
 
 
+async def test_dashboard_leaves_out_bookkeeping_rows(admin, svc, ns):
+    await svc.clear()  # writes a version row
+    await svc.set("k", 1, ns)
+    dashboard = (await admin.get(f"{BASE}/monitoring/dashboard")).json()
+    database = dashboard["database"]
+    assert database["total_entries"] == database["entries_last_24h"] == 1
+    assert [e["namespace"] for e in database["most_accessed"]] == [ns]
+    assert [e["namespace"] for e in database["largest_entries"]] == [ns]
+
+
 async def test_noop_warm_endpoint_is_gone(admin):
     response = await admin.post(f"{BASE}/warm", json={"sources": ["hgnc"]})
     assert response.status_code in (404, 405)

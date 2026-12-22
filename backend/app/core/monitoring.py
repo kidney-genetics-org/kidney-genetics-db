@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.core.cache_service import get_cache_service
+from app.core.cache_service import VERSION_NAMESPACE, get_cache_service
 from app.core.cached_http_client import get_cached_http_client
 from app.core.hgnc_client import get_hgnc_client_cached
 from app.core.logging import get_logger
@@ -144,27 +144,32 @@ class CacheMonitoringService:
         try:
             # Get cache table statistics
             now = datetime.now(timezone.utc)
+            # Without the cache service's own bookkeeping rows
+            entries = "FROM cache_entries WHERE namespace <> :versions"
+            versions = {"versions": VERSION_NAMESPACE}
             queries: dict[str, tuple[str, dict[str, Any]]] = {
-                "total_entries": ("SELECT COUNT(*) FROM cache_entries", {}),
+                "total_entries": (f"SELECT COUNT(*) {entries}", versions),
                 "total_size_mb": (
-                    "SELECT ROUND(SUM(data_size)::numeric / 1024 / 1024, 2) FROM cache_entries WHERE data_size IS NOT NULL",
-                    {},
+                    f"SELECT ROUND(SUM(data_size)::numeric / 1024 / 1024, 2) {entries}",
+                    versions,
                 ),
                 "expired_entries": (
-                    "SELECT COUNT(*) FROM cache_entries WHERE expires_at < :now",
-                    {"now": now},
+                    f"SELECT COUNT(*) {entries} AND expires_at < :now",
+                    {**versions, "now": now},
                 ),
                 "entries_last_24h": (
-                    "SELECT COUNT(*) FROM cache_entries WHERE created_at > :since",
-                    {"since": now - timedelta(days=1)},
+                    f"SELECT COUNT(*) {entries} AND created_at > :since",
+                    {**versions, "since": now - timedelta(days=1)},
                 ),
                 "most_accessed": (
-                    "SELECT cache_key, namespace, access_count FROM cache_entries ORDER BY access_count DESC LIMIT 10",
-                    {},
+                    f"SELECT cache_key, namespace, access_count {entries} "
+                    "ORDER BY access_count DESC LIMIT 10",
+                    versions,
                 ),
                 "largest_entries": (
-                    "SELECT cache_key, namespace, data_size FROM cache_entries WHERE data_size IS NOT NULL ORDER BY data_size DESC LIMIT 10",
-                    {},
+                    f"SELECT cache_key, namespace, data_size {entries} "
+                    "AND data_size IS NOT NULL ORDER BY data_size DESC LIMIT 10",
+                    versions,
                 ),
             }
 

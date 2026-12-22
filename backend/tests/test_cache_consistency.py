@@ -92,6 +92,67 @@ async def test_set_in_flight_does_not_survive_an_invalidation(svc, ns, monkeypat
     assert await _other_process().get("k", ns, default="gone") == "gone"
 
 
+@pytest.mark.parametrize("how", ["delete", "namespace"])
+async def test_read_during_an_invalidation_leaves_nothing_in_memory(svc, ns, monkeypatch, how):
+    """It starts after the first memory drop and still finds the row: the second drop's job."""
+    await svc.set("k", "old", ns)
+    pause = _Pause(svc, monkeypatch, "DELETE FROM cache_entries", after=False)
+    clearing = svc.delete("k", ns) if how == "delete" else svc.clear_namespace(ns)
+    task = asyncio.create_task(clearing)
+    await pause.until_reached()
+    assert await svc.get("k", ns) == "old"
+    pause.go_on.set()
+    await task
+    assert await svc.get("k", ns, default="gone") == "gone"
+
+
+@pytest.mark.parametrize("finish_when", ["cleared", "before the delete", "after the delete"])
+async def test_value_computed_while_another_process_clears_is_not_cached(
+    svc, ns, monkeypatch, finish_when
+):
+    other = _other_process()
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow_old() -> str:
+        started.set()
+        await finish.wait()
+        return "old"
+
+    computing = asyncio.create_task(svc.get_or_set("k", slow_old, ns))
+    await started.wait()
+    if finish_when == "cleared":
+        await other.clear_namespace(ns)
+        finish.set()
+        assert await computing == "old"
+    else:
+        after = finish_when == "after the delete"
+        pause = _Pause(other, monkeypatch, "DELETE FROM cache_entries", after=after)
+        clearing = asyncio.create_task(other.clear_namespace(ns))
+        await pause.until_reached()
+        finish.set()
+        assert await computing == "old"
+        pause.go_on.set()
+        await clearing
+    for service in (svc, _other_process()):
+        assert await service.get("k", ns, default="gone") == "gone"
+
+
+async def test_an_earlier_clear_does_not_discard_new_values(svc, ns, test_engine):
+    await svc.set("k", "old", ns)
+    await svc.clear_namespace(ns)
+    with test_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE cache_entries SET last_accessed = NOW() - interval '1 minute' "
+                "WHERE cache_key = :ns"
+            ),
+            {"ns": ns},
+        )
+    fresh = _other_process()  # has not seen the clear yet
+    assert await fresh.set("k", "new", ns) is True
+    assert await _other_process().get("k", ns) == "new"
+
+
 async def test_value_computed_before_an_invalidation_is_returned_but_not_cached(svc, ns):
     started, finish = asyncio.Event(), asyncio.Event()
 
