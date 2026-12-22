@@ -5,8 +5,10 @@ from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 from httpx import AsyncClient, Response
+from pydantic import SecretStr
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -15,7 +17,7 @@ from app.core.exceptions import ResourceConflictError
 from app.core.security import create_access_token
 from app.models.expert_review import UserIdentity
 from app.models.user import User
-from app.services import user_invites
+from app.services import gene_curator_client, user_invites
 from app.services.gene_curator_client import GeneCuratorProvisionResult
 from tests.fixtures.auth import get_or_create_user
 
@@ -160,7 +162,9 @@ async def test_invited_reviewer_signs_in_through_the_provisioned_link(
     admin = _user(db_session, "link_admin", "admin")
     with patch(
         f"{CLIENT}.provision_scope_member",
-        return_value=GeneCuratorProvisionResult(status="provisioned", gc_user_id="gc-inv"),
+        return_value=GeneCuratorProvisionResult(
+            status="provisioned", gc_user_id="gc-inv", created=True
+        ),
     ):
         invited = await async_client.post(
             "/api/admin/reviews/invite",
@@ -241,15 +245,107 @@ async def test_link_needs_a_session_and_start_no_longer_takes_one(
 
 
 @pytest.mark.integration
-async def test_invitation_does_not_promote_an_unverified_gene_curator_account(
+@pytest.mark.parametrize("role", ["viewer", "curator", "admin"])
+async def test_provisioning_an_existing_account_does_not_let_it_sign_in(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session, role: str
+) -> None:
+    """Gene Curator picks an existing account by its self-declared ORCID or email."""
+    admin = _user(db_session, "link_padm", "admin")
+    target = _user(db_session, "link_ptarget", role)
+    with patch(
+        f"{CLIENT}.provision_scope_member",
+        return_value=GeneCuratorProvisionResult(status="linked_existing", gc_user_id="gc-mallory"),
+    ):
+        resp = await async_client.post(
+            f"/api/admin/reviews/users/{target.id}/provision-gene-curator",
+            headers=_bearer(admin),
+            json={"role": "reviewer"},
+        )
+    assert resp.json()["status"] == "link_required"
+    assert "link it from their profile" in resp.json()["detail"]
+    assert _linked_to(db_session, "gc-mallory") is None
+
+    query = await sign_in({"sub": "gc-mallory", "email": target.email})
+    assert "oauth_code" not in query
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("body", "created"),
+    [
+        ({"user_created": True}, True),
+        ({"created": True}, True),
+        ({"user_created": False, "created": True}, False),
+        ({}, False),
+    ],
+)
+def test_only_a_reported_creation_counts_as_a_new_account(
+    monkeypatch: pytest.MonkeyPatch, body: dict[str, bool], created: bool
+) -> None:
+    monkeypatch.setattr(settings, "GENE_CURATOR_SCOPE_ID", "scope")
+    monkeypatch.setattr(settings, "GENE_CURATOR_SERVICE_TOKEN", SecretStr("t"))
+    real_client = httpx.Client
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(201, json={"user_id": "gc-9", **body})
+    )
+    monkeypatch.setattr(
+        gene_curator_client.httpx, "Client", lambda **_: real_client(transport=transport)
+    )
+    result = gene_curator_client.provision_scope_member(
+        email="a@example.org", full_name=None, orcid=None, affiliation=None
+    )
+    assert (result.gc_user_id, result.created) == ("gc-9", created)
+
+
+@pytest.mark.integration
+async def test_verified_email_does_not_take_over_an_account_linked_to_someone_else(
     sign_in: Callback, db_session: Session
 ) -> None:
-    """Someone may have opened it under the invited expert's address."""
-    assert "oauth_code" in await sign_in({"sub": "gc-squat", "email": "expert@example.org"})
+    viewer = _user(db_session, "link_taken", "viewer")
+    assert "oauth_code" in await sign_in(
+        {"sub": "gc-first", "email": viewer.email, "email_verified": True}
+    )
+    query = await sign_in({"sub": "gc-second", "email": viewer.email, "email_verified": True})
+    assert "oauth_code" not in query
+    assert _linked_to(db_session, "gc-second") is None
+
+
+@pytest.mark.integration
+async def test_an_account_opened_on_an_unverified_email_is_never_promoted(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session
+) -> None:
+    """Someone may hold it under the expert's address, with a session that outlives any fix."""
+    admin = _user(db_session, "link_vadm", "admin")
+    opened = await sign_in({"sub": "gc-squat", "email": "expert@example.org"})
+    tokens = await async_client.post(
+        "/api/auth/oauth/exchange", json={"code": opened["oauth_code"][0]}
+    )
+    squatter = {"Authorization": f"Bearer {tokens.json()['access_token']}"}
     account = db_session.query(User).filter(User.email == "expert@example.org").one()
-    invite = {"email": account.email, "full_name": "Dr. Expert", "role": "reviewer"}
-    with pytest.raises(ResourceConflictError, match="unverified"):
+    account_id = account.id
+    invite = {"email": "expert@example.org", "full_name": "Dr. Expert", "role": "reviewer"}
+
+    # Unlinking would remove the mark that the address is unproven
+    unlinked = await async_client.delete(
+        "/api/auth/oauth/identities/gene_curator", headers=squatter
+    )
+    assert unlinked.status_code == 409
+
+    for change in ({"is_verified": True}, {"role": "reviewer"}, {"role": "admin"}):
+        resp = await async_client.put(
+            f"/api/auth/users/{account_id}", json=change, headers=_bearer(admin)
+        )
+        assert resp.status_code == 409, change
+        assert "Delete that account" in resp.text
+    with pytest.raises(ResourceConflictError, match="Delete that account"):
         user_invites.create_or_update_invited_user(db_session, **invite)
-    account.is_verified = True
-    user, _, created = user_invites.create_or_update_invited_user(db_session, **invite)
-    assert (user.role, created) == ("reviewer", False)
+    db_session.refresh(account)
+    assert (account.role, account.is_verified) == ("viewer", False)
+
+    # The advice works: the new account belongs to whoever reads the invited address's mail
+    deleted = await async_client.delete(f"/api/auth/users/{account_id}", headers=_bearer(admin))
+    assert deleted.status_code == 200, deleted.text
+    user, invite_token, created = user_invites.create_or_update_invited_user(db_session, **invite)
+    assert (user.role, created) == ("reviewer", True)
+    assert invite_token
+    assert _linked_to(db_session, "gc-squat") is None

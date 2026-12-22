@@ -18,7 +18,7 @@ from sqlalchemy.orm import relationship, validates
 
 from app.models.base import Base, TimestampMixin
 
-# Roles that may review: the assignment pool and the reviewer endpoints use this one set
+# Roles that may review, lowest first: the assignment pool and the reviewer endpoints use this
 REVIEWER_ROLES = ("reviewer", "curator", "admin")
 
 

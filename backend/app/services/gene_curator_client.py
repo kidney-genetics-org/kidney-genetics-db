@@ -18,7 +18,8 @@ _TIMEOUT = 15.0
 class GeneCuratorProvisionResult:
     """Outcome of provisioning/inviting a KGDB user in Gene Curator."""
 
-    status: str  # not_configured | provisioned | linked_existing | already_member | error
+    # not_configured | provisioned | linked_existing | link_required | already_member | error
+    status: str
     gc_user_id: str | None = None
     created: bool = False
     setup_url: str | None = None
@@ -146,7 +147,8 @@ def provision_scope_member(
             )
             if resp.status_code in (200, 201):
                 body = resp.json()
-                created = bool(body.get("user_created", False))
+                # "user_created" or, as in the federation plan, "created"; without it, not created
+                created = body.get("user_created", body.get("created")) is True
                 return GeneCuratorProvisionResult(
                     status="provisioned" if created else "linked_existing",
                     gc_user_id=str(body.get("user_id")) if body.get("user_id") else None,

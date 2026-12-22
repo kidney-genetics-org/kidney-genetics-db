@@ -149,8 +149,8 @@ def _match_unlinked_account(
 ) -> User | None:
     """Return the account an unlinked Gene Curator login may take over, or None if none matches.
 
-    Only a verified email may select an account, and never one with a staff role. Anything else
-    that matches (an ORCID is self-declared on both sides) needs a KGDB sign-in and an explicit
+    Only a verified email may select an account, never one with a staff role or a Gene Curator
+    link of its own. Anything else that matches (an ORCID is self-declared on both sides) needs a KGDB sign-in and an explicit
     link, and must not create a second account for the same person either.
     """
     matches = (
@@ -172,6 +172,9 @@ def _match_unlinked_account(
         and user.email.lower() == email
         and user.role not in REVIEWER_ROLES
         and not user.is_admin
+        and not db.query(UserIdentity.id)
+        .filter(UserIdentity.user_id == user.id, UserIdentity.provider == "gene_curator")
+        .first()
     ):
         return user
     raise ValueError(_SIGN_IN_AND_LINK)
@@ -339,6 +342,12 @@ def unlink_my_identity(
     db: Session = Depends(get_db),
 ) -> Response:
     """Unlink an external identity from the signed-in user."""
+    if user_invites.opened_on_unverified_email(db, current_user):
+        # The link is this account's only sign-in, and the mark of its unproven address
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This account was opened through Gene Curator, so the link cannot be removed",
+        )
     deleted = (
         db.query(UserIdentity)
         .filter(UserIdentity.user_id == current_user.id, UserIdentity.provider == provider)

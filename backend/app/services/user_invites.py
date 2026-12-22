@@ -2,6 +2,7 @@
 
 import re
 import secrets
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,29 @@ def unique_username(db: Session, email: str, fallback: str = "curator") -> str:
         n += 1
         name = f"{base}{n}"
     return name
+
+
+def opened_on_unverified_email(db: Session, user: User) -> bool:
+    """True for an account a Gene Curator sign-in opened without proving the email address."""
+    return not user.is_verified and (
+        db.query(UserIdentity.id).filter(UserIdentity.user_id == user.id).first() is not None
+    )
+
+
+def refuse_unproven_account(db: Session, user: User) -> None:
+    """Refuse to vouch for or promote an account somebody else may hold.
+
+    Dropping its identity would not be enough: the holder's open session would get the new role
+    and could link again. A new account, whose password link goes to the address, is safe.
+    """
+    if opened_on_unverified_email(db, user):
+        raise ResourceConflictError(
+            "User",
+            f"{user.email} belongs to an account opened through Gene Curator without a verified "
+            "email address, so it may not be this person's. Delete that account (or, if other "
+            "records refer to it, deactivate it and change its email address), then invite the "
+            "person again",
+        )
 
 
 def create_or_update_invited_user(
@@ -71,16 +95,7 @@ def create_or_update_invited_user(
 
     # Never downgrade an existing admin or curator when inviting as reviewer.
     if user.role == "viewer" and role in ("curator", "reviewer"):
-        # A Gene Curator sign-in without a verified email opened this account: whoever did so
-        # never proved the address, so the invitation could promote someone else.
-        if not user.is_verified and (
-            db.query(UserIdentity.id).filter(UserIdentity.user_id == user.id).first()
-        ):
-            raise ResourceConflictError(
-                "User",
-                f"{user.email} already has an account with an unverified email address; confirm "
-                "who owns it and mark it verified in user management, then invite again",
-            )
+        refuse_unproven_account(db, user)
         user.role = role
     if full_name and not user.full_name:
         user.full_name = full_name
@@ -102,7 +117,11 @@ def invite_to_gene_curator(
     role: str = "reviewer",
     auto_accept: bool = True,
 ) -> "GeneCuratorProvisionResult":
-    """Provision or link a Gene Curator account for ``user`` and record ``user_identities``."""
+    """Provision a Gene Curator account for ``user``; a new one may sign in to KGDB at once.
+
+    An account that existed before was found by its self-declared ORCID or email, so it may be
+    somebody else's: its owner links it from the KGDB profile instead (status ``link_required``).
+    """
     from app.services import gene_curator_client
 
     result = gene_curator_client.provision_scope_member(
@@ -113,24 +132,38 @@ def invite_to_gene_curator(
         role=role,
         auto_accept=auto_accept,
     )
-    if result.gc_user_id:
-        existing = (
-            db.query(UserIdentity)
-            .filter(
-                UserIdentity.provider == "gene_curator",
-                UserIdentity.subject == result.gc_user_id,
-            )
-            .first()
+    if not result.gc_user_id:
+        return result
+    linked_user_id = (
+        db.query(UserIdentity.user_id)
+        .filter(
+            UserIdentity.provider == "gene_curator",
+            UserIdentity.subject == result.gc_user_id,
         )
-        if existing is None:
-            db.add(
-                UserIdentity(
-                    user_id=user.id,
-                    provider="gene_curator",
-                    subject=result.gc_user_id,
-                    email=user.email,
-                    external_metadata={"role": role, "status": result.status},
-                )
-            )
-            db.flush()
+        .scalar()
+    )
+    if linked_user_id == user.id:
+        return result
+    if linked_user_id is not None or not result.created:
+        detail = (
+            "Gene Curator added an existing account with this email address or ORCID to the scope; "
+            "check there that it is this person's. "
+        )
+        detail += (
+            "It is linked to another KGDB account."
+            if linked_user_id is not None
+            else "It is not linked to KGDB yet: they sign in to KGDB with their password and link "
+            "it from their profile."
+        )
+        return replace(result, status="link_required", detail=detail)
+    db.add(
+        UserIdentity(
+            user_id=user.id,
+            provider="gene_curator",
+            subject=result.gc_user_id,
+            email=user.email,
+            external_metadata={"role": role, "status": result.status},
+        )
+    )
+    db.flush()
     return result

@@ -32,7 +32,7 @@ from app.core.security import (
     verify_password,
     verify_token,
 )
-from app.models.user import User
+from app.models.user import REVIEWER_ROLES, User
 from app.schemas.auth import (
     PasswordChange,
     PasswordReset,
@@ -44,6 +44,7 @@ from app.schemas.auth import (
     UserUpdate,
 )
 from app.services.settings_service import runtime_int
+from app.services.user_invites import refuse_unproven_account
 
 logger = get_logger(__name__)
 
@@ -658,6 +659,11 @@ async def update_user(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot deactivate your own account"
         )
+    ranks = ("viewer", *REVIEWER_ROLES)
+    old_rank = ranks.index(user.role) if user.role in ranks else 0
+    promoted = user_update.role in ranks and ranks.index(user_update.role) > old_rank
+    if promoted or (user_update.is_verified and not user.is_verified):
+        refuse_unproven_account(db, user)
     # A new role or a deactivation also ends the user's sessions; re-login picks it up (#374)
     if (user_update.role not in (None, user.role)) or (
         user_update.is_active not in (None, user.is_active)
