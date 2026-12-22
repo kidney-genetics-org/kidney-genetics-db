@@ -7,6 +7,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import BackupCreateDialog from '@/components/admin/backups/BackupCreateDialog.vue'
 import BackupRestoreDialog from '@/components/admin/backups/BackupRestoreDialog.vue'
+import SettingEditDialog from '@/components/admin/settings/SettingEditDialog.vue'
 
 vi.stubGlobal(
   'ResizeObserver',
@@ -59,5 +60,36 @@ describe('admin form switches', () => {
       createSafetyBackup: false,
       runAnalyze: true
     })
+  })
+  it('setting edit starts from a boolean value and submits the toggled one', async () => {
+    const setting = { key: 'features.auto_update', value: true, value_type: 'boolean' }
+    wrapper = mount(SettingEditDialog, {
+      props: { modelValue: true, setting },
+      attachTo: document.body
+    })
+    await flushPromises()
+    const toggle = document.getElementById('setting-features.auto_update')!
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    toggle.click()
+    await flushPromises()
+    clickButton('Save Changes')
+
+    expect(wrapper.emitted('save')![0][0]).toEqual({ value: false, reason: '' })
+  })
+
+  it('setting edit drops unsaved input when it is closed and opened again', async () => {
+    const setting = { key: 'features.auto_update', value: true, value_type: 'boolean' }
+    wrapper = mount(SettingEditDialog, {
+      props: { modelValue: true, setting },
+      attachTo: document.body
+    })
+    await flushPromises()
+    document.getElementById('setting-features.auto_update')!.click()
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    expect(
+      document.getElementById('setting-features.auto_update')!.getAttribute('aria-checked')
+    ).toBe('true')
   })
 })
