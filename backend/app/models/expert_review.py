@@ -19,7 +19,9 @@ from sqlalchemy.sql import func, text
 from app.models.base import Base
 from app.models.gene_disease_association import CLINICAL_GROUPS
 
-ASSIGNMENT_STATES = ("assigned", "completed", "declined")
+# withdrawn: closed without the reviewer's decision (freed by an admin, or the gene's records
+# left the review another way); unlike declined, the same reviewer may get the gene again
+ASSIGNMENT_STATES = ("assigned", "completed", "declined", "withdrawn")
 REVIEW_DECISIONS = ("release", "release_minor_edits", "do_not_release", "outside_expertise")
 REVIEW_CHECK_KEYS = (
     "entity",
@@ -55,7 +57,7 @@ class ReviewAssignment(Base):
     id = Column(BigInteger, primary_key=True)
     batch_number = Column(Integer, nullable=False)
     clinical_group = Column(String(32), nullable=False)
-    reviewer_id = Column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
+    reviewer_id = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     gene_id = Column(BigInteger, ForeignKey("genes.id"), nullable=False, index=True)
     state = Column(String(20), nullable=False, server_default="assigned")
     assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

@@ -9,21 +9,58 @@ Set USE_ARQ_WORKER=true in environment to use ARQ mode.
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import get_db, get_db_context
+from app.core.events import event_bus
 from app.core.exceptions import ResourceConflictError
-from app.core.logging import get_logger
-from app.core.task_decorator import TaskMixin
+from app.core.logging import get_database_logger, get_logger
+from app.core.progress_tracker import progress_event_type
+from app.core.task_decorator import TaskMixin, is_paused, task_method_name
 from app.models.progress import DataSourceProgress, SourceStatus
 
 if TYPE_CHECKING:
     from app.core.pipeline_orchestrator import PipelineOrchestrator
 
 logger = get_logger(__name__)
+
+ARQ_POLL_SECONDS = 2.0
+# For the whole of shutdown(): with uvicorn's 30 s drain it has to fit the 40 s that
+# docker-compose allows before SIGKILL. The last part is kept for writing queued logs.
+SHUTDOWN_TIMEOUT_SECONDS = 8.0
+LOG_FLUSH_SECONDS = 2.0
+
+
+def _progress_snapshot(source_name: str) -> dict[str, Any] | None:
+    """The source's progress row as sent to WebSocket clients."""
+    with get_db_context() as db:
+        progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+        return progress.to_dict() if progress else None
+
+
+def _record_job_failure(source_name: str, error: str) -> None:
+    """Mark a source failed whose worker job ended without recording that itself."""
+    with get_db_context() as db:
+        progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+        if progress and progress.status != SourceStatus.failed:
+            progress.status = SourceStatus.failed
+            progress.error_message = error
+            progress.current_operation = f"Failed: {error[:100]}"
+            progress.completed_at = datetime.now(timezone.utc)
+            progress.estimated_completion = None
+
+
+def _drop_in_process_caches() -> None:
+    """Forget cached data that a worker job made stale; the worker cleared only the shared layer."""
+    from app.core.cache_service import get_cache_service
+    from app.services.network_analysis_service import network_service
+
+    network_service.clear_cache()
+    get_cache_service()._drop_from_memory()
 
 
 class BackgroundTaskManager(TaskMixin):
@@ -32,13 +69,24 @@ class BackgroundTaskManager(TaskMixin):
     def __init__(self) -> None:
         self.running_tasks: dict[str, asyncio.Task[Any]] = {}
         self.executor = ThreadPoolExecutor(max_workers=4)
-        self.broadcast_callback: Callable[..., Any] | None = None
         self.orchestrator: PipelineOrchestrator | None = None
         self._shutdown = False
+        # Helper tasks (auto-start, orchestrator notices, ARQ followers): the loop itself keeps
+        # only weak references
+        self._background: set[asyncio.Task[Any]] = set()
+        self._followed_jobs: set[str] = set()
+        self._arq_enqueue_lock = asyncio.Lock()
 
-    def set_broadcast_callback(self, callback: Callable[..., Any]) -> None:
-        """Set the callback for broadcasting updates"""
-        self.broadcast_callback = callback
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+        """Run a helper coroutine in the background until shutdown."""
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    def _notify_orchestrator(self, source_name: str, success: bool) -> None:
+        """Report a finished source; not during shutdown, which must not start annotations."""
+        if self.orchestrator is not None and not self._shutdown:
+            self._spawn(self.orchestrator.on_source_completed(source_name, success=success))
 
     async def start_auto_updates(self) -> None:
         """Start automatic updates for all sources marked with auto_update=true"""
@@ -51,20 +99,34 @@ class BackgroundTaskManager(TaskMixin):
 
             for progress in all_progress:
                 metadata = progress.progress_metadata or {}
-                if metadata.get("auto_update", False):
-                    # Check if source needs updating based on its status
-                    if progress.status in [SourceStatus.idle, SourceStatus.failed]:
-                        logger.sync_info(
-                            "Starting auto-update for source", source_name=progress.source_name
-                        )
-                        asyncio.create_task(self.run_source(progress.source_name))
-                    elif progress.status == SourceStatus.paused:
-                        logger.sync_info(
-                            "Resuming paused update for source", source_name=progress.source_name
-                        )
-                        asyncio.create_task(self.run_source(progress.source_name, resume=True))
+                if metadata.get("auto_update", False) and progress.status in (
+                    SourceStatus.idle,
+                    SourceStatus.failed,
+                    SourceStatus.paused,
+                ):
+                    resume = progress.status == SourceStatus.paused
+                    # A checkpoint names the mode of the run it belongs to (PubTator)
+                    mode = metadata.get("mode") or "smart"
+                    logger.sync_info(
+                        "Resuming paused update for source"
+                        if resume
+                        else "Starting auto-update for source",
+                        source_name=progress.source_name,
+                        mode=mode,
+                    )
+                    self._spawn(self._auto_start(progress.source_name, resume, mode))
         finally:
             db.close()
+
+    async def _auto_start(self, source_name: str, resume: bool, mode: str) -> None:
+        """Start one source; a source that cannot start must not stall the pipeline."""
+        try:
+            await self.run_source(source_name, resume=resume, mode=mode)
+        except ResourceConflictError:
+            pass  # already running; that run reports its own completion
+        except Exception as e:
+            logger.sync_error("Could not start source", source_name=source_name, error=e)
+            self._notify_orchestrator(source_name, success=False)
 
     async def run_source(
         self, source_name: str, resume: bool = False, mode: str = "smart"
@@ -101,7 +163,7 @@ class BackgroundTaskManager(TaskMixin):
 
     async def _run_source_arq(
         self, source_name: str, resume: bool = False, mode: str = "smart"
-    ) -> str:
+    ) -> str | None:
         """
         Enqueue source update to ARQ worker.
 
@@ -111,29 +173,98 @@ class BackgroundTaskManager(TaskMixin):
             mode: Update mode
 
         Returns:
-            Job ID from ARQ
+            Job ID from ARQ, None if there is no task for the source
         """
-        from app.core.arq_client import enqueue_pipeline_job, is_job_running
+        from app.core.arq_client import enqueue_pipeline_job, get_active_jobs
 
-        # Check if already running in ARQ
-        if await is_job_running(source_name):
+        method_name = task_method_name(source_name)
+        if not hasattr(self, method_name):
+            logger.sync_error(
+                "No task method found for source", source_name=source_name, method_name=method_name
+            )
+            return None
+
+        # The check and the enqueue belong together, or two triggers enqueue two jobs
+        async with self._arq_enqueue_lock:
+            active_job_id = (await get_active_jobs()).get(source_name)
+            job_id = active_job_id or await enqueue_pipeline_job(source_name, mode, resume)
+            self.follow_arq_job(source_name, job_id)
+
+        if active_job_id:
             logger.sync_warning(
                 "Source is already queued or running in ARQ",
                 source_name=source_name,
+                job_id=job_id,
             )
             raise ResourceConflictError("Data source", f"{source_name} is already running")
 
-        job_id = await enqueue_pipeline_job(source_name, mode, resume)
-
-        logger.sync_info(
-            "Source update enqueued to ARQ",
-            source_name=source_name,
-            job_id=job_id,
-            mode=mode,
-            resume=resume,
-        )
-
+        if self.orchestrator is not None:
+            self.orchestrator.on_source_started(source_name)
         return job_id
+
+    def follow_arq_job(self, source_name: str, job_id: str) -> None:
+        """Do in this process what a worker job needs here; a no-op when already followed."""
+        if job_id not in self._followed_jobs:
+            self._followed_jobs.add(job_id)
+            self._spawn(self._follow_arq_job(source_name, job_id))
+
+    async def _follow_arq_job(self, source_name: str, job_id: str) -> None:
+        """
+        Follow a worker job to its end.
+
+        Forwards its progress to the WebSocket clients. When it has ended (after all
+        retries), drops the in-process caches and tells the pipeline orchestrator.
+        """
+        from app.core.arq_client import get_job_outcome
+
+        sent: dict[str, Any] | None = None
+        reachable = True
+
+        async def send_progress() -> None:
+            nonlocal sent
+            progress = await asyncio.to_thread(_progress_snapshot, source_name)
+            if progress and progress != sent:
+                sent = progress
+                await event_bus.publish(progress_event_type(progress["status"]), progress)
+
+        try:
+            sent = await asyncio.to_thread(_progress_snapshot, source_name)
+        except Exception as e:
+            logger.sync_warning("Cannot read job progress", source_name=source_name, error=str(e))
+
+        while True:
+            await asyncio.sleep(ARQ_POLL_SECONDS)
+            try:
+                # The outcome first: progress read after it is the final one
+                outcome = await get_job_outcome(job_id)
+                if outcome and not outcome.success:
+                    await asyncio.to_thread(
+                        _record_job_failure, source_name, outcome.error or "Worker job failed"
+                    )
+                await send_progress()
+                reachable = True
+            except Exception as e:  # Redis or database away: the job may well be alive
+                if reachable:
+                    logger.sync_warning(
+                        "Cannot follow worker job, will keep trying",
+                        source_name=source_name,
+                        job_id=job_id,
+                        error=str(e),
+                    )
+                reachable = False
+                continue
+            if outcome:
+                break
+
+        self._followed_jobs.discard(job_id)
+        logger.sync_info(
+            "Worker job ended", source_name=source_name, job_id=job_id, **outcome._asdict()
+        )
+        try:
+            await asyncio.to_thread(_drop_in_process_caches)
+        finally:
+            if not outcome.paused:  # a paused source is neither done nor failed
+                self._notify_orchestrator(source_name, success=outcome.success)
 
     async def _run_source_in_process(
         self, source_name: str, resume: bool = False, mode: str = "smart"
@@ -156,7 +287,7 @@ class BackgroundTaskManager(TaskMixin):
             raise ResourceConflictError("Data source", f"{source_name} is already running")
 
         # Dynamic task dispatch
-        method_name = f"_run_{source_name.lower().replace('_', '_')}"
+        method_name = task_method_name(source_name)
         logger.sync_info(
             "Looking for task method",
             method_name=method_name,
@@ -204,20 +335,15 @@ class BackgroundTaskManager(TaskMixin):
                         "Task cancelled",
                         source_name=_source,
                     )
-                    if self.orchestrator is not None:
-                        try:
-                            asyncio.create_task(
-                                self.orchestrator.on_source_completed(_source, success=False)
-                            )
-                        except RuntimeError:
-                            # Event loop may be closed during shutdown
-                            logger.sync_warning(
-                                "Cannot notify orchestrator — event loop closed",
-                                source_name=_source,
-                            )
+                    self._notify_orchestrator(_source, success=False)
                     return
 
                 exc = t.exception()
+                if exc is None and is_paused(t.result()):
+                    # Neither done nor failed: the pipeline waits until it has been resumed
+                    logger.sync_info("Task paused", source_name=_source)
+                    return
+
                 success = exc is None
                 logger.sync_info(
                     "Task completed",
@@ -226,20 +352,11 @@ class BackgroundTaskManager(TaskMixin):
                     success=success,
                     exception=str(exc) if exc else None,
                 )
-                # Notify orchestrator if present
-                if self.orchestrator is not None:
-                    try:
-                        asyncio.create_task(
-                            self.orchestrator.on_source_completed(_source, success=success)
-                        )
-                    except RuntimeError:
-                        # Event loop may be closed during shutdown
-                        logger.sync_warning(
-                            "Cannot notify orchestrator — event loop closed",
-                            source_name=_source,
-                        )
+                self._notify_orchestrator(_source, success=success)
 
             task.add_done_callback(_on_task_done)
+            if self.orchestrator is not None:
+                self.orchestrator.on_source_started(source_name)
 
         except Exception as e:
             logger.sync_error("Exception creating/storing task", error=e, source_name=source_name)
@@ -252,47 +369,45 @@ class BackgroundTaskManager(TaskMixin):
             )
             raise
 
-    def cancel_task(self, source_name: str) -> bool:
-        """
-        Cancel a running task for a specific source
-
-        Args:
-            source_name: Name of the source to cancel
-
-        Returns:
-            True if task was cancelled, False if no task was running
-        """
-        if source_name in self.running_tasks:
-            task = self.running_tasks[source_name]
-            if not task.done():
-                logger.sync_info(f"Cancelling task for {source_name}")
-                task.cancel()
-                # Remove from running tasks
-                del self.running_tasks[source_name]
-                return True
-            elif task.done():
-                # Clean up completed task
-                del self.running_tasks[source_name]
-        return False
-
     async def shutdown(self) -> None:
-        """Gracefully shutdown all running tasks"""
+        """Stop all tasks within SHUTDOWN_TIMEOUT_SECONDS, without blocking the event loop"""
         logger.sync_info("Shutting down background tasks...")
         self._shutdown = True
+        loop = asyncio.get_running_loop()
+        end = loop.time() + SHUTDOWN_TIMEOUT_SECONDS
 
-        # Cancel all running tasks
-        for source_name, task in self.running_tasks.items():
-            if not task.done():
-                logger.sync_info("Cancelling task", source_name=source_name)
-                task.cancel()
+        def time_left() -> float:
+            return max(end - LOG_FLUSH_SECONDS - loop.time(), 0.0)
 
-        # Wait for all tasks to complete
-        if self.running_tasks:
-            await asyncio.gather(*self.running_tasks.values(), return_exceptions=True)
+        # Cancel everything first, so that all of it stops during the same wait
+        tasks = {*self.running_tasks.values(), *self._background}
+        for task in tasks:
+            task.cancel()
+        if self.orchestrator is not None:
+            await self.orchestrator.shutdown(timeout=time_left())
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=time_left())
+            if pending:
+                logger.sync_warning("Tasks did not stop in time", count=len(pending))
 
-        # Shutdown executor
-        self.executor.shutdown(wait=True)
+        # A running aggregation cannot be interrupted; wait for it off the loop, not forever
+        # (the interpreter still joins the thread at exit)
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self.executor.shutdown, cancel_futures=True),
+                timeout=max(time_left(), 0.1),
+            )
+        except TimeoutError:
+            logger.sync_warning("Executor work still running at shutdown")
+
+        if settings.USE_ARQ_WORKER:
+            from app.core.arq_client import close_arq_pool
+
+            await close_arq_pool()
+
         logger.sync_info("Background tasks shutdown complete")
+        # uvicorn re-raises SIGTERM after this, which skips the atexit flush
+        await asyncio.to_thread(get_database_logger().flush, max(end - loop.time(), 0.1))
 
 
 # Global task manager instance

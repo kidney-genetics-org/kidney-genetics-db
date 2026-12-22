@@ -1,5 +1,6 @@
 """#295: a completed checkpoint must not leak into the next fresh update."""
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -76,3 +77,25 @@ async def test_successful_run_clears_consumed_checkpoint(db_session):
 
     assert row.status == SourceStatus.completed
     assert not row.progress_metadata
+
+
+@pytest.mark.asyncio
+async def test_interrupted_fresh_update_does_not_resume_an_older_run(db_session):
+    """Stopped during HGNC, before its first checkpoint, the new run has nothing to resume."""
+    row = _progress(db_session, SourceStatus.paused, CHECKPOINT)
+    pipeline = AnnotationPipeline(db_session)
+    stopped = AsyncMock(side_effect=asyncio.CancelledError)
+    with (
+        patch.object(pipeline, "_get_sources_to_update", AsyncMock(return_value=["hgnc", "gtex"])),
+        patch.object(pipeline, "_get_genes_to_update", AsyncMock(return_value=[MagicMock(id=11)])),
+        patch.object(pipeline, "_update_source_with_session", stopped),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await pipeline.run_update(strategy=UpdateStrategy.FULL)
+    _progress(db_session, SourceStatus.paused, row.progress_metadata)  # as a restart leaves it
+
+    # The rerun of an interrupted worker job always asks to resume
+    requested_sources, requested_genes = await _run(db_session, resume=True)
+
+    assert requested_sources is None
+    assert requested_genes is None

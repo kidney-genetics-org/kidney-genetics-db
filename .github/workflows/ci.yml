@@ -26,6 +26,13 @@ on:
       - '.github/workflows/trivy-security-scan.yml'
       - '.github/workflows/security.yml'
   workflow_dispatch:
+  # cd.yml runs this before it publishes images
+  workflow_call:
+    inputs:
+      run_all:
+        description: 'Run every job, whatever changed'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,6 +55,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       mcp: ${{ steps.filter.outputs.mcp }}
+      scrapers: ${{ steps.filter.outputs.scrapers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,16 +63,27 @@ jobs:
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
+        # A tag has no useful base to compare with; run_all makes the result irrelevant
+        if: ${{ !inputs.run_all }}
         with:
           filters: |
             backend:
               - 'backend/**'
+              - 'postgres/**'
+              - 'docker-compose*.yml'
+              - 'Makefile'
+              - 'mcp/contract/**'
+              - '.github/scripts/**'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
               - '.github/workflows/ci.yml'
             mcp:
               - 'mcp/**'
+              - 'Makefile'
+              - '.github/workflows/ci.yml'
+            scrapers:
+              - 'scrapers/literature/**'
               - 'Makefile'
               - '.github/workflows/ci.yml'
 
@@ -75,9 +94,14 @@ jobs:
   backend-ci:
     name: Backend CI
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true'
+    if: github.event_name == 'workflow_dispatch' || inputs.run_all || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql://kidney_user:kidney_pass@localhost:5432/kidney_genetics_test
+      JWT_SECRET_KEY: ${{ secrets.TEST_JWT_SECRET_KEY || 'test-jwt-secret-key-minimum-32-characters-long' }}
+      ADMIN_PASSWORD: ${{ secrets.TEST_ADMIN_PASSWORD || 'TestAdmin!2024Secure' }}
+      POSTGRES_PASSWORD: ${{ secrets.TEST_POSTGRES_PASSWORD || 'kidney_pass' }}
 
     services:
       postgres:
@@ -133,26 +157,38 @@ jobs:
       # Database setup
       - name: Run database migrations
         working-directory: backend
-        env:
-          DATABASE_URL: postgresql://kidney_user:kidney_pass@localhost:5432/kidney_genetics_test
-          JWT_SECRET_KEY: ${{ secrets.TEST_JWT_SECRET_KEY || 'test-jwt-secret-key-minimum-32-characters-long' }}
-          ADMIN_PASSWORD: ${{ secrets.TEST_ADMIN_PASSWORD || 'TestAdmin!2024Secure' }}
-          POSTGRES_PASSWORD: ${{ secrets.TEST_POSTGRES_PASSWORD || 'kidney_pass' }}
         run: uv run alembic upgrade head
+
+      # Fails when a model changed without a migration
+      - name: Compare models with migrations (alembic check)
+        working-directory: backend
+        run: uv run alembic check
+
+      # The backup and restore tests skip without a client of the server's major version, and
+      # the runner image ships an older one.
+      - name: Install the PostgreSQL 17 client
+        run: |
+          key=/usr/share/keyrings/apt.postgresql.org.asc
+          sudo curl -fsSL --retry 3 -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
 
       # Tests - matches `make test`
       - name: Run tests (pytest)
         working-directory: backend
         env:
-          DATABASE_URL: postgresql://kidney_user:kidney_pass@localhost:5432/kidney_genetics_test
-          JWT_SECRET_KEY: ${{ secrets.TEST_JWT_SECRET_KEY || 'test-jwt-secret-key-minimum-32-characters-long' }}
-          ADMIN_PASSWORD: ${{ secrets.TEST_ADMIN_PASSWORD || 'TestAdmin!2024Secure' }}
-          POSTGRES_PASSWORD: ${{ secrets.TEST_POSTGRES_PASSWORD || 'kidney_pass' }}
           TEST_DATABASE_URL: postgresql://kidney_user:kidney_pass@localhost:5432/kidney_genetics_test
           TESTING: "true"
         # Timeout after 10 minutes to prevent hanging
         timeout-minutes: 10
         run: uv run pytest tests/ -v --cov=app --cov-report=xml --cov-report=term-missing --timeout=300
+
+      # mcp-ci only compares generated code with the committed snapshot
+      - name: Check the MCP contract against the live OpenAPI document
+        run: make contract-check-live
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -163,13 +199,45 @@ jobs:
           fail_ci_if_error: false
 
   # =============================================================================
+  # Backend image - the tests above run on Python 3.13 without the image, production on 3.14
+  # =============================================================================
+  backend-image:
+    name: Backend Image
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || inputs.run_all || needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./backend
+          push: false
+          load: true
+          tags: kgdb-backend:ci
+          # Written by trivy-security-scan.yml and cd.yml
+          cache-from: type=gha,scope=backend
+
+      - name: Start the image with PostgreSQL
+        run: .github/scripts/smoke-backend-image.sh kgdb-backend:ci
+
+  # =============================================================================
   # Frontend CI - Vue.js/Vite
   # Matches: make ci-frontend
   # =============================================================================
   frontend-ci:
     name: Frontend CI
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
+    if: github.event_name == 'workflow_dispatch' || inputs.run_all || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -204,12 +272,21 @@ jobs:
         working-directory: frontend
         run: npm run format:check
 
+      - name: Type check (vue-tsc)
+        working-directory: frontend
+        run: npm run typecheck
+
       # Build - matches npm run build
       - name: Build frontend
         working-directory: frontend
         run: npm run build
         env:
           VITE_API_BASE_URL: ""
+
+      # Title, canonical URL and JSON-LD of the prerendered pages in dist
+      - name: Check prerendered pages
+        working-directory: frontend
+        run: npm run check:prerender
 
       # Build-time .html.gz/.br predate vite-ssg prerendering; nginx gzip_static would serve them (#312)
       - name: Guard against precompressed HTML
@@ -240,7 +317,7 @@ jobs:
   mcp-ci:
     name: MCP CI
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.mcp == 'true'
+    if: github.event_name == 'workflow_dispatch' || inputs.run_all || needs.changes.outputs.mcp == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -272,11 +349,37 @@ jobs:
           uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/mcp-requirements.txt" --disable-pip --require-hashes --progress-spinner off
 
   # =============================================================================
+  # Scrapers CI. scrapers/diagnostics joins once it has a lockfile (AGENTS.md).
+  # =============================================================================
+  scrapers-ci:
+    name: Scrapers CI
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || inputs.run_all || needs.changes.outputs.scrapers == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: '3.13'
+          enable-cache: true
+          cache-dependency-glob: "scrapers/literature/uv.lock"
+
+      - name: Run scraper tests
+        run: make scrapers-test-literature
+
+  # =============================================================================
   # CI Summary - aggregates all results (skipped jobs are fine)
   # =============================================================================
   ci-summary:
     name: CI Summary
-    needs: [changes, backend-ci, frontend-ci, mcp-ci]
+    needs: [changes, backend-ci, backend-image, frontend-ci, mcp-ci, scrapers-ci]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -285,16 +388,20 @@ jobs:
         env:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
           BACKEND: ${{ needs.backend-ci.result }}
+          BACKEND_IMAGE: ${{ needs.backend-image.result }}
           FRONTEND: ${{ needs.frontend-ci.result }}
           MCP: ${{ needs.mcp-ci.result }}
+          SCRAPERS: ${{ needs.scrapers-ci.result }}
         run: |
           {
             echo "## CI Results Summary"
             echo "| Job | Result |"
             echo "|-----|--------|"
             echo "| Backend CI | $BACKEND |"
+            echo "| Backend Image | $BACKEND_IMAGE |"
             echo "| Frontend CI | $FRONTEND |"
             echo "| MCP CI | $MCP |"
+            echo "| Scrapers CI | $SCRAPERS |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$FAILED" == "true" ]]; then
             echo "::error::A CI job failed or was cancelled"

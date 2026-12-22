@@ -267,7 +267,6 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         Fetch a single page using CachedHttpClient with rate limiting.
 
         The client automatically handles:
-        - HTTP caching (Hishel)
         - Database fallback caching
         - Circuit breakers
         - Timeout handling

@@ -20,9 +20,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
-from slowapi.middleware import SlowAPIMiddleware
 from starlette.requests import Request as StarletteRequest
 
+from app.core.rate_limit import RateLimitMiddleware, ServiceTokenMiddleware
 from app.middleware.logging_middleware import LoggingMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 
@@ -464,13 +464,13 @@ class TestLoggingAndSystemLogsFixes:
             "amount": Decimal("4.50"),
         }
 
+        db_logger = DatabaseLogger()
         with patch("app.core.database.SessionLocal", factory):
-            await DatabaseLogger()._write_log_entry(
-                "INFO", "msg", "test", None, "req-1", extra, None, None, None
-            )
+            await db_logger.log("INFO", "msg", "test", request_id="req-1", extra_data=extra)
+            assert db_logger.flush(timeout=5)
 
         session.execute.assert_called_once()
-        params = session.execute.call_args.args[1]
+        (params,) = session.execute.call_args.args[1]
         assert "4.50" in params["context"]
 
     def test_client_log_context_size_capped_at_16kb(self) -> None:
@@ -535,15 +535,16 @@ class TestMiddlewareStackFixes:
 
         assert not hasattr(error_handling, "ErrorHandlingMiddleware")
 
-    def test_middleware_order_cors_security_logging_slowapi(self) -> None:
+    def test_middleware_order_cors_security_token_logging_rate_limit(self) -> None:
         from app.main import app
 
         classes = [m.cls for m in app.user_middleware]
         assert classes == [
             CORSMiddleware,
             SecurityHeadersMiddleware,
+            ServiceTokenMiddleware,
             LoggingMiddleware,
-            SlowAPIMiddleware,
+            RateLimitMiddleware,
         ]
 
 

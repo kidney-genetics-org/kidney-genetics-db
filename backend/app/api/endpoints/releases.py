@@ -5,14 +5,14 @@ Provides endpoints for managing CalVer versioned data releases.
 Supports creating releases, publishing immutable snapshots, and downloading exports.
 """
 
-from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import Integer, cast, func
 from sqlalchemy.orm import Session
 
+from app.api.endpoints.auth import get_current_user, oauth2_scheme_optional
 from app.core.database import get_db
 from app.core.dependencies import require_admin
 from app.core.exceptions import GeneNotFoundError
@@ -21,15 +21,31 @@ from app.core.logging import get_logger
 from app.models.data_release import DataRelease
 from app.models.user import User
 from app.schemas.releases import ReleaseList, ReleaseResponse, ReleaseUpdate
-from app.services.release_service import ReleaseService, ReleaseSnapshotError
+from app.services.release_service import (
+    ReleasePublishError,
+    ReleaseService,
+    ReleaseSnapshotError,
+    resolve_export_path,
+)
 
 logger = get_logger(__name__)
 router = APIRouter()
 
 
+async def _may_see_drafts(request: Request, db: Session = Depends(get_db)) -> bool:
+    """Admins see unpublished releases; anyone else, only published ones.
+
+    An expired token is a 401 as elsewhere, not an anonymous request: the client then refreshes
+    it instead of showing an admin a list without drafts.
+    """
+    token = await oauth2_scheme_optional(request)
+    return token is not None and (await get_current_user(token, db)).role == "admin"
+
+
 @router.get("/", response_model=ReleaseList)
 async def list_releases(
     db: Session = Depends(get_db),
+    may_see_drafts: bool = Depends(_may_see_drafts),
     status: str | None = Query(None, description="Filter by status (draft/published)"),
     limit: int = Query(100, ge=1, le=1000, description="Maximum results"),
     offset: int = Query(0, ge=0, description="Result offset"),
@@ -38,11 +54,13 @@ async def list_releases(
     List all data releases.
 
     Returns releases ordered by version (newest first).
-    Optionally filter by status.
+    Optionally filter by status. Only admins see unpublished releases.
     """
     await logger.info("Listing releases", status=status, limit=limit, offset=offset)
 
     query = db.query(DataRelease)
+    if not may_see_drafts:
+        query = query.filter(DataRelease.status == "published")
 
     if status:
         query = query.filter(DataRelease.status == status)
@@ -62,7 +80,11 @@ async def list_releases(
 
 
 @router.get("/{version}", response_model=ReleaseResponse)
-async def get_release(version: str, db: Session = Depends(get_db)) -> DataRelease:
+async def get_release(
+    version: str,
+    db: Session = Depends(get_db),
+    may_see_drafts: bool = Depends(_may_see_drafts),
+) -> DataRelease:
     """
     Get release metadata by version.
 
@@ -70,15 +92,15 @@ async def get_release(version: str, db: Session = Depends(get_db)) -> DataReleas
         version: CalVer version string (e.g., "2025.10")
 
     Returns:
-        Release metadata including export path, checksum, and citation info
+        Release metadata including checksum and citation info
 
     Raises:
-        404: Release not found
+        404: Release not found, or not published and the caller is not an admin
     """
     await logger.info("Getting release", version=version)
 
     release: DataRelease | None = db.query(DataRelease).filter_by(version=version).first()
-    if not release:
+    if not release or not (may_see_drafts or release.status == "published"):
         raise GeneNotFoundError(version)
 
     return release
@@ -90,6 +112,7 @@ async def get_release_genes(
     db: Session = Depends(get_db),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    may_see_drafts: bool = Depends(_may_see_drafts),
 ) -> dict[str, Any]:
     """
     Get genes from a specific release.
@@ -106,8 +129,8 @@ async def get_release_genes(
         Paginated list of genes from the release
 
     Raises:
-        404: Release not found
-        400: Release not published
+        404: Release not found, or not published and the caller is not an admin
+        422: Release not published
     """
     service = ReleaseService(db)
 
@@ -127,7 +150,7 @@ async def get_release_genes(
         await logger.error("Release snapshot unavailable", version=version, detail=str(e))
         raise HTTPException(status_code=500, detail="Release snapshot unavailable") from e
     except ValueError as e:
-        if "not found" in str(e):
+        if "not found" in str(e) or not may_see_drafts:
             raise GeneNotFoundError(version) from e
         else:
             raise DomainValidationError(reason=str(e)) from e
@@ -150,15 +173,16 @@ async def download_export(version: str, db: Session = Depends(get_db)) -> FileRe
     await logger.info("Downloading export", version=version)
 
     release = db.query(DataRelease).filter_by(version=version).first()
-    if not release:
+    if not release or release.status != "published":
         raise GeneNotFoundError(version)
 
-    if not release.export_file_path or not Path(release.export_file_path).is_file():
+    export_path = resolve_export_path(version, release.export_file_path)
+    if export_path is None or not export_path.is_file():
         raise GeneNotFoundError(version)
 
     headers = {"X-Checksum-SHA256": release.export_checksum} if release.export_checksum else None
     return FileResponse(
-        path=release.export_file_path,
+        path=export_path,
         media_type="application/json",
         filename=f"kidney-genetics-db_{version}.json",
         headers=headers,
@@ -209,8 +233,10 @@ async def publish_release(
     This operation:
     1. Exports current genes to an immutable JSON snapshot
     2. Calculates SHA256 checksum
-    3. Updates release record with metadata
-    Live gene rows are left unchanged.
+    3. Mints a DOI, if Zenodo is configured
+    4. Updates release record with metadata
+    Live gene rows are left unchanged. The status is "publishing" meanwhile; a release left in
+    that state by a crash can be published again after 30 minutes.
 
     Args:
         release_id: ID of release to publish
@@ -221,13 +247,17 @@ async def publish_release(
 
     Raises:
         404: Release not found
-        400: Release already published
+        409: Release is being published
+        422: Release already published
+        503: Publishing had to stop; the message says what to do
     """
     service = ReleaseService(db)
 
     try:
         release = await service.publish_release(release_id=release_id, user_id=current_user.id)
         return release
+    except ReleasePublishError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except ValueError as e:
         if "not found" in str(e):
             raise GeneNotFoundError(release_id) from e
@@ -259,7 +289,8 @@ async def update_release(
 
     Raises:
         404: Release not found
-        400: Release already published or version exists
+        409: Another request is changing the release
+        422: Release is not an editable draft or version exists
     """
     service = ReleaseService(db)
 
@@ -296,13 +327,17 @@ async def delete_release(
 
     Raises:
         404: Release not found
-        400: Release already published
+        409: Another request is changing the release
+        422: Release is not a draft without a DOI
+        503: The release may have a DOI; the message says what to do
     """
     service = ReleaseService(db)
 
     try:
         await service.delete_release(release_id=release_id)
         return {"message": f"Release {release_id} deleted successfully"}
+    except ReleasePublishError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except ValueError as e:
         if "not found" in str(e):
             raise GeneNotFoundError(release_id) from e

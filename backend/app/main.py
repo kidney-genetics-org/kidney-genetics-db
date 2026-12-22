@@ -8,12 +8,11 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
 from app.api.endpoints import (
@@ -59,8 +58,14 @@ from app.core.exceptions import (
 )
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.core.logging import configure_logging, get_logger
+from app.core.logging.database_logger import get_database_logger
 from app.core.logging.maintenance import setup_log_maintenance, shutdown_log_maintenance
-from app.core.rate_limit import limiter
+from app.core.rate_limit import (
+    RateLimitMiddleware,
+    ServiceTokenMiddleware,
+    enforce_default_limit,
+    limiter,
+)
 from app.core.startup import run_startup_tasks
 from app.middleware.error_handling import register_error_handlers
 from app.middleware.logging_middleware import LoggingMiddleware
@@ -100,14 +105,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Start event bus for WebSocket pub/sub pattern - REPLACES POLLING!
     logger.sync_info("Starting event bus for optimized WebSocket communication...")
     await event_bus.start()
-
-    logger.sync_info("Starting background task manager...")
-
-    # Set up broadcast callback for WebSocket updates (now uses event bus internally)
-    from app.api.endpoints.progress import get_connection_manager
-
-    manager = get_connection_manager()
-    task_manager.set_broadcast_callback(manager.broadcast)
 
     # Start annotation scheduler (cron-based maintenance updates; off with AUTO_UPDATE_ENABLED=false)
     logger.sync_info("Starting annotation scheduler...")
@@ -150,6 +147,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.sync_info("Closing cached HTTP client...")
     await close_cached_http_client()
 
+    # Last, so that the messages above are stored too. Short: uvicorn's drain and the task
+    # shutdown have used most of the container's 40 s stop grace
+    await asyncio.to_thread(get_database_logger().flush, 1)
+
 
 # Create FastAPI app
 app = FastAPI(
@@ -159,17 +160,19 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan,
+    dependencies=[Depends(enforce_default_limit)],
 )
 
 # Middleware stack (Starlette applies LIFO: last added is outermost):
 # Outermost -> Innermost:
-#   CORSMiddleware -> SecurityHeadersMiddleware -> LoggingMiddleware -> SlowAPIMiddleware
-# This ensures CORS + security headers appear on 429/500 responses and OPTIONS bypasses SlowAPI.
+#   CORS -> SecurityHeaders -> ServiceToken -> Logging -> RateLimit
+# This ensures CORS + security headers appear on 429/500 responses, and OPTIONS preflights are
+# answered before they are counted.
 
 # 1. Rate limiting (innermost)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.add_middleware(SlowAPIMiddleware)
+app.add_middleware(RateLimitMiddleware)
 
 # 2. Unified logging middleware
 app.add_middleware(
@@ -188,10 +191,13 @@ app.add_middleware(
     ],
 )
 
-# 3. Security headers
+# 3. MCP service token: verified and dropped before request headers are logged
+app.add_middleware(ServiceTokenMiddleware)
+
+# 4. Security headers
 app.add_middleware(SecurityHeadersMiddleware)
 
-# 4. CORS (outermost)
+# 5. CORS (outermost)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,

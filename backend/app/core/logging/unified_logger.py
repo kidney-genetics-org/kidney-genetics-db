@@ -75,41 +75,42 @@ class UnifiedLogger:
 
         return " | ".join(parts)
 
+    def _database_entry(
+        self,
+        level: str,
+        message: str,
+        error: str | Exception | None,
+        extra_data: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Arguments for the database logger, or None when the level is disabled."""
+        if not self._console_logger.isEnabledFor(getattr(logging, level.upper(), logging.INFO)):
+            return None
+
+        # Convert string errors to Exception for database logger
+        if isinstance(error, str):
+            error = Exception(error)
+        # Get current context and merge with extra data
+        context = self._get_current_context()
+        return {
+            "level": level,
+            "message": message,
+            "source": self.name,
+            "request_id": context.get("request_id"),
+            "extra_data": {**context, **(extra_data or {})},
+            "error": error if isinstance(error, Exception) else None,
+        }
+
     async def _log_to_database(
         self,
         level: str,
         message: str,
         error: str | Exception | None = None,
         extra_data: dict[str, Any] | None = None,
-        background_tasks: BackgroundTasks | None = None,
     ) -> None:
         """Log to database using the database logger."""
-        if not self._console_logger.isEnabledFor(getattr(logging, level.upper(), logging.INFO)):
-            return
-
-        # Get current context and merge with extra data
-        context = self._get_current_context()
-        combined_extra = {**context, **(extra_data or {})}
-
-        try:
-            # Convert string errors to Exception for database logger
-            exception_error: Exception | None = None
-            if isinstance(error, Exception):
-                exception_error = error
-            elif isinstance(error, str):
-                exception_error = Exception(error)
-
-            await self._database_logger.log(
-                level=level,
-                message=message,
-                source=self.name,
-                request_id=context.get("request_id"),
-                extra_data=combined_extra,
-                error=exception_error,
-            )
-        except Exception as e:
-            # Fallback to console logging if database logging fails
-            self._console_logger.error(f"Database logging failed: {e}. Original message: {message}")
+        entry = self._database_entry(level, message, error, extra_data)
+        if entry is not None:
+            await self._database_logger.log(**entry)
 
     def _log_to_console(
         self, level: str, message: str, extra_data: dict[str, Any] | None = None
@@ -197,13 +198,11 @@ class UnifiedLogger:
         # Log to database asynchronously
         if background_tasks:
             # Use background task for async processing
-            background_tasks.add_task(
-                self._log_to_database, level, message, error, extra_data, None
-            )
+            background_tasks.add_task(self._log_to_database, level, message, error, extra_data)
         else:
             # Direct async call
             try:
-                await self._log_to_database(level, message, error, extra_data, None)
+                await self._log_to_database(level, message, error, extra_data)
             except Exception as e:
                 # Don't let database logging failures break the application
                 self._console_logger.error(f"Async database logging failed: {e}")
@@ -246,8 +245,8 @@ class UnifiedLogger:
         """
         Synchronous logging method for non-async contexts.
 
-        This logs to console immediately and schedules database logging
-        to run in the background without blocking.
+        This logs to console immediately and queues the database entry, which a
+        background thread writes.
         """
         # Combine extra data and kwargs
         extra_data = {**(extra or {}), **kwargs}
@@ -255,20 +254,16 @@ class UnifiedLogger:
         # Log to console synchronously
         self._log_to_console(level, message, extra_data)
 
-        # Schedule database logging in background only when level is enabled
-        if not self._console_logger.isEnabledFor(getattr(logging, level.upper(), logging.INFO)):
-            return
-
         try:
-            # Check if we have an event loop running
-            loop = asyncio.get_running_loop()
-            task = loop.create_task(self._log_to_database(level, message, error, extra_data, None))
-            # Store task reference to prevent it from being garbage collected
-            task.add_done_callback(lambda t: None)  # Simple done callback
+            asyncio.get_running_loop()
         except RuntimeError:
             # No event loop running, log only to console
             # This can happen during application startup/shutdown
-            pass
+            return
+
+        entry = self._database_entry(level, message, error, extra_data)
+        if entry is not None:
+            self._database_logger.enqueue(**entry)
 
     def sync_debug(self, message: str, **kwargs: Any) -> None:
         """Synchronous debug logging."""

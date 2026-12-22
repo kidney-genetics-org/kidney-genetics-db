@@ -4,8 +4,6 @@ OPTIMIZED: Uses event bus for notifications instead of direct callbacks
 """
 
 import asyncio
-from collections.abc import Callable
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -19,21 +17,29 @@ from app.models.progress import DataSourceProgress, SourceStatus
 logger = get_logger(__name__)
 
 
+def progress_event_type(status: Any) -> str:
+    """Event bus type that announces a progress row with this status (member or value)."""
+    status = SourceStatus(status)
+    if status == SourceStatus.completed:
+        return EventTypes.TASK_COMPLETED
+    if status == SourceStatus.failed:
+        return EventTypes.TASK_FAILED
+    return EventTypes.PROGRESS_UPDATE
+
+
 class ProgressTracker:
     """Tracks and reports progress for data source updates"""
 
-    def __init__(self, db: Session, source_name: str, broadcast_callback: Callable | None = None):
+    def __init__(self, db: Session, source_name: str):
         """
         Initialize progress tracker
 
         Args:
             db: Database session
             source_name: Name of the data source
-            broadcast_callback: Optional callback for real-time updates
         """
         self.db = db
         self.source_name = source_name
-        self.broadcast_callback = broadcast_callback
         self.progress_record = self._get_or_create_progress()
         self._update_interval = 5.0  # Update database every 5 seconds
         self._last_update_time = datetime.now(timezone.utc)
@@ -93,19 +99,6 @@ class ProgressTracker:
         # At this point progress is guaranteed to be DataSourceProgress
         # (either found, created, or merged)
         return cast(DataSourceProgress, progress)
-
-    @contextmanager
-    def track_operation(self, operation_name: str) -> Any:
-        """Context manager for tracking an operation"""
-        self.start(operation_name)
-        try:
-            yield self
-        except Exception as e:
-            self.error(str(e))
-            raise
-        finally:
-            if self.progress_record.status == SourceStatus.running:
-                self.complete()
 
     def start(self, operation: str = "Starting update") -> None:
         """Start tracking progress. Idempotent — skips counter reset if already running."""
@@ -403,15 +396,7 @@ class ProgressTracker:
             # Publish to event bus instead of direct callback
             # This eliminates the need for complex async/sync handling
 
-            # Determine event type based on status
-            if status == SourceStatus.running:
-                event_type = EventTypes.PROGRESS_UPDATE
-            elif status == SourceStatus.completed:
-                event_type = EventTypes.TASK_COMPLETED
-            elif status == SourceStatus.failed:
-                event_type = EventTypes.TASK_FAILED
-            else:
-                event_type = EventTypes.PROGRESS_UPDATE
+            event_type = progress_event_type(status)
 
             # Try to publish event if in async context
             try:
@@ -437,20 +422,6 @@ class ProgressTracker:
             )
             self.db.rollback()
             raise  # Re-raise to see what's failing
-
-    async def _broadcast_update(self) -> None:
-        """Broadcast update via callback"""
-        try:
-            if self.broadcast_callback:
-                await self.broadcast_callback(
-                    {
-                        "type": "progress_update",
-                        "source": self.source_name,
-                        "data": self.progress_record.to_dict(),
-                    }
-                )
-        except Exception as e:
-            logger.sync_error("Failed to broadcast progress update", error=str(e))
 
     def get_current_operation(self) -> str | None:
         """Get the current operation being performed"""

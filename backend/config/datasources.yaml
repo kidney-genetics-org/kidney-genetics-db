@@ -33,13 +33,12 @@ datasources:
     requests_per_second: 3.0  # PubTator3 official limit - DO NOT exceed
     # Search configuration
     max_pages: null  # null = unlimited, process all pages
+    max_consecutive_failed_pages: 5  # Stop the run after this many failed pages in a row
     # Update modes configuration
     smart_update:
       max_pages: 500  # Stop after 500 pages max for smart updates
       duplicate_threshold: 0.9  # Stop at 90% duplicates
       consecutive_pages: 3  # Need 3 consecutive high-duplicate pages
-    full_update:
-      max_pages: null  # No limit (get all pages) for full updates
     min_publications: 1  # Minimum publications for gene inclusion (1 = include everything)
     min_publications_enabled: true  # Enable filtering for PubTator (threshold of 1 includes all)
     filter_after_complete: true  # Apply filter after all chunks processed
@@ -50,7 +49,6 @@ datasources:
     transaction_size: 1000  # Reduced from 5000 - more frequent commits
     # Cache settings
     cache_ttl: 604800  # 7 days - literature updates periodically
-    use_cache: true  # Enable caching of PubTator results
 
   ClinGen:
     display_name: ClinGen
@@ -63,7 +61,6 @@ datasources:
     api_url: https://search.clinicalgenome.org/api
     download_url: https://search.clinicalgenome.org/kb/gene-validity/download
     # Classification settings
-    min_classification: Limited  # Minimum classification level
     # Classification weights for evidence scoring
     classification_weights:
       Definitive: 1.0
@@ -87,9 +84,7 @@ datasources:
     # API settings
     api_url: https://search.thegencc.org/api/submissions
     download_url: https://thegencc.org/download/action/submissions-export-xlsx
-    excel_url: https://search.thegencc.org/download/action/submissions-export-csv
     # Filtering settings
-    confidence_categories: [definitive, strong, moderate]
     # Classification weights for evidence scoring
     classification_weights:
       Definitive: 1.0
@@ -117,14 +112,12 @@ datasources:
     kidney_root_term: HP:0010935  # Abnormality of the upper urinary tract
     # GenCC/ClinGen kidney filter (#438): pair has a term under this root + gene on a panel
     kidney_assertion_hpo_root: HP:0000077  # Abnormality of the kidney
-    kidney_root_terms: [HP:0000077, HP:0000079]  # Legacy - kept for compatibility
     kidney_terms:
       - HP:0010935  # Abnormality of upper urinary tract
       - HP:0000077  # Abnormality of the kidney
       - HP:0012210  # Abnormal renal morphology
       - HP:0000079  # Abnormality of the urinary system
     # Processing settings
-    min_gene_associations: 1  # Minimum associations for inclusion
     max_depth: 10  # Maximum depth for descendant traversal
     batch_size: 5  # Number of concurrent requests (with exponential backoff)
     request_delay: 0.2  # Small delay between batches (backoff handles rate limiting)

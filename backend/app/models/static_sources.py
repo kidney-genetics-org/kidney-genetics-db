@@ -25,7 +25,7 @@ class StaticSource(Base):
 
     __tablename__ = "static_sources"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     source_type = Column(String(50), nullable=False, index=True)
     source_name = Column(String(255), unique=True, nullable=False)
     display_name = Column(String(255), nullable=False)
@@ -53,7 +53,7 @@ class StaticSourceAudit(Base):
 
     __tablename__ = "static_source_audit"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     source_id = Column(
         BigInteger,
         ForeignKey("static_sources.id", ondelete="CASCADE"),
@@ -78,7 +78,7 @@ class StaticEvidenceUpload(Base):
 
     __tablename__ = "static_evidence_uploads"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     source_id = Column(
         BigInteger,
         ForeignKey("static_sources.id", ondelete="CASCADE"),

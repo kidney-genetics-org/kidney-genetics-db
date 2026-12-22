@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, get_thread_pool_executor
@@ -54,6 +54,12 @@ def _close_pipeline_session(db: Session) -> None:
 # phase; a row silent for _STALE_LOCK_MINUTES belongs to a crashed run (#359)
 _HEARTBEAT_SECONDS = 60
 _STALE_LOCK_MINUTES = 5
+
+# A source fails (and stays due) when more than this share of the genes it should have answered
+# for errored or lost the data they had. Healthy bulk runs lose a handful of renamed genes in
+# ~5k, far below 1%; an outage loses most. 10% separates the two with room on both sides, so a
+# few odd genes cannot keep a source due forever. Genes without data never count (#360).
+_MAX_FAILED_GENE_RATIO = 0.1
 
 
 def _heartbeat_age_minutes(progress: DataSourceProgress) -> float:
@@ -114,6 +120,8 @@ class AnnotationPipeline:
         self._finished: set[str] = set()
         self._started: dict[str, float] = {}  # monotonic start per running source
         self._expected: dict[str, float | None] = {}
+        # Only a run over every gene may advance a source's next_update; set by run_update
+        self._covers_all_genes = True
 
         # Register available annotation sources
         # These are class types that will be instantiated when needed
@@ -180,8 +188,11 @@ class AnnotationPipeline:
             task_id=task_id,
         )
 
+        # Read before the lock recovery: a crashed run's row stops being resumable there
+        checkpoint = await self._load_checkpoint() if resume else None
+
         # Recover from a crashed run's lock, but never start next to a live run (#359)
-        if self._recover_stale_lock():
+        if self._recover_stale_lock(keep_checkpoint=checkpoint is not None):
             return {
                 "status": "already_running",
                 "success": False,
@@ -192,9 +203,10 @@ class AnnotationPipeline:
 
         # Initialize progress tracking
         self.progress_tracker = ProgressTracker(self.db, self.source_name)
-
-        checkpoint = await self._load_checkpoint() if resume else None
-        if checkpoint:
+        if not checkpoint:
+            # Until this run saves its own checkpoint, a restart must not find an older run's
+            self.progress_tracker.progress_record.progress_metadata = {}
+        else:
             logger.sync_info(
                 "Resuming from checkpoint", strategy=strategy.value, checkpoint=checkpoint
             )
@@ -241,6 +253,12 @@ class AnnotationPipeline:
             genes_to_update = await self._get_genes_to_update(
                 strategy, gene_ids, sources=sources_to_update
             )
+            gene_left_out = (
+                self.db.query(Gene.id)
+                .filter(Gene.id.notin_([g.id for g in genes_to_update]))
+                .first()
+            )
+            self._covers_all_genes = gene_left_out is None
             logger.sync_info(
                 "Genes to update determined",
                 gene_count=len(genes_to_update),
@@ -348,21 +366,18 @@ class AnnotationPipeline:
                 else:
                     await run_alone(name)
 
-            # Refresh materialized view ONCE after all sources complete
-            if results:
+            # Refresh materialized view ONCE after all sources complete; a failed source may
+            # have written part of its genes
+            if results or errors:
                 await self._refresh_materialized_view()
 
             # Invalidate API caches after pipeline completion
-            if results:
+            if results or errors:
                 try:
-                    from app.api.endpoints.genes import (
-                        clear_gene_ids_cache_sync as clear_gene_ids_cache,
-                    )
                     from app.api.endpoints.genes import (
                         invalidate_metadata_cache_sync as invalidate_metadata_cache,
                     )
 
-                    clear_gene_ids_cache()
                     invalidate_metadata_cache()
                     logger.sync_info("API caches invalidated after pipeline completion")
                 except Exception as e:
@@ -375,8 +390,8 @@ class AnnotationPipeline:
                     from app.pipeline.tasks.percentile_updater import update_percentiles_for_source
 
                     await logger.info("Triggering STRING PPI global percentile recalculation")
-                    await update_percentiles_for_source(self.db, "string_ppi")
-                    await logger.info("STRING PPI percentiles updated successfully")
+                    refresh = await update_percentiles_for_source(self.db, "string_ppi")
+                    await logger.info("STRING PPI percentile update done", status=refresh["status"])
                 except Exception as e:
                     # Log but don't fail the pipeline
                     await logger.error(
@@ -549,8 +564,6 @@ class AnnotationPipeline:
         Returns:
             List of Gene objects to update, ordered by importance
         """
-        from sqlalchemy import func
-
         genes: list[Gene] = []
 
         if gene_ids:
@@ -779,12 +792,14 @@ class AnnotationPipeline:
             logger.sync_error(f"Failed to load checkpoint: {e}")
         return None
 
-    def _recover_stale_lock(self) -> bool:
+    def _recover_stale_lock(self, keep_checkpoint: bool = False) -> bool:
         """Reset a crashed run's 'running' row; True while another run is still active.
 
         A run is alive while it keeps committing progress (``last_update_at``); a row
         whose heartbeat is older than ``_STALE_LOCK_MINUTES`` is a crash left-over
-        and is reset to ``idle`` so the pipeline cannot stay locked forever.
+        and is reset to ``idle`` so the pipeline cannot stay locked forever. Its checkpoint
+        is dropped unless ``keep_checkpoint``: a resumed run that crashes again before its
+        first own checkpoint must still be resumable.
         """
         try:
             if pipeline_run_active(self.db):
@@ -808,7 +823,8 @@ class AnnotationPipeline:
                 progress.status = SourceStatus.idle
                 progress.current_operation = None
                 progress.error_message = "Auto-recovered: previous run stopped sending progress"
-                progress.progress_metadata = {}
+                if not keep_checkpoint:
+                    progress.progress_metadata = {}
                 self.db.commit()
         except Exception as e:
             logger.sync_error(f"Failed to check stale lock: {e}")
@@ -923,6 +939,7 @@ class AnnotationPipeline:
             successful = 0
             failed = 0
             failed_genes: list[Gene] = []
+            updated_ids: set[int] = set()
 
             # Phase 1: Batch fetch
             self._report(source_name, "fetching")
@@ -961,6 +978,7 @@ class AnnotationPipeline:
                     source_db,
                 )
                 successful = upsert_count
+                updated_ids.update(batch_data)
                 log_resource_checkpoint(
                     f"source.{source_name}.upsert_done", extra={"upserted": upsert_count}
                 )
@@ -996,6 +1014,7 @@ class AnnotationPipeline:
                         try:
                             if await source.update_gene(gene):
                                 successful += 1
+                                updated_ids.add(gene.id)
                             else:
                                 failed_genes.append(gene)
                                 failed += 1
@@ -1027,11 +1046,18 @@ class AnnotationPipeline:
                             if await retry_gene(gene):
                                 successful += 1
                                 failed -= 1
+                                updated_ids.add(gene.id)
                                 logger.sync_info(f"Successfully retried {gene.approved_symbol}")
                         except Exception as e:
                             logger.sync_error(f"Failed to retry {gene.approved_symbol}: {e}")
 
             source.batch_mode = False
+
+            # Values derived from all of the source's rows (STRING percentiles)
+            finalize_batch = getattr(source, "finalize_batch", None)
+            if finalize_batch and updated_ids:
+                source_db.commit()
+                await asyncio.to_thread(finalize_batch)
 
             # Clear caches in background using a dedicated session
             try:
@@ -1063,23 +1089,30 @@ class AnnotationPipeline:
             except Exception as e:
                 logger.sync_debug(f"Cache clear failed: {e}")
 
-            if total_genes and successful == 0:
-                # An outage (fetch raised, or genes that had data now get none) fails the source and
-                # keeps it due; genes the source simply has no data for must not (#360).
-                had_data = (
-                    source_db.query(GeneAnnotation.id)
-                    .filter(
-                        GeneAnnotation.source == source_name, GeneAnnotation.gene_id.in_(gene_ids)
+            # An outage (fetch errored, or genes that had data now get none) fails the source and
+            # keeps it due; genes the source simply has no data for must not (#360).
+            missed_ids = {g.id for g in genes} - updated_ids
+            if missed_ids:
+                had_data = {
+                    gene_id
+                    for (gene_id,) in source_db.query(GeneAnnotation.gene_id).filter(
+                        GeneAnnotation.source == source_name,
+                        GeneAnnotation.gene_id.in_(missed_ids),
                     )
-                    .first()
-                )
+                }
                 source_db.commit()
-                if fetch_failed or had_data:
+                lost = (
+                    had_data | (missed_ids & getattr(source, "failed_gene_ids", set()))
+                ) - getattr(source, "no_data_gene_ids", set())
+                if not updated_ids and (fetch_failed or lost):
                     raise RuntimeError(f"{source_name}: 0/{total_genes} genes updated")
+                expected = len(lost) + len(updated_ids)
+                if len(lost) > _MAX_FAILED_GENE_RATIO * expected:
+                    raise RuntimeError(
+                        f"{source_name}: {len(lost)}/{expected} genes failed, "
+                        f"more than the accepted {_MAX_FAILED_GENE_RATIO:.0%}; source stays due"
+                    )
 
-            # Always update source metadata after a run so the scheduler
-            # advances next_update even when no genes needed updating (avoids
-            # the source being perpetually "due" with nothing to do).
             source_record = source.source_record
             # Remembered for the next run's time-remaining estimate
             source_record.config = {
@@ -1087,7 +1120,13 @@ class AnnotationPipeline:
                 "last_run_seconds": round(time.monotonic() - started),
             }
             source_record.last_update = datetime.utcnow()
-            source_record.next_update = datetime.utcnow() + timedelta(days=source.cache_ttl_days)
+            # Advance even when no gene had data (else the source is due forever), but not after
+            # a run over a subset: the other genes are still as old as before. Such a source is
+            # retried by the daily run, and the weekly full run settles it.
+            if self._covers_all_genes:
+                source_record.next_update = datetime.utcnow() + timedelta(
+                    days=source.cache_ttl_days
+                )
             source_db.commit()
 
             stale = self._stale_gene_ids(source_name, source_db)
@@ -1124,6 +1163,8 @@ class AnnotationPipeline:
         Identical to ``_bulk_upsert_annotations`` but uses the passed ``db``
         session instead of ``self.db``.  This keeps each parallel source's
         writes fully isolated.
+
+        Writes no ``annotation_history``; see BaseAnnotationSource._record_history for why.
         """
         if not batch_data:
             return 0
@@ -1186,9 +1227,13 @@ class AnnotationPipeline:
         """
         view_db = SessionLocal()
         try:
+            from app.core.cache_service import get_cache_service
 
             def refresh_sync() -> bool:
-                return refresh_score_views(view_db, (*SCORE_VIEWS, "gene_annotations_summary"))
+                refreshed = refresh_score_views(view_db, (*SCORE_VIEWS, "gene_annotations_summary"))
+                # A request since the per-source clears may have cached the old summary for hours
+                get_cache_service(view_db).clear_namespace_sync("annotations")
+                return refreshed
 
             loop = asyncio.get_event_loop()
             result = await loop.run_in_executor(get_thread_pool_executor(), refresh_sync)
@@ -1203,9 +1248,9 @@ class AnnotationPipeline:
         finally:
             view_db.close()
 
-    async def check_source_status(self) -> list[dict[str, Any]]:
+    def check_source_status(self) -> list[dict[str, Any]]:
         """
-        Check the status of all annotation sources.
+        Check the status of all annotation sources. Blocking; run it off the event loop.
 
         Returns:
             List of source status dictionaries
@@ -1269,42 +1314,38 @@ class AnnotationPipeline:
         Returns:
             Validation results
         """
-        from app.models.gene_annotation import GeneAnnotation
+        # Count and list in SQL: the payloads are ~100 MB and must not be loaded for this
+        checks = {
+            "hgnc": (
+                "Missing NCBI Gene ID",
+                func.coalesce(GeneAnnotation.annotations["ncbi_gene_id"].astext, "") == "",
+            ),
+            "gnomad": (
+                "Missing pLI score",
+                GeneAnnotation.annotations["pli"].astext.is_(None),
+            ),
+        }
 
-        issues = []
-
-        # Check for missing required fields
-        query = self.db.query(GeneAnnotation)
+        total = self.db.query(func.count(GeneAnnotation.id))
         if source:
-            query = query.filter(GeneAnnotation.source == source)
+            total = total.filter(GeneAnnotation.source == source)
 
-        annotations = query.all()
-
-        for annotation in annotations:
-            # Check HGNC annotations
-            if annotation.source == "hgnc":
-                if not annotation.get_annotation_value("ncbi_gene_id"):
-                    issues.append(
-                        {
-                            "gene_id": annotation.gene_id,
-                            "source": "hgnc",
-                            "issue": "Missing NCBI Gene ID",
-                        }
-                    )
-
-            # Check gnomAD annotations
-            elif annotation.source == "gnomad":
-                if annotation.get_annotation_value("pli") is None:
-                    issues.append(
-                        {
-                            "gene_id": annotation.gene_id,
-                            "source": "gnomad",
-                            "issue": "Missing pLI score",
-                        }
-                    )
+        issues_found = 0
+        issues: list[dict[str, Any]] = []
+        for name, (issue, condition) in checks.items():
+            if source and source != name:
+                continue
+            affected = self.db.query(GeneAnnotation.gene_id).filter(
+                GeneAnnotation.source == name, condition
+            )
+            issues_found += affected.count()
+            issues += [
+                {"gene_id": gene_id, "source": name, "issue": issue}
+                for (gene_id,) in affected.order_by(GeneAnnotation.gene_id).limit(100)
+            ]
 
         return {
-            "total_annotations": len(annotations),
-            "issues_found": len(issues),
+            "total_annotations": total.scalar(),
+            "issues_found": issues_found,
             "issues": issues[:100],  # Limit to first 100 issues
         }

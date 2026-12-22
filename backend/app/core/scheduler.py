@@ -34,10 +34,11 @@ class AnnotationScheduler:
             logger.sync_info("Annotation scheduler disabled (AUTO_UPDATE_ENABLED=false)")
             return
         if not self.is_running:
-            # Schedule daily incremental updates at 2 AM
+            # Schedule daily incremental updates at 2 AM. Not on Sundays: a run that takes more
+            # than an hour would make the full update, which covers it, find the pipeline busy.
             self.scheduler.add_job(
                 self._run_incremental_update,
-                CronTrigger(hour=2, minute=0),
+                CronTrigger(day_of_week="mon-sat", hour=2, minute=0),
                 id="daily_incremental",
                 name="Daily Incremental Update",
                 replace_existing=True,

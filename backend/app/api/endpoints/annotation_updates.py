@@ -194,6 +194,11 @@ async def refresh_materialized_view(
                     status_code=500, detail=f"Failed to refresh {view_name}: {str(e2)}"
                 ) from e2
 
+    from app.core.cache_service import get_cache_service
+
+    # /annotations/summary is served from this view and cached for hours
+    await get_cache_service(db).clear_namespace("annotations")
+
     return {"status": "success", "message": "; ".join(results)}
 
 

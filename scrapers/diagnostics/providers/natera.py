@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 import sys
 import time
 import urllib.parse
@@ -16,7 +15,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
-from utils import clean_gene_symbol
+from utils import clean_gene_symbol, drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +123,7 @@ class NateraScraper(BaseDiagnosticScraper):
     def extract_genes_from_api_response(self, html: str) -> List[str]:
         """Extract gene symbols from API HTML response."""
         soup = BeautifulSoup(html, "html.parser")
+        drop_footnote_marks(soup)
         genes = []
 
         # Find all rows with gene information
@@ -145,6 +145,7 @@ class NateraScraper(BaseDiagnosticScraper):
     def extract_genes(self, content: str) -> List[str]:
         """Extract genes from Natera page."""
         soup = BeautifulSoup(content, "html.parser")
+        drop_footnote_marks(soup)
         genes = []
 
         # Natera typically has a well-structured gene list
@@ -165,12 +166,7 @@ class NateraScraper(BaseDiagnosticScraper):
                 for elem in elements:
                     text = elem.get_text()
                     # Look for gene symbols
-                    potential_genes = re.findall(r"\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b", text)
-                    for gene in potential_genes:
-                        if 2 <= len(gene) <= 15:
-                            cleaned = clean_gene_symbol(gene)
-                            if cleaned:
-                                genes.append(cleaned)
+                    genes.extend(find_gene_symbols(text))
 
         # Specifically look for table rows with gene information
         tables = soup.find_all("table")
@@ -199,14 +195,10 @@ class NateraScraper(BaseDiagnosticScraper):
                 text = element.get_text()
                 # Natera might list genes with associated disorders
                 if any(keyword in text.lower() for keyword in ["gene", "includes", "tested"]):
-                    potential_genes = re.findall(r"\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b", text)
-                    for gene in potential_genes:
-                        if 2 <= len(gene) <= 15 and not gene.startswith(
-                            ("HTTP", "DNA", "RNA", "PDF")
-                        ):
-                            cleaned = clean_gene_symbol(gene)
-                            if cleaned:
-                                genes.append(cleaned)
+                    for gene in find_gene_symbols(text):
+                        # Whole words only: DNAJB11 and RNASEH2A are genes
+                        if gene not in ("DNA", "RNA", "PDF") and not gene.startswith("HTTP"):
+                            genes.append(gene)
 
         return list(set(genes))
 

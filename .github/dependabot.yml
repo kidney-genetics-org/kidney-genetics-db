@@ -58,8 +58,13 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
-    # Group minor and patch updates together
+    # A dependency joins the first group that matches
     groups:
+      # vite-ssg renders the head with @unhead/vue: both must use the same major version
+      frontend-prerender:
+        patterns:
+          - "vite-ssg"
+          - "@unhead/vue"
       frontend-minor-patch:
         update-types:
           - "minor"

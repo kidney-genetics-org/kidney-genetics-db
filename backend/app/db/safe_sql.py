@@ -62,8 +62,15 @@ def refresh_score_views(session: Session, views: Iterable[str] = SCORE_VIEWS) ->
     for view_name in views:
         try:
             refresh_materialized_view(session, view_name, concurrent=True)
-        except Exception:
+        except Exception as e:
             session.rollback()
+            # Usually a missing unique index; the fallback blocks readers, so it must not go unseen
+            logger.sync_warning(
+                "Concurrent refresh failed, falling back to a blocking refresh",
+                view_name=view_name,
+                error=str(e),
+                error_type=type(e).__name__,
+            )
             try:
                 refresh_materialized_view(session, view_name, concurrent=False)
             except Exception as e:
@@ -71,32 +78,3 @@ def refresh_score_views(session: Session, views: Iterable[str] = SCORE_VIEWS) ->
                 logger.sync_error(f"Failed to refresh materialized view {view_name}: {e}")
                 ok = False
     return ok
-
-
-def drop_materialized_view(session: Session, view_name: str) -> None:
-    """Safely drop a materialized view.
-
-    Args:
-        session: SQLAlchemy session.
-        view_name: Name of the materialized view to drop.
-    """
-    name = safe_identifier(view_name)
-    session.execute(text(f"DROP MATERIALIZED VIEW IF EXISTS {name} CASCADE"))
-    session.commit()
-
-
-def get_view_definition(session: Session, view_name: str) -> str | None:
-    """Safely get a view's SQL definition.
-
-    Args:
-        session: SQLAlchemy session.
-        view_name: Name of the view.
-
-    Returns:
-        View definition SQL or None if not found.
-    """
-    result: str | None = session.execute(
-        text("SELECT pg_get_viewdef(:name::regclass, true)"),
-        {"name": view_name},
-    ).scalar()
-    return result

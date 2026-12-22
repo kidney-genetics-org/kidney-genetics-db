@@ -226,6 +226,37 @@ class BatchAssignResponse(BaseModel):
     due_at: datetime
 
 
+class OpenAssignmentItem(BaseModel):
+    assignment_id: int
+    gene_symbol: str
+    reviewer_id: int
+    reviewer_name: str
+    reviewer_eligible: bool  # False: deactivated or without a reviewing role
+    batch_number: int
+    clinical_group: str
+    assigned_at: datetime
+    due_at: datetime
+    overdue: bool
+
+
+class ReleaseAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reassign_to: int | None = Field(
+        default=None, ge=1, description="Reviewer who takes the gene over"
+    )
+    due_days: int = Field(default=21, ge=1, le=90)
+
+
+class ReleaseAssignmentResponse(BaseModel):
+    assignment_id: int
+    gene_symbol: str
+    previous_reviewer_id: int
+    previous_reviewer_name: str
+    released_associations: int
+    new_batch: BatchAssignResponse | None = None
+
+
 class QueueAssociationItem(BaseModel):
     association_id: int
     disease_id: str

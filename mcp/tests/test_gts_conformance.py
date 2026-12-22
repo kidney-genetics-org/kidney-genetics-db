@@ -223,3 +223,18 @@ def test_http_paths_and_health(settings: Settings) -> None:
             assert r.status_code == 200, path
             assert r.json()["result"]["serverInfo"]["name"] == "kgdb-mcp"
             assert "mcp-session-id" not in r.headers
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [("search_genes", "query"), ("search_genes", "source"), ("resolve_gene", "query")],
+)
+@pytest.mark.parametrize("length", [201, 100_000])
+async def test_overlong_free_text_is_invalid_input(
+    settings: Settings, tool: str, field: str, length: int
+) -> None:
+    # No route is mocked: the value must be refused before any request.
+    is_error, env, text = await _call(settings, tool, {field: "x" * length})
+    assert is_error is True
+    assert (env["error_code"], env["field"]) == ("invalid_input", field)
+    assert "xxx" not in text

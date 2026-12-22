@@ -10,14 +10,13 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import get_settings
+from ..contract import CURATION_ASSOCIATIONS
+from .errors import invalid_input
 from .resolve import symbol_for
-from .shaping import apply_budget
+from .shaping import apply_window
 
-_HARD_CAP = 80_000
-
-#: Public list endpoint (allowlisted, read-only).
-_LIST_PATH = "/api/curation/associations/"
+#: Largest page the API serves; longer lists are read page by page.
+_API_PAGE_SIZE = 1000
 
 _MINIMAL = (
     "gene_symbol",
@@ -51,6 +50,7 @@ async def list_curated_associations(
     *,
     gene_symbol: str | None,
     relationship_type: str | None,
+    offset: int = 0,
     response_mode: str,
 ) -> dict[str, Any]:
     """Return published associations, optionally for one gene and relationship type.
@@ -60,21 +60,35 @@ async def list_curated_associations(
         gene_symbol: Approved symbol to filter on (server side), or ``None``.
         relationship_type: ``mendelian`` or ``susceptibility`` (filtered here),
             or ``None``.
+        offset: Number of matching records to skip (the ``next.offset`` of the
+            previous call).
         response_mode: ``full`` returns every field incl. citations and
             diagnostics.
 
     Returns:
-        ``{"associations": [...], "total": int}``.
+        ``{"associations": [...], "total": int}``; ``total`` counts every match,
+        not only the returned ones.
+
+    Raises:
+        McpToolError: ``invalid_input`` for a negative *offset* or an invalid
+            *gene_symbol*.
     """
-    # ponytail: one page of 1000 (the API maximum); page through meta.total if published
-    # curations ever exceed that
-    params: dict[str, Any] = {"limit": 1000}
+    if offset < 0:
+        raise invalid_input("offset must be 0 or greater", field="offset")
+    params: dict[str, Any] = {"limit": _API_PAGE_SIZE}
     resolved_from = None
     if gene_symbol:
         gene_symbol, resolved_from = await symbol_for(client, gene_symbol)
         params["gene_symbol"] = gene_symbol
-    payload: Any = await client.get(_LIST_PATH, params=params)
-    rows = payload.get("data", []) if isinstance(payload, dict) else []
+    rows: list[Any] = []
+    while True:
+        payload: Any = await client.get(
+            CURATION_ASSOCIATIONS, params={**params, "offset": len(rows)}
+        )
+        page = payload.get("data", []) if isinstance(payload, dict) else []
+        rows.extend(page)
+        if len(page) < _API_PAGE_SIZE:
+            break
     rows = [
         r
         for r in rows
@@ -86,14 +100,17 @@ async def list_curated_associations(
     fields = _FIELDS.get(response_mode)
     if fields is not None:
         rows = [{k: r.get(k) for k in fields} for r in rows]
-    out: dict[str, Any] = {"associations": rows, "total": len(rows)}
+    out: dict[str, Any] = {"associations": rows[offset:], "total": len(rows)}
     if resolved_from:
         out["resolved_from"] = resolved_from
-    max_chars = min(
-        get_settings().mode_char_budgets.get(response_mode, 12000),
-        _HARD_CAP,
+    return apply_window(
+        out,
+        "associations",
+        total=len(rows),
+        mode=response_mode,
+        arguments={
+            "gene_symbol": gene_symbol,
+            "relationship_type": relationship_type,
+            "offset": offset,
+        },
     )
-    out, dropped = apply_budget(out, max_chars)
-    if dropped is not None:
-        out["_dropped"] = dropped
-    return out

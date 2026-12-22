@@ -156,8 +156,9 @@ class TestInferEffectCategory:
         assert infer_effect_category("") == "other"
 
     def test_genomic_deletion_no_protein(self) -> None:
+        """The name says nothing about the transcript effect, so it is not guessed."""
         name = "NC_000016.10:g.2100000del"
-        assert infer_effect_category(name) == "inframe"
+        assert infer_effect_category(name) == "other"
 
     def test_splice_plus_2(self) -> None:
         name = "NM_000297.4(PKD1):c.10224+2T>C"

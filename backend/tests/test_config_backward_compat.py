@@ -115,7 +115,7 @@ class TestPubTatorConfig:
         config = get_source_config("PubTator")
         assert config["smart_update"]["max_pages"] == 500
         assert config["smart_update"]["duplicate_threshold"] == 0.9
-        assert config["full_update"]["max_pages"] is None
+        assert config["max_consecutive_failed_pages"] == 5
 
 
 class TestClinGenConfig:
