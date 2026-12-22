@@ -143,6 +143,25 @@ def test_destructive_target_refuses_on_a_production_host(run_make, target):
 
 
 @needs_make
+@pytest.mark.parametrize("target", ["dev-import-volumes", "hybrid-down", *DESTRUCTIVE_TARGETS])
+def test_a_partly_stopped_production_stack_counts_as_production(run_make, volumes, target):
+    # The name is not enough: the dev stacks call their PostgreSQL container the same
+    (volumes / OLD).touch()
+    postgres = "kidney_genetics_postgres other_net,kidney_genetics_internal_net"
+    result, docker_calls = run_make(target, "CONFIRM=yes", containers=postgres)
+    assert result.returncode != 0
+    assert "Production containers" in result.stdout
+    assert [c for c in docker_calls if not c.startswith("ps")] == []
+
+
+@needs_make
+def test_running_dev_containers_do_not_count_as_production(run_make):
+    postgres = "kidney_genetics_postgres kidney-genetics-db-dev_default"
+    result, _ = run_make("db-drop", "CONFIRM=yes", containers=postgres)
+    assert result.returncode == 0, result.stdout
+
+
+@needs_make
 @pytest.mark.parametrize("target", ["prod-build", "prod-up", "prod-down", "prod-restart"])
 def test_prod_target_interpolates_from_the_production_env_file(run_make, target):
     result, _ = run_make("-n", target)
@@ -254,6 +273,15 @@ def test_import_copies_the_old_volumes(run_make, volumes):
     }
     assert _changed_old_volume(docker_calls) == []
     assert run_make("services-up")[0].returncode == 0
+
+
+@needs_make
+def test_old_project_name_is_normalised_like_compose_does(run_make, volumes):
+    (volumes / "myrepo_postgres_data").touch()
+    result, docker_calls = run_make("dev-import-volumes", "OLD_DEV_PROJECT=_My.Repo")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compose -p myrepo -f docker-compose.yml down" in docker_calls
+    assert (volumes / NEW).exists()
 
 
 @needs_make

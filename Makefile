@@ -134,12 +134,13 @@ help:
 # ════════════════════════════════════════════════════════════════════
 
 # Refuse on a host that runs production (or prod-test) containers. If Docker is installed
-# but cannot be asked, refuse too.
+# but cannot be asked, refuse too. The dev stacks also use the names of the postgres, redis
+# and mcp containers, so those are recognised by the production network instead.
 require-no-prod:
 	@command -v docker >/dev/null 2>&1 || exit 0; \
-	names=$$(docker ps --format '{{.Names}}') || { \
+	running=$$(docker ps --format '{{.Names}} {{.Networks}}') || { \
 		echo "❌ Cannot list containers, so cannot rule out production on this host."; exit 1; }; \
-	if echo "$$names" | grep -Eqx 'kidney_genetics_(backend|frontend|db_backup)'; then \
+	if echo "$$running" | grep -Eq '^kidney_genetics_(backend|frontend|db_backup)( |$$)|[ ,]kidney_genetics_internal_net(,|$$)'; then \
 		echo "❌ Production containers run on this host. Refusing to run a development target."; \
 		exit 1; \
 	fi
@@ -234,8 +235,10 @@ services-down:
 # Before the dev stacks got their own project name, they shared the project named after the
 # checkout directory with production. dev-import-volumes copies the volumes of that old
 # project once (docs/development.md). It only ever reads the old ones.
-OLD_DEV_PROJECT ?= $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g; s/^[_-]*//')
-OLD_DEV_DB = $(OLD_DEV_PROJECT)_postgres_data
+OLD_DEV_PROJECT ?= $(shell basename "$(CURDIR)")
+# Compose turns a directory name into a project name like this
+OLD_PROJECT := $(shell printf '%s' "$(OLD_DEV_PROJECT)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g; s/^[_-]*//')
+OLD_DEV_DB = $(OLD_PROJECT)_postgres_data
 NEW_DEV_DB := $(DEV_PROJECT)_postgres_data
 # postgres_data comes last: when it is there, the whole import is finished.
 DEV_VOLUMES := backend_cache backend_data redis_data postgres_data
@@ -263,7 +266,7 @@ require-dev-volumes:
 
 dev-import-volumes: require-no-prod
 	@$(HAS_VOLUME); \
-	[ "$(OLD_DEV_PROJECT)" != "$(DEV_PROJECT)" ] || { echo "❌ Old and new project are the same"; exit 1; }; \
+	[ "$(OLD_PROJECT)" != "$(DEV_PROJECT)" ] || { echo "❌ Old and new project are the same"; exit 1; }; \
 	has $(OLD_DEV_DB) || { \
 		echo "❌ Nothing imported: there is no volume $(OLD_DEV_DB). If the checkout had another"; \
 		echo "   directory name: make dev-import-volumes OLD_DEV_PROJECT=<old-directory-name>"; exit 1; }; \
@@ -274,10 +277,10 @@ dev-import-volumes: require-no-prod
 		echo "     make dev-down && docker volume rm $(NEW_DEV_DB) && make dev-import-volumes"; \
 		exit 1; \
 	fi
-	@$(DOCKER_COMPOSE) -p $(OLD_DEV_PROJECT) -f docker-compose.yml down
+	@$(DOCKER_COMPOSE) -p $(OLD_PROJECT) -f docker-compose.yml down
 	@set -e; $(HAS_VOLUME); \
 	for v in $(DEV_VOLUMES); do \
-		old=$(OLD_DEV_PROJECT)_$$v; new=$(DEV_PROJECT)_$$v; marker=$${new}$(IMPORTING); \
+		old=$(OLD_PROJECT)_$$v; new=$(DEV_PROJECT)_$$v; marker=$${new}$(IMPORTING); \
 		if ! has $$old; then echo "- $$old: not there, skipped"; continue; fi; \
 		if has $$marker; then \
 			if has $$new; then docker volume rm $$new >/dev/null; fi; \
@@ -292,7 +295,7 @@ dev-import-volumes: require-no-prod
 		docker volume rm $$marker >/dev/null; \
 		echo "✓ $$old -> $$new"; \
 	done
-	@echo "✅ Done. The $(OLD_DEV_PROJECT)_* volumes were kept."
+	@echo "✅ Done. The $(OLD_PROJECT)_* volumes were kept."
 
 # Run backend locally
 backend:
