@@ -17,13 +17,8 @@ Python-based literature scraping system that extracts gene symbols from scientif
 # Navigate to the literature scraper directory
 cd scrapers/literature
 
-# Install dependencies using UV (recommended)
-uv sync
-
-# Or create virtual environment and install dependencies
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+# Install the locked dependencies
+uv sync --locked
 ```
 
 ## Usage
@@ -167,12 +162,12 @@ Edit `config/config.yaml` to customize:
 1. Create new processor in `processors/` directory
 2. Inherit from `BaseProcessor` class
 3. Implement `process()` method
-4. Add mapping in `literature_scraper.py`
+4. Add mapping in `literature_scraper_individual.py`
 
 ### Testing
 ```bash
-# Run tests for specific processor
-uv run python -c "from processors.pmid_35325889 import PMID35325889Processor; ..."
+# Offline: HGNC and documents are mocked
+uv run --locked python -m pytest tests/
 ```
 
 ## Execution Results
@@ -191,5 +186,5 @@ The scraper successfully processes 12 out of 16 publications (4 lack processors 
 - Individual JSON output for each publication enables parallel processing
 
 ## Requirements
-- Python 3.8+
+- Python 3.11.5+
 - See `pyproject.toml` for dependencies
