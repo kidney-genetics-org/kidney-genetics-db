@@ -92,8 +92,8 @@ do not currently contain collected tests.
 
 `db_session` opens a transaction for each test and rolls it back after the test.
 Use factories and fixtures instead of making tests depend on state created by a
-previous test. Common fixtures include `async_client`, `authenticated_client`,
-`admin_client`, and `db_session`.
+previous test. Common fixtures include `async_client` and `db_session`. To sign in,
+send a token of `create_access_token(subject=user.username)` as Bearer header.
 
 ```python
 async def test_gene_lookup(async_client):
