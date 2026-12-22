@@ -20,9 +20,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
-from slowapi.middleware import SlowAPIMiddleware
 from starlette.requests import Request as StarletteRequest
 
+from app.core.rate_limit import RateLimitMiddleware, ServiceTokenMiddleware
 from app.middleware.logging_middleware import LoggingMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 
@@ -535,15 +535,16 @@ class TestMiddlewareStackFixes:
 
         assert not hasattr(error_handling, "ErrorHandlingMiddleware")
 
-    def test_middleware_order_cors_security_logging_slowapi(self) -> None:
+    def test_middleware_order_cors_security_token_logging_rate_limit(self) -> None:
         from app.main import app
 
         classes = [m.cls for m in app.user_middleware]
         assert classes == [
             CORSMiddleware,
             SecurityHeadersMiddleware,
+            ServiceTokenMiddleware,
             LoggingMiddleware,
-            SlowAPIMiddleware,
+            RateLimitMiddleware,
         ]
 
 
