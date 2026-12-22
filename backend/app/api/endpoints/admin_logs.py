@@ -119,7 +119,9 @@ def query_logs(
 
         query = (
             f"SELECT * FROM system_logs {where} "
-            f"ORDER BY {validated_column} {validated_order} LIMIT :limit OFFSET :offset"
+            # id breaks ties, so that pages (and the export made of them) neither skip nor repeat rows
+            f"ORDER BY {validated_column} {validated_order}, id {validated_order} "
+            "LIMIT :limit OFFSET :offset"
         )
 
         # Execute query

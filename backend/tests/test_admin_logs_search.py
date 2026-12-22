@@ -50,6 +50,22 @@ async def test_search_matches_the_message_literally(admin_client, marker, search
     assert body["pagination"]["total"] == len(found)
 
 
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_pages_of_equal_values_are_ordered_by_id(admin_client, db_session, marker, order):
+    ids = [i for (i,) in db_session.query(SystemLog.id).filter_by(logger=marker).order_by("id")]
+    # A changed row moves behind the others on disk, so ties do not come out in id order by chance
+    db_session.query(SystemLog).filter_by(id=ids[0]).update({"message": "moved"})
+    db_session.flush()
+    listed = []
+    for offset in range(len(ids)):
+        params = {"source": marker, "sort_by": "level", "sort_order": order}
+        response = await admin_client.get(
+            "/api/admin/logs/", params={**params, "limit": 1, "offset": offset}
+        )
+        listed += [log["id"] for log in response.json()["logs"]]
+    assert listed == (ids if order == "asc" else ids[::-1])
+
+
 async def test_source_filter_is_literal_too(admin_client, marker):
     response = await admin_client.get("/api/admin/logs/", params={"source": f"{marker[:-1]}_"})
     assert response.json()["pagination"]["total"] == 0
