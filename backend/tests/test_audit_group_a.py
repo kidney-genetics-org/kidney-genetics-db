@@ -464,13 +464,13 @@ class TestLoggingAndSystemLogsFixes:
             "amount": Decimal("4.50"),
         }
 
+        db_logger = DatabaseLogger()
         with patch("app.core.database.SessionLocal", factory):
-            await DatabaseLogger()._write_log_entry(
-                "INFO", "msg", "test", None, "req-1", extra, None, None, None
-            )
+            await db_logger.log("INFO", "msg", "test", request_id="req-1", extra_data=extra)
+            assert db_logger.flush(timeout=5)
 
         session.execute.assert_called_once()
-        params = session.execute.call_args.args[1]
+        (params,) = session.execute.call_args.args[1]
         assert "4.50" in params["context"]
 
     def test_client_log_context_size_capped_at_16kb(self) -> None:
