@@ -1,7 +1,9 @@
+# Own project name: test data must never share volumes with production (docker-compose.prod.yml)
+name: kidney-genetics-db-prodtest
+
 networks:
   kidney_genetics_internal:
     driver: bridge
-    name: kidney_genetics_internal
 
 volumes:
   postgres_data:
@@ -21,7 +23,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-kidney_genetics}
       POSTGRES_USER: ${POSTGRES_USER:-kidney_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
     # NO PORTS EXPOSED - Internal test access only
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kidney_user} -d ${POSTGRES_DB:-kidney_genetics}"]
@@ -124,13 +126,15 @@ services:
     ports:
       - "127.0.0.1:8001:8000"  # Bind to localhost only for local testing
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-kidney_user}:${POSTGRES_PASSWORD}@kidney_genetics_postgres:5432/${POSTGRES_DB:-kidney_genetics}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kidney_user}:${POSTGRES_PASSWORD:?set it in .env}@kidney_genetics_postgres:5432/${POSTGRES_DB:-kidney_genetics}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set it in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set it in .env}
       REDIS_URL: redis://kidney_genetics_redis:6379/0
       BACKEND_CORS_ORIGINS: '["http://localhost:8080"]'  # Explicit localhost whitelist
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      EXPORT_DIR: /app/data/exports
+      BACKUP_DIR: /app/data/backups
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,10 +1,22 @@
 # Kidney Genetics Database - Development Makefile
 # Usage: make [command]
 
-.PHONY: help install install-backend install-frontend install-mcp check check-backend check-frontend check-mcp dev-up dev-down dev-logs hybrid-up hybrid-down services-up services-down db-reset db-clean status clean-all backend frontend worker mcp mcp-build mcp-test lint lint-backend lint-frontend lint-mcp lint-fix lint-fix-backend lint-fix-frontend lint-fix-mcp format format-backend format-frontend format-mcp format-check test test-unit test-integration test-e2e test-critical test-coverage test-watch test-failed test-frontend prod-build prod-up prod-down prod-logs prod-restart prod-health prod-test-up prod-test-down prod-test-logs prod-test-health npm-network-create npm-network-check security bandit pip-audit npm-audit ci ci-backend ci-frontend ci-mcp benchmark-pipeline benchmark-pipeline-fresh
+.PHONY: help install install-backend install-frontend install-mcp check check-backend check-frontend check-mcp dev-up dev-down dev-logs hybrid-up hybrid-down services-up services-down dev-import-volumes require-no-prod db-drop db-reset db-clean db-seed-initial db-backup-full db-restore-full status clean-all clean-backend backend frontend worker worker-debug mcp mcp-build mcp-test lint lint-backend lint-frontend lint-mcp lint-fix lint-fix-backend lint-fix-frontend lint-fix-mcp format format-backend format-frontend format-mcp format-check test test-unit test-integration test-coverage test-failed test-frontend scrapers-test scrapers-test-literature scrapers-test-diagnostics contract-check-live prod-build prod-up prod-down prod-logs prod-restart prod-health prod-test-up prod-test-down prod-test-logs prod-test-health npm-network-create npm-network-check security bandit pip-audit npm-audit ci ci-backend ci-frontend ci-mcp benchmark-pipeline benchmark-pipeline-fresh
 
 # Docker Compose v2 is the supported repository baseline.
 DOCKER_COMPOSE := docker compose
+
+# Both development stacks use the project `kidney-genetics-db-dev` (`name:` in the files).
+DEV_PROJECT := kidney-genetics-db-dev
+DEV_COMPOSE := $(DOCKER_COMPOSE) -p $(DEV_PROJECT) -f docker-compose.yml
+SERVICES_COMPOSE := $(DOCKER_COMPOSE) -p $(DEV_PROJECT) -f docker-compose.services.yml
+# The database of whichever development stack is running, never a production container.
+DEV_POSTGRES := $(SERVICES_COMPOSE) exec -T postgres
+
+# Without --env-file, Compose interpolates ${POSTGRES_PASSWORD} and friends from the shell
+# or .env only, not from .env.production. A root .env stays loaded first, as before.
+PROD_COMPOSE = $(DOCKER_COMPOSE) $(if $(wildcard .env),--env-file .env) --env-file .env.production -f docker-compose.prod.yml
+PROD_TEST_COMPOSE := $(PROD_TEST_COMPOSE)
 
 # Default target - show help
 help:
@@ -20,24 +32,27 @@ help:
 	@echo ""
 	@echo "✅ QUALITY & CI (lint and format checks do not rewrite source):"
 	@echo "  make check           - Run backend, frontend, and MCP quality gates"
-	@echo "  make check-backend   - Lock, lint, format, and backend tests (requires PostgreSQL)"
-	@echo "  make check-frontend  - Lint, format, build, and Vitest"
+	@echo "  make check-backend   - Lock, lint, format, migrations, and backend tests (requires PostgreSQL)"
+	@echo "  make check-frontend  - Lint, format, types, build, prerender check, and Vitest"
 	@echo "  make check-mcp       - Lock, lint, format, mypy, pytest, and contract drift"
 	@echo "  make lint            - Non-mutating lint checks for all components"
 	@echo "  make lint-fix        - Apply lint fixes (ruff --fix; frontend eslint --fix)"
 	@echo "  make format-check    - Non-mutating formatting checks for all components"
 	@echo "  make format          - Apply formatting for all components"
+	@echo "  make contract-check-live - Compare the MCP contract with the backend's live OpenAPI"
+	@echo "  make scrapers-test   - Run the scraper tests"
 	@echo "  make ci              - Run check wrappers used for local CI verification"
 	@echo "  Backend checks need PostgreSQL: start it with make services-up"
 	@echo ""
 	@echo "🚀 HYBRID DEVELOPMENT (Recommended):"
-	@echo "  make hybrid-up       - Start DB in Docker + run API/Frontend locally"
-	@echo "  make hybrid-down     - Stop all hybrid mode services"
+	@echo "  make hybrid-up       - Start PostgreSQL + Redis in Docker for a local API/frontend"
+	@echo "  make hybrid-down     - Stop local API/frontend/worker and the Docker services"
 	@echo ""
 	@echo "🐳 FULL DOCKER DEVELOPMENT:"
 	@echo "  make dev-up          - Start all services in Docker"
 	@echo "  make dev-down        - Stop all Docker services"
 	@echo "  make dev-logs        - Show Docker logs (follow mode)"
+	@echo "  make dev-import-volumes - Once: copy data from the old shared Compose project"
 	@echo ""
 	@echo "🔧 SERVICE MANAGEMENT:"
 	@echo "  make services-up     - Start only DB/Redis in Docker"
@@ -45,6 +60,7 @@ help:
 	@echo "  make backend         - Run backend API locally"
 	@echo "  make frontend        - Run frontend locally"
 	@echo "  make worker          - Run ARQ background worker"
+	@echo "  make worker-debug    - Run ARQ background worker with verbose logging"
 	@echo ""
 	@echo "🔌 MCP SERVER:"
 	@echo "  make mcp             - Run the read-only MCP server locally (port 8789)"
@@ -52,15 +68,24 @@ help:
 	@echo "  make mcp-test        - Run MCP server tests (pytest)"
 	@echo ""
 	@echo "🗄️  DATABASE MANAGEMENT:"
-	@echo "  make db-drop         - Drop and recreate database (disconnects users)"
-	@echo "  make db-reset        - Complete database reset (structure + data)"
-	@echo "  make db-clean        - Remove all data (keep structure)"
-	@echo "  make db-verify-complete - Verify complete schema (tables + views)"
-	@echo "  make db-refresh-views - Recreate all database views"
+	@echo "  Targets marked ! delete data: they ask you to type their name (scripts: CONFIRM=yes)"
+	@echo "  and refuse while production containers run on this host."
+	@echo "  make db-drop         - ! Drop and recreate the dev database (disconnects users)"
+	@echo "  make db-reset        - ! db-drop, then migrate and initialize"
+	@echo "  make db-clean        - ! Remove gene data, keep structure (database in backend/.env)"
+	@echo "  make db-seed-initial - Load the committed diagnostic panel and literature seed files"
+	@echo "  make db-backup-full  - Dump the dev database to backups/<timestamp>/"
+	@echo "  make db-restore-full - ! Replace the dev database with such a dump"
+	@echo "  make db-verify-complete - Verify schema: db-validate-schema + db-verify-views"
+	@echo "  make db-validate-schema - Compare the database with the models (alembic check)"
+	@echo "  make db-verify-views - Check that every defined view exists"
 	@echo "  make db-show-view-deps - Show view dependency hierarchy"
+	@echo "  Rebuild source data through the API: POST /api/annotations/pipeline/update"
 	@echo ""
 	@echo "📊 MONITORING:"
 	@echo "  make status          - Show system status and statistics"
+	@echo "  make version         - Show component versions and the schema revision"
+	@echo "  make version-check   - Show versions reported by the running API"
 	@echo ""
 	@echo "🔒 SECURITY:"
 	@echo "  make security        - Run all security scans"
@@ -82,21 +107,49 @@ help:
 	@echo ""
 	@echo "🧹 CLEANUP:"
 	@echo "  make clean-backend   - Clean Python cache files (__pycache__, .pyc, etc.)"
-	@echo "  make clean-all       - Stop everything and clean all data"
+	@echo "  make clean-all       - ! Stop dev services, delete the dev database volume and caches"
 	@echo ""
-	@echo "🚢 PRODUCTION DEPLOYMENT:"
+	@echo "🏷️  RELEASE (bump, commit, tag; pushing the tag publishes):"
+	@echo "  make release-patch | release-minor | release-major"
+	@echo "  make release-tag     - Tag the current version without bumping"
+	@echo "  make release-verify  - Check that all version files agree"
+	@echo ""
+	@echo "🚢 PRODUCTION DEPLOYMENT (reads .env.production):"
 	@echo "  make prod-build      - Build production images"
-	@echo "  make prod-test-up    - Start test mode (ports: 8080/8001/5433)"
+	@echo "  make prod-test-up    - Start test mode (ports: 8080/8001; secrets from .env)"
 	@echo "  make prod-test-health - Test mode health check"
 	@echo "  make prod-test-logs  - Show test-mode Docker logs"
 	@echo "  make prod-test-down  - Stop test mode"
 	@echo "  make prod-up         - Start production (NPM mode, no ports)"
-	@echo "  make prod-health     - Production health check"
+	@echo "  make prod-health     - Production health, including the age of the last backup"
 	@echo "  make prod-logs       - Show production Docker logs"
 	@echo "  make prod-restart    - Restart production services"
 	@echo "  make prod-down       - Stop production"
 	@echo "  make npm-network-create - Create shared $(NPM_SHARED_NETWORK_NAME)"
 	@echo "  make npm-network-check  - Check shared $(NPM_SHARED_NETWORK_NAME)"
+
+# ════════════════════════════════════════════════════════════════════
+# SAFETY GUARDS
+# ════════════════════════════════════════════════════════════════════
+
+# Refuse on a host that runs production (or prod-test) containers. If Docker is installed
+# but cannot be asked, refuse too.
+require-no-prod:
+	@command -v docker >/dev/null 2>&1 || exit 0; \
+	names=$$(docker ps --format '{{.Names}}') || { \
+		echo "❌ Cannot list containers, so cannot rule out production on this host."; exit 1; }; \
+	if echo "$$names" | grep -Eqx 'kidney_genetics_(backend|frontend|db_backup)'; then \
+		echo "❌ Production containers run on this host. Refusing to run a development target."; \
+		exit 1; \
+	fi
+
+# Prerequisite of every target that deletes data. CONFIRM=yes skips the prompt for scripts.
+confirm-%: require-no-prod
+	@if [ "$(CONFIRM)" != "yes" ]; then \
+		printf '⚠️  "make %s" permanently deletes data. Type "%s" to continue: ' "$*" "$*"; \
+		read -r answer || true; \
+		[ "$$answer" = "$*" ] || { echo ""; echo "❌ Cancelled, nothing changed."; exit 1; }; \
+	fi
 
 # ════════════════════════════════════════════════════════════════════
 # HYBRID DEVELOPMENT MODE (DB in Docker, API/Frontend local)
@@ -115,8 +168,9 @@ hybrid-up: services-up
 	@echo "   Backend:  http://localhost:8000/docs"
 	@echo "   Database: localhost:5432"
 
-# Stop hybrid development environment
-hybrid-down:
+# Stop hybrid development environment. On a production host, pkill would also hit the
+# processes inside the containers.
+hybrid-down: require-no-prod
 	@echo "Stopping hybrid development environment..."
 	@-pkill -f "uvicorn app.main:app" 2>/dev/null || true
 	@-pkill -f "vite.*5173" 2>/dev/null || true
@@ -132,7 +186,9 @@ hybrid-down:
 dev-up:
 	@echo "Starting full Docker development environment..."
 	@mkdir -p backend/.cache backend/data
-	@$(DOCKER_COMPOSE) up -d
+	@$(DEV_COMPOSE) up -d || { \
+		echo "❌ Start failed. If a container name is already in use, stop the stack that owns it;"; \
+		echo "   containers from before the dev project rename: make dev-import-volumes"; exit 1; }
 	@echo "⏳ Waiting for services to be ready..."
 	@sleep 5
 	@echo "✅ All services started in Docker"
@@ -145,12 +201,12 @@ dev-up:
 # Stop all Docker services
 dev-down:
 	@echo "Stopping Docker development environment..."
-	@$(DOCKER_COMPOSE) down
+	@$(DEV_COMPOSE) down
 	@echo "✅ Docker environment stopped"
 
 # Show Docker logs
 dev-logs:
-	@$(DOCKER_COMPOSE) logs -f
+	@$(DEV_COMPOSE) logs -f
 
 # ════════════════════════════════════════════════════════════════════
 # SERVICE MANAGEMENT
@@ -159,13 +215,10 @@ dev-logs:
 # Start database and Redis in Docker
 services-up:
 	@echo "Starting database services in Docker..."
-	@$(DOCKER_COMPOSE) -f docker-compose.services.yml up -d
-	@echo "⏳ Waiting for services to be ready..."
-	@sleep 3
-	@docker exec kidney_genetics_postgres pg_isready -U kidney_user -d kidney_genetics >/dev/null 2>&1 && \
-		echo "✅ PostgreSQL is ready" || echo "⚠️  PostgreSQL is starting..."
-	@docker exec kidney_genetics_redis redis-cli ping >/dev/null 2>&1 && \
-		echo "✅ Redis is ready" || echo "⚠️  Redis is starting..."
+	@$(SERVICES_COMPOSE) up -d --wait || { \
+		echo "❌ Start failed. If a container name is already in use, stop the stack that owns it;"; \
+		echo "   containers from before the dev project rename: make dev-import-volumes"; exit 1; }
+	@echo "✅ PostgreSQL and Redis are ready"
 	@echo ""
 	@echo "📍 Services:"
 	@echo "   PostgreSQL: localhost:5432"
@@ -174,8 +227,27 @@ services-up:
 # Stop Docker services
 services-down:
 	@echo "Stopping Docker services..."
-	@$(DOCKER_COMPOSE) -f docker-compose.services.yml down
+	@$(SERVICES_COMPOSE) down
 	@echo "✅ Docker services stopped"
+
+# One-time step for a development machine (docs/development.md): before the dev stacks got
+# their own project name, they shared the project named after the checkout directory with
+# production. Stops that old stack and copies its volumes. The old volumes are only read.
+OLD_DEV_PROJECT ?= $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')
+dev-import-volumes: require-no-prod
+	@[ "$(OLD_DEV_PROJECT)" != "$(DEV_PROJECT)" ] || { echo "❌ Old and new project are the same"; exit 1; }
+	@$(DOCKER_COMPOSE) -p $(OLD_DEV_PROJECT) -f docker-compose.yml down
+	@set -e; for v in postgres_data redis_data backend_cache backend_data; do \
+		old=$(OLD_DEV_PROJECT)_$$v; new=$(DEV_PROJECT)_$$v; \
+		if ! docker volume inspect $$old >/dev/null 2>&1; then echo "- $$old: not there, skipped"; continue; fi; \
+		if docker volume inspect $$new >/dev/null 2>&1; then echo "- $$new: exists already, skipped (docker volume rm it first to import)"; continue; fi; \
+		docker volume create --label com.docker.compose.project=$(DEV_PROJECT) \
+			--label com.docker.compose.volume=$$v $$new >/dev/null; \
+		docker run --rm -v $$old:/from:ro -v $$new:/to redis:7-alpine cp -a /from/. /to/ \
+			|| { docker volume rm $$new >/dev/null; exit 1; }; \
+		echo "✓ $$old -> $$new"; \
+	done
+	@echo "✅ Done. The $(OLD_DEV_PROJECT)_* volumes were kept."
 
 # Run backend locally
 backend:
@@ -237,42 +309,32 @@ mcp-test:
 # DATABASE MANAGEMENT
 # ════════════════════════════════════════════════════════════════════
 
-# Drop database (disconnects all users first)
-db-drop: services-up
+# Drop and recreate the development database (disconnects all users)
+db-drop: confirm-db-drop
+	@$(MAKE) services-up
 	@echo "🗑️  Dropping database (will disconnect all users)..."
-	@docker exec kidney_genetics_postgres psql -U kidney_user -d postgres -c \
-		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='kidney_genetics' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
-	@docker exec kidney_genetics_postgres psql -U kidney_user -d postgres -c "DROP DATABASE IF EXISTS kidney_genetics;" >/dev/null 2>&1 || true
-	@docker exec kidney_genetics_postgres psql -U kidney_user -d postgres -c "CREATE DATABASE kidney_genetics;"
+	@$(DEV_POSTGRES) psql -v ON_ERROR_STOP=1 -U kidney_user -d postgres \
+		-c "DROP DATABASE IF EXISTS kidney_genetics WITH (FORCE)" -c "CREATE DATABASE kidney_genetics"
 	@echo "✅ Database dropped and recreated"
 
 # Complete database reset (drop and recreate)
-db-reset: db-drop
+db-reset: confirm-db-reset
+	@$(MAKE) db-drop CONFIRM=yes
 	@echo "📦 Running migrations..."
 	@cd backend && uv run alembic upgrade head
 	@echo "🔧 Initializing annotation sources..."
-	@cd backend && uv run python -m app.scripts.init_annotation_sources || echo "⚠️  Annotation sources initialization failed"
+	@cd backend && uv run python -m app.scripts.init_annotation_sources
 	@echo "🎯 Running full database initialization (includes admin user)..."
 	@cd backend && uv run python scripts/initialize_database.py
 	@echo "✅ Database reset complete!"
 
-# Clean all data from database (keep structure)
-db-clean:
+# Clean all data from the database that backend/.env points to (keep structure)
+db-clean: confirm-db-clean
 	@echo "🧹 Cleaning database data..."
 	@cd backend && uv run python scripts/clean_database.py
 	@echo "🔄 Re-initializing database (views, admin, cache)..."
 	@cd backend && uv run python scripts/initialize_database.py
 	@echo "✅ Database cleaned and re-initialized!"
-
-# Run all data sources from scratch
-data-rebuild:
-	@echo "🔄 Rebuilding all data sources..."
-	@cd backend && uv run python scripts/rebuild_data.py
-	@echo "✅ Data rebuild complete!"
-
-# Full database reset and rebuild
-db-rebuild: db-clean data-rebuild
-	@echo "✅ Full database rebuild complete!"
 
 # ════════════════════════════════════════════════════════════════════
 # MONITORING
@@ -292,23 +354,13 @@ status:
 	@-ps aux | grep -E "vite" | grep -v grep >/dev/null 2>&1 && echo "  ✓ Frontend running" || echo "  ✗ Frontend not running"
 	@echo ""
 	@echo "📊 Database Statistics:"
-	@-cd backend && uv run python -c "\
-from sqlalchemy import create_engine, text; \
-from app.core.config import settings; \
-try: \
-    engine = create_engine(settings.DATABASE_URL); \
-    with engine.connect() as conn: \
-        genes = conn.execute(text('SELECT COUNT(*) FROM genes')).scalar(); \
-        evidence = conn.execute(text('SELECT COUNT(*) FROM gene_evidence')).scalar(); \
-        curations = conn.execute(text('SELECT COUNT(*) FROM gene_curations')).scalar(); \
-        print(f'  Genes:     {genes:,}'); \
-        print(f'  Evidence:  {evidence:,}'); \
-        print(f'  Curations: {curations:,}'); \
-except Exception as e: \
-    print('  Database not accessible');" 2>/dev/null || echo "  Database not accessible"
+	@out=$$(cd backend && uv run python -W ignore -c "from sqlalchemy import create_engine, text; from app.core.config import settings; conn = create_engine(settings.DATABASE_URL.get_secret_value()).connect(); [print(f'  {t}: {conn.execute(text(\"SELECT count(*) FROM \" + t)).scalar():,}') for t in ('genes', 'gene_evidence', 'gene_curations')]" 2>&1) \
+		&& echo "$$out" || { echo "  Database not accessible:"; echo "$$out" | grep -v '^ *$$' | tail -n 2 | cut -c1-200; }
 	@echo ""
 	@echo "📡 Data Source Status:"
-	@-curl -s http://localhost:8000/api/progress/status 2>/dev/null | python3 -c "import sys, json; data = json.loads(sys.stdin.read()) if sys.stdin.read() else []; [print(f\"  {'✓' if s['status'] == 'completed' else '○' if s['status'] == 'idle' else '⏳'} {s['source_name']}: {s['status']} ({s['progress_percentage']}%)\") for s in data]" 2>/dev/null || echo "  Backend API not accessible"
+	@out=$$(curl -sf http://localhost:8000/api/progress/status) \
+		&& echo "$$out" | python3 -c "import json, sys; [print(f\"  {s['source_name']}: {s['status']} ({s['progress_percentage']}%)\") for s in json.load(sys.stdin)['data']]" \
+		|| echo "  Backend API not accessible on http://localhost:8000"
 
 # ════════════════════════════════════════════════════════════════════
 # BENCHMARKING
@@ -333,12 +385,12 @@ benchmark-pipeline-fresh:
 # ════════════════════════════════════════════════════════════════════
 
 # Complete cleanup
-clean-all:
+clean-all: confirm-clean-all
 	@echo "🧹 Performing complete cleanup..."
 	@$(MAKE) hybrid-down
 	@$(MAKE) dev-down
 	@$(MAKE) clean-backend
-	@docker volume rm kidney-genetics-db_postgres_data 2>/dev/null || true
+	@docker volume rm -f $(DEV_PROJECT)_postgres_data
 	@rm -rf logs/*.log 2>/dev/null || true
 	@echo "✅ Cleanup complete!"
 
@@ -356,13 +408,16 @@ check-backend:
 	@cd backend && uv lock --check
 	@cd backend && uv run ruff check --no-fix app/
 	@cd backend && uv run ruff format --check app/
+	@cd backend && uv run alembic check
 	@cd backend && uv run pytest tests/ -v
 
 check-frontend:
-	@echo "🔍 Checking frontend lint, formatting, build, and tests..."
+	@echo "🔍 Checking frontend lint, formatting, types, build, and tests..."
 	@cd frontend && npm run lint:check
 	@cd frontend && npm run format:check
+	@cd frontend && npm run typecheck
 	@cd frontend && npm run build
+	@cd frontend && npm run check:prerender
 	@cd frontend && npm run test:run
 
 check-mcp:
@@ -373,6 +428,24 @@ check-mcp:
 	@cd mcp && uv run mypy src/
 	@cd mcp && uv run pytest
 	@$(MAKE) -C mcp contract-verify
+
+# contract-verify only compares generated code with the committed snapshot. This compares the
+# API paths the MCP server uses with the OpenAPI document of the backend in this checkout.
+contract-check-live:
+	@tmp=$$(mktemp) && trap 'rm -f "$$tmp"' EXIT && \
+	(cd backend && uv run python -c "import json, sys; from app.main import app; json.dump(app.openapi(), open(sys.argv[1], 'w'))" "$$tmp") && \
+	$(MAKE) -C mcp contract-check-live OPENAPI="$$tmp"
+
+scrapers-test: scrapers-test-literature scrapers-test-diagnostics
+	@echo "✅ Scraper tests complete!"
+
+scrapers-test-literature:
+	@cd scrapers/literature && uv run --locked --with 'pytest==9.0.3' pytest tests -q
+
+# diagnostics/ has no lockfile and declares no dependencies, so they are pinned here. That
+# also keeps it out of CI (AGENTS.md).
+scrapers-test-diagnostics:
+	@cd scrapers/diagnostics && uv run --no-project --with 'beautifulsoup4==4.14.3' --with 'pyyaml==6.0.3' --with 'pytest==9.0.3' pytest tests -q
 
 # Non-mutating lint checks. Ruff's backend configuration enables fixes by
 # default, so the backend check must explicitly opt out with --no-fix.
@@ -492,20 +565,8 @@ test-unit:
 # Run integration tests
 test-integration:
 	@echo "🧪 Running integration tests..."
-	@cd backend && uv run pytest tests/api tests/pipeline -v -m "integration"
+	@cd backend && uv run pytest tests -v -m "integration"
 	@echo "✅ Integration tests complete!"
-
-# Run end-to-end tests
-test-e2e:
-	@echo "🧪 Running E2E tests..."
-	@cd backend && uv run pytest tests/e2e -v -m "e2e" --tb=long
-	@echo "✅ E2E tests complete!"
-
-# Run critical tests (fast smoke test)
-test-critical:
-	@echo "🧪 Running critical tests..."
-	@cd backend && uv run pytest -v -m "critical"
-	@echo "✅ Critical tests complete!"
 
 # Run tests with coverage report
 test-coverage:
@@ -513,11 +574,6 @@ test-coverage:
 	@cd backend && uv run pytest --cov=app --cov-report=html --cov-report=term-missing --cov-report=xml
 	@echo "✅ Coverage report generated in backend/htmlcov/"
 	@echo "📊 Open backend/htmlcov/index.html to view coverage"
-
-# Run tests in watch mode (requires pytest-watch)
-test-watch:
-	@echo "🧪 Running tests in watch mode..."
-	@cd backend && uv run ptw -- -vv
 
 # Run only failed tests from last run
 test-failed:
@@ -544,197 +600,54 @@ clean-backend:
 	@echo "✅ Backend cache cleaned!"
 
 # ════════════════════════════════════════════════════════════════════
-# MIGRATION MANAGEMENT
+# BACKUP AND SCHEMA VERIFICATION
 # ════════════════════════════════════════════════════════════════════
 
-.PHONY: db-squash-migrations db-migration-backup db-backup-full db-migration-restore db-restore-full db-verify-views db-verify-tables db-verify-complete db-show-view-deps db-refresh-views
+.PHONY: db-verify-views db-validate-schema db-verify-complete db-show-view-deps
 
-# Create a quick backup of current migrations
-db-migration-backup:
-	@TIMESTAMP=$$(date +%Y%m%d_%H%M%S); \
-	mkdir -p backups/$$TIMESTAMP && \
-	cp -r backend/alembic/versions backups/$$TIMESTAMP/migrations && \
-	echo "✅ Migrations backed up to: backups/$$TIMESTAMP/migrations"
-
-# Create a comprehensive backup (migrations + schema + history)
+# Dump the development database, with the Alembic revision it belongs to
 db-backup-full:
-	@TIMESTAMP=$$(date +%Y%m%d_%H%M%S); \
-	echo "🔄 Creating comprehensive backup..." && \
-	mkdir -p backups/$$TIMESTAMP && \
-	cp -r backend/alembic/versions backups/$$TIMESTAMP/migrations 2>/dev/null && \
-	docker exec kidney_genetics_postgres pg_dump -U kidney_user -d kidney_genetics > backups/$$TIMESTAMP/database_full.sql && \
-	docker exec kidney_genetics_postgres pg_dump -U kidney_user -d kidney_genetics --schema-only > backups/$$TIMESTAMP/schema.sql && \
-	cd backend && uv run alembic history > ../backups/$$TIMESTAMP/migration_history.txt && \
-	cd backend && uv run alembic current > ../backups/$$TIMESTAMP/current_revision.txt && \
-	echo "✅ Full backup created in: backups/$$TIMESTAMP/" && \
-	echo "   Contents:" && \
-	echo "   - Migration files: backups/$$TIMESTAMP/migrations/" && \
-	echo "   - Full database: backups/$$TIMESTAMP/database_full.sql" && \
-	echo "   - Schema only: backups/$$TIMESTAMP/schema.sql" && \
-	echo "   - Migration history: backups/$$TIMESTAMP/migration_history.txt" && \
-	echo "   - Current revision: backups/$$TIMESTAMP/current_revision.txt"
+	@set -e; dir=backups/$$(date +%Y%m%d_%H%M%S); mkdir -p $$dir; \
+	$(DEV_POSTGRES) pg_dump -U kidney_user -d kidney_genetics > $$dir/database_full.sql; \
+	$(DEV_POSTGRES) psql -U kidney_user -d kidney_genetics -Atc "SELECT version_num FROM alembic_version" > $$dir/current_revision.txt; \
+	echo "✅ Backup created: $$dir/database_full.sql (revision $$(cat $$dir/current_revision.txt))"
 
-# Squash all migrations into a single initial migration
-db-squash-migrations: db-migration-backup
-	@echo "╔════════════════════════════════════════════════════════════════╗"
-	@echo "║           MIGRATION SQUASHING - DEVELOPMENT ONLY                ║"
-	@echo "╚════════════════════════════════════════════════════════════════╝"
-	@echo ""
-	@echo "⚠️  WARNING: This will:"
-	@echo "  • Delete all existing migration history"
-	@echo "  • Reset the development database completely"
-	@echo "  • Generate a new single migration from models"
-	@echo ""
-	@echo "This should ONLY be used in development environments!"
-	@echo ""
-	@read -p "Type 'squash' to confirm: " confirm; \
-	if [ "$$confirm" != "squash" ]; then \
-		echo "❌ Operation cancelled"; \
-		exit 1; \
-	fi
-	@echo ""
-	@echo "📦 Step 1/7: Creating comprehensive backup..."
-	@TIMESTAMP=$$(date +%Y%m%d_%H%M%S); \
-	mkdir -p backups/$$TIMESTAMP && \
-	cp -r backend/alembic/versions backups/$$TIMESTAMP/migrations 2>/dev/null || true && \
-	docker exec kidney_genetics_postgres pg_dump -U kidney_user -d kidney_genetics --schema-only > backups/$$TIMESTAMP/schema.sql 2>/dev/null || true && \
-	cd backend && uv run alembic history > ../backups/$$TIMESTAMP/migration_history.txt 2>/dev/null || true && \
-	echo "   ✓ Full backup created in: backups/$$TIMESTAMP/" && \
-	echo "     - Migration files: backups/$$TIMESTAMP/migrations/" && \
-	echo "     - Database schema: backups/$$TIMESTAMP/schema.sql" && \
-	echo "     - Migration history: backups/$$TIMESTAMP/migration_history.txt"
-	@echo ""
-	@echo "🔄 Step 2/7: Resetting database..."
-	@$(DOCKER_COMPOSE) -f docker-compose.services.yml down -v
-	@$(DOCKER_COMPOSE) -f docker-compose.services.yml up -d postgres
-	@sleep 5
-	@docker exec kidney_genetics_postgres pg_isready -U kidney_user -d kidney_genetics >/dev/null 2>&1 || \
-		(echo "   ⚠️  Waiting for database..." && sleep 5)
-	@echo "   ✓ Database reset complete"
-	@echo ""
-	@echo "🧹 Step 3/7: Cleaning migration directory..."
-	@rm -rf backend/alembic/versions/*.py
-	@echo "   ✓ Migration directory cleaned"
-	@echo ""
-	@echo "🔨 Step 4/7: Generating new squashed migration..."
-	@cd backend && uv run alembic revision --autogenerate \
-		-m "squashed_complete_schema_$$(date +%Y%m%d)" 2>&1 | \
-		grep -E "(Generating|Detected)" || echo "   ✓ Migration generated"
-	@echo ""
-	@echo "📝 Step 5/7: Review the generated migration"
-	@echo "   Location: backend/alembic/versions/"
-	@ls -la backend/alembic/versions/*.py | tail -1
-	@echo ""
-	@read -p "Press Enter to apply the migration, or Ctrl+C to abort: "
-	@echo ""
-	@echo "🚀 Step 6/7: Applying migration..."
-	@cd backend && uv run alembic upgrade head
-	@echo ""
-	@echo "✅ Step 7/7: Validating schema..."
-	@$(MAKE) db-validate-schema
-	@echo ""
-	@echo "✅ Migration squashing complete!"
-	@echo ""
-	@echo "Next steps:"
-	@echo "  1. Review the generated migration file"
-	@echo "  2. Test with: make test"
-	@echo "  3. Verify API: make backend (then check http://localhost:8000/docs)"
-	@echo "  4. If issues occur, restore with: make db-restore-full"
-
-# Restore migrations from a backup
-db-migration-restore:
-	@echo "Available backups:"
-	@ls -d backups/*/migrations 2>/dev/null | sed 's|backups/||;s|/migrations||' | sed 's/^/  - /' || echo "  No backups found"
-	@echo ""
-	@read -p "Enter backup timestamp to restore (e.g., 20250822_143022): " timestamp; \
-	if [ -d "backups/$$timestamp/migrations" ]; then \
-		rm -rf backend/alembic/versions/*.py && \
-		cp -r backups/$$timestamp/migrations/* backend/alembic/versions/ && \
-		echo "✅ Restored migrations from backup: $$timestamp"; \
-		echo "   Run 'make db-reset' to apply the restored migrations"; \
-	else \
-		echo "❌ Backup not found: backups/$$timestamp"; \
-		exit 1; \
-	fi
-
-# Restore complete database from backup
-db-restore-full:
+# Replace the development database with a dump made by db-backup-full
+db-restore-full: confirm-db-restore-full
 	@echo "Available full backups:"
-	@ls -f backups/*/database_full.sql 2>/dev/null | sed 's|backups/||;s|/database_full.sql||' | sed 's/^/  - /' || echo "  No full backups found"
-	@echo ""
-	@read -p "Enter backup timestamp to restore (e.g., 20250822_143022): " timestamp; \
-	if [ -f "backups/$$timestamp/database_full.sql" ]; then \
-		echo "🔄 Restoring database from backup..."; \
-		docker exec -i kidney_genetics_postgres psql -U kidney_user -d postgres -c "DROP DATABASE IF EXISTS kidney_genetics;" && \
-		docker exec -i kidney_genetics_postgres psql -U kidney_user -d postgres -c "CREATE DATABASE kidney_genetics;" && \
-		docker exec -i kidney_genetics_postgres psql -U kidney_user -d kidney_genetics < backups/$$timestamp/database_full.sql && \
-		if [ -d "backups/$$timestamp/migrations" ]; then \
-			rm -rf backend/alembic/versions/*.py && \
-			cp -r backups/$$timestamp/migrations/* backend/alembic/versions/ && \
-			echo "   ✓ Migrations restored"; \
-		fi && \
-		echo "✅ Full restoration complete from backup: $$timestamp"; \
-	else \
-		echo "❌ Full backup not found: backups/$$timestamp"; \
-		exit 1; \
-	fi
+	@ls backups/*/database_full.sql 2>/dev/null | cut -d/ -f2 | sed 's/^/  - /' | grep . || echo "  No full backups found"
+	@timestamp="$(BACKUP)"; \
+	[ -n "$$timestamp" ] || { printf 'Backup to restore (e.g. 20250822_143022, or pass BACKUP=...): '; read -r timestamp; }; \
+	dump=backups/$$timestamp/database_full.sql; \
+	[ -s "$$dump" ] || { echo "❌ Backup not found or empty: $$dump"; exit 1; }; \
+	$(MAKE) db-drop CONFIRM=yes && \
+	$(DEV_POSTGRES) psql -q -v ON_ERROR_STOP=1 --single-transaction -U kidney_user -d kidney_genetics < "$$dump" && \
+	echo "✅ Restored $$dump. If the code is newer, run: cd backend && uv run alembic upgrade head"
 
-# Validate database schema against models
+# Compare the database with the models and check that all migrations are applied
 db-validate-schema:
 	@echo "🔍 Validating database schema..."
-	@cd backend && uv run python -c "from sqlalchemy import create_engine, inspect; from app.core.config import settings; from app.models import Base; engine = create_engine(settings.DATABASE_URL); inspector = inspect(engine); db_tables = set(inspector.get_table_names()); model_tables = set(Base.metadata.tables.keys()); missing = model_tables - db_tables; extra = db_tables - model_tables - {'alembic_version'}; missing and print('Missing tables:', missing); extra and print('Extra tables:', extra); (not missing and not extra) and print('Schema is in sync')"
+	@cd backend && uv run alembic check
 
 # Verify all database views are created
 db-verify-views:
 	@echo "🔍 Verifying database views..."
-	@cd backend && uv run python -c "from sqlalchemy import create_engine, inspect; from app.core.config import settings; from app.db.views import ALL_VIEWS; engine = create_engine(settings.DATABASE_URL); inspector = inspect(engine); db_views = set(inspector.get_view_names()); expected_views = {view.name for view in ALL_VIEWS}; missing = expected_views - db_views; extra = db_views - expected_views; missing and print('Missing views:', missing); extra and print('Extra views:', extra); (not missing and not extra) and print('All', len(expected_views), 'views present')"
-
-# Verify all database tables are created
-db-verify-tables:
-	@echo "🔍 Verifying database tables..."
-	@COUNT=$$(docker exec kidney_genetics_postgres psql -U kidney_user -d kidney_genetics -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE';"); \
-	if [ "$$COUNT" -eq "13" ]; then \
-		echo "✅ All 13 tables present"; \
-	else \
-		echo "❌ Table count mismatch: found $$COUNT tables, expected 13"; \
-		docker exec kidney_genetics_postgres psql -U kidney_user -d kidney_genetics -c "\dt"; \
-	fi
+	@cd backend && uv run python -W ignore -c "from sqlalchemy import create_engine, inspect; from app.core.config import settings; from app.db.views import ALL_VIEWS; inspector = inspect(create_engine(settings.DATABASE_URL.get_secret_value())); missing = {v.name for v in ALL_VIEWS} - set(inspector.get_view_names()) - set(inspector.get_materialized_view_names()); raise SystemExit(f'❌ Missing views: {sorted(missing)}' if missing else print('✅ All', len(ALL_VIEWS), 'views present'))"
 
 # Verify complete database schema (tables + views)
-db-verify-complete: db-verify-tables db-verify-views db-validate-schema
+db-verify-complete: db-validate-schema db-verify-views
 	@echo "✅ Complete schema verification done"
 
 # Seed initial data from backend/app/data/seed/ (DiagnosticPanels + Literature)
 db-seed-initial:
 	@echo "Seeding initial data from seed files..."
-	@cd backend && uv run python -c "\
-		from app.core.database import SessionLocal; \
-		from app.core.initial_seeder import needs_initial_seeding, run_initial_seeding; \
-		import asyncio; \
-		db = SessionLocal(); \
-		print('Needs seeding:', needs_initial_seeding(db)); \
-		results = asyncio.run(run_initial_seeding(db)); \
-		print('Results:', results); \
-		db.close()"
+	@cd backend && uv run python -c "import asyncio; from app.core.database import SessionLocal; from app.core.initial_seeder import run_initial_seeding; db = SessionLocal(); print('Results:', asyncio.run(run_initial_seeding(db))); db.close()"
 	@echo "Initial seeding complete!"
 
 # Show detailed view dependencies
 db-show-view-deps:
-	@echo "📊 View dependency hierarchy:"
-	@cd backend && uv run python -c "\
-from app.db.views import ALL_VIEWS; \
-from app.db.replaceable_objects import topological_sort; \
-sorted_views = topological_sort(ALL_VIEWS); \
-print('  Tier 1 (no dependencies):'); \
-[print(f'    - {v.name}') for v in sorted_views if not v.dependencies]; \
-print('  Tier 2:'); \
-[print(f'    - {v.name} (depends on: {v.dependencies})') for v in sorted_views if v.dependencies and not any(dep in v.dependencies for v2 in sorted_views for dep in v2.dependencies if v2.name in v.dependencies)]; \
-"
-
-# Refresh all database views
-db-refresh-views:
-	@echo "🔄 Refreshing all database views..."
-	@cd backend && uv run python -c "from sqlalchemy import create_engine, text; from app.core.config import settings; from app.db.views import ALL_VIEWS; from app.db.replaceable_objects import topological_sort; engine = create_engine(settings.DATABASE_URL); sorted_views = topological_sort(ALL_VIEWS); conn = engine.connect(); trans = conn.begin(); [conn.execute(text(view.drop_statement())) for view in reversed(sorted_views)]; [conn.execute(text(view.create_statement())) for view in sorted_views]; trans.commit(); conn.close(); print('✅ All views refreshed successfully')"
+	@echo "📊 Views, dependencies first:"
+	@cd backend && uv run python -c "from app.db.views import ALL_VIEWS; from app.db.replaceable_objects import topological_sort; [print(f'  - {v.name}' + (f' (depends on: {\", \".join(v.dependencies)})' if v.dependencies else '')) for v in topological_sort(ALL_VIEWS)]"
 
 # Create log directory if it doesn't exist
 $(shell mkdir -p logs)
@@ -742,7 +655,7 @@ $(shell mkdir -p logs)
 # VERSION MANAGEMENT
 # ════════════════════════════════════════════════════════════════════
 
-.PHONY: version version-check bump-backend-minor bump-backend-patch bump-frontend-minor bump-frontend-patch bump-all-minor bump-all-patch
+.PHONY: version version-check
 
 # Show all component versions
 version:
@@ -757,60 +670,12 @@ version:
 	@cd frontend && node -p "'   Version: ' + require('./package.json').version"
 	@echo ""
 	@echo "🗄️  Database Schema:"
-	@cd backend && uv run python -c "\
-from sqlalchemy import create_engine, text; \
-from app.core.config import settings; \
-try: \
-    engine = create_engine(settings.DATABASE_URL); \
-    conn = engine.connect(); \
-    result = conn.execute(text('SELECT version, applied_at FROM schema_versions ORDER BY applied_at DESC LIMIT 1')).fetchone(); \
-    if result: \
-        print(f'   Version: {result.version}'); \
-        print(f'   Applied: {result.applied_at}'); \
-    else: \
-        print('   Not initialized'); \
-    conn.close(); \
-except Exception as e: \
-    print(f'   Error: {e}');" 2>/dev/null || echo "   Database not accessible"
+	@cd backend && uv run alembic current 2>/dev/null | sed 's/^/   Revision: /' | grep . || echo "   Database not accessible"
 
 # Check version via API (requires running backend)
 version-check:
 	@echo "🔍 Fetching versions from API..."
-	@curl -s http://localhost:8000/version 2>/dev/null | python3 -m json.tool || echo "❌ Backend not running on http://localhost:8000"
-
-# Bump backend minor version (0.1.0 -> 0.2.0)
-bump-backend-minor:
-	@cd backend && uv run python -c "import tomllib; f = open('pyproject.toml', 'rb'); data = tomllib.load(f); f.close(); parts = data['project']['version'].split('.'); new_version = f'{parts[0]}.{int(parts[1])+1}.0'; f = open('pyproject.toml', 'r'); content = f.read(); f.close(); content = content.replace(f'version = \"{data[\"project\"][\"version\"]}\"', f'version = \"{new_version}\"'); f = open('pyproject.toml', 'w'); f.write(content); f.close(); print(f'✅ Backend bumped: {data[\"project\"][\"version\"]} → {new_version}')"
-
-# Bump backend patch version (0.1.0 -> 0.1.1)
-bump-backend-patch:
-	@cd backend && uv run python -c "import tomllib; f = open('pyproject.toml', 'rb'); data = tomllib.load(f); f.close(); parts = data['project']['version'].split('.'); new_version = f'{parts[0]}.{parts[1]}.{int(parts[2])+1}'; f = open('pyproject.toml', 'r'); content = f.read(); f.close(); content = content.replace(f'version = \"{data[\"project\"][\"version\"]}\"', f'version = \"{new_version}\"'); f = open('pyproject.toml', 'w'); f.write(content); f.close(); print(f'✅ Backend bumped: {data[\"project\"][\"version\"]} → {new_version}')"
-
-# Bump frontend minor version (0.1.0 -> 0.2.0)
-bump-frontend-minor:
-	@cd frontend && npm version minor --no-git-tag-version && echo "✅ Frontend bumped to $$(node -p 'require(\"./package.json\").version')"
-
-# Bump frontend patch version (0.1.0 -> 0.1.1)
-bump-frontend-patch:
-	@cd frontend && npm version patch --no-git-tag-version && echo "✅ Frontend bumped to $$(node -p 'require(\"./package.json\").version')"
-
-# Bump all components (minor version)
-bump-all-minor:
-	@$(MAKE) bump-backend-minor
-	@$(MAKE) bump-frontend-minor
-	@echo ""
-	@echo "✅ All components bumped to minor versions"
-	@echo ""
-	@$(MAKE) version
-
-# Bump all components (patch version)
-bump-all-patch:
-	@$(MAKE) bump-backend-patch
-	@$(MAKE) bump-frontend-patch
-	@echo ""
-	@echo "✅ All components bumped to patch versions"
-	@echo ""
-	@$(MAKE) version
+	@curl -sf http://localhost:8000/version | python3 -m json.tool || echo "❌ Backend not running on http://localhost:8000"
 
 # ════════════════════════════════════════════════════════════════════
 # RELEASE MANAGEMENT
@@ -823,28 +688,41 @@ define get_version
 $(shell cd backend && uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
 endef
 
-# Helper: bump version in all 4 files (pyproject.toml, package.json, config.py, CITATION.cff)
-# Usage: $(call sync_version,NEW_VERSION)
-define sync_version_cmd
-	@echo "📦 Syncing version to $(1) across all files..."
-	@cd backend && sed -i 's/^version = ".*"/version = "$(1)"/' pyproject.toml && echo "   pyproject.toml: → $(1)"
-	@cd frontend && npm version $(1) --no-git-tag-version --allow-same-version > /dev/null && echo "   package.json: → $(1)"
-	@cd backend && sed -i 's/APP_VERSION: str = ".*"/APP_VERSION: str = "$(1)"/' app/core/config.py && echo "   config.py: → $(1)"
-	@sed -i 's/^version: .*/version: $(1)/' CITATION.cff && echo "   CITATION.cff: → $(1)"
+# Helper: bump the version everywhere (pyproject.toml, uv.lock, package.json, package-lock.json,
+# config.py, CITATION.cff, README.md image tags), then commit and tag.
+# uv.lock matters: the image build runs `uv sync --locked`, which fails on a stale lock.
+# Usage: $(call release_cmd,CURRENT,NEW)
+define release_cmd
+	@echo "🚀 Release: $(1) → $(2)"
+	@cd backend && uv version --no-sync $(2)
+	@cd frontend && npm version $(2) --no-git-tag-version --allow-same-version > /dev/null && echo "   package.json: → $(2)"
+	@cd backend && sed -i 's/APP_VERSION: str = ".*"/APP_VERSION: str = "$(2)"/' app/core/config.py && echo "   config.py: → $(2)"
+	@sed -i -e 's/^version: .*/version: $(2)/' -e "s/^date-released: .*/date-released: \"$$(date +%F)\"/" CITATION.cff && echo "   CITATION.cff: → $(2)"
+	@sed -i -E 's#(kidney-genetics-db/(backend|frontend|mcp)):[0-9]+\.[0-9]+\.[0-9]+#\1:$(2)#' README.md && echo "   README.md: → $(2)"
+	@$(MAKE) --no-print-directory release-verify
+	@git add backend/pyproject.toml backend/uv.lock frontend/package.json frontend/package-lock.json backend/app/core/config.py CITATION.cff README.md
+	@git commit -m "chore(release): bump version to $(2)"
+	@git tag -a "v$(2)" -m "Release v$(2)"
+	@echo ""
+	@echo "✅ Tagged v$(2). Now run:"
+	@echo "   git push && git push --tags"
 endef
 
-# Verify all 4 version files are in sync
+# Verify all version files are in sync
 release-verify: ## Verify all version files are in sync
 	@echo "🔍 Checking version sync..."
 	@BACKEND=$$(cd backend && uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])") && \
 	FRONTEND=$$(cd frontend && node -p "require('./package.json').version") && \
 	CONFIG=$$(grep 'APP_VERSION' backend/app/core/config.py | grep -oP '"[^"]+"' | tr -d '"') && \
 	CFF=$$(grep '^version:' CITATION.cff | awk '{print $$2}') && \
+	README=$$(grep -oP 'kidney-genetics-db/(backend|frontend|mcp):\K\S+' README.md | sort -u | xargs) && \
 	echo "   pyproject.toml: $$BACKEND" && \
 	echo "   package.json:   $$FRONTEND" && \
 	echo "   config.py:      $$CONFIG" && \
 	echo "   CITATION.cff:   $$CFF" && \
-	if [ "$$BACKEND" = "$$FRONTEND" ] && [ "$$BACKEND" = "$$CONFIG" ] && [ "$$BACKEND" = "$$CFF" ]; then \
+	echo "   README.md:      $$README" && \
+	(cd backend && uv lock --check >/dev/null 2>&1) || { echo "❌ backend/uv.lock is stale, run: cd backend && uv lock"; exit 1; } && \
+	if [ "$$BACKEND" = "$$FRONTEND" ] && [ "$$BACKEND" = "$$CONFIG" ] && [ "$$BACKEND" = "$$CFF" ] && [ "$$BACKEND" = "$$README" ]; then \
 		echo "" && echo "✅ All versions in sync: $$BACKEND"; \
 	else \
 		echo "" && echo "❌ Version mismatch! Run 'make release-patch' or fix manually." && exit 1; \
@@ -854,43 +732,19 @@ release-verify: ## Verify all version files are in sync
 release-patch: ## Bump patch version, commit, tag (then: git push && git push --tags)
 	$(eval CURRENT := $(call get_version))
 	$(eval NEW := $(shell echo $(CURRENT) | awk -F. '{print $$1"."$$2"."$$3+1}'))
-	@echo "🚀 Release: $(CURRENT) → $(NEW)"
-	$(call sync_version_cmd,$(NEW))
-	@echo ""
-	@git add backend/pyproject.toml frontend/package.json frontend/package-lock.json backend/app/core/config.py CITATION.cff
-	@git commit -m "chore: bump version to $(NEW)"
-	@git tag -a "v$(NEW)" -m "Release v$(NEW)"
-	@echo ""
-	@echo "✅ Tagged v$(NEW). Now run:"
-	@echo "   git push && git push --tags"
+	$(call release_cmd,$(CURRENT),$(NEW))
 
 # Bump minor (0.2.0 → 0.3.0), commit, and tag
 release-minor: ## Bump minor version, commit, tag (then: git push && git push --tags)
 	$(eval CURRENT := $(call get_version))
 	$(eval NEW := $(shell echo $(CURRENT) | awk -F. '{print $$1"."$$2+1".0"}'))
-	@echo "🚀 Release: $(CURRENT) → $(NEW)"
-	$(call sync_version_cmd,$(NEW))
-	@echo ""
-	@git add backend/pyproject.toml frontend/package.json frontend/package-lock.json backend/app/core/config.py CITATION.cff
-	@git commit -m "chore: bump version to $(NEW)"
-	@git tag -a "v$(NEW)" -m "Release v$(NEW)"
-	@echo ""
-	@echo "✅ Tagged v$(NEW). Now run:"
-	@echo "   git push && git push --tags"
+	$(call release_cmd,$(CURRENT),$(NEW))
 
 # Bump major (0.2.0 → 1.0.0), commit, and tag
 release-major: ## Bump major version, commit, tag (then: git push && git push --tags)
 	$(eval CURRENT := $(call get_version))
 	$(eval NEW := $(shell echo $(CURRENT) | awk -F. '{print $$1+1".0.0"}'))
-	@echo "🚀 Release: $(CURRENT) → $(NEW)"
-	$(call sync_version_cmd,$(NEW))
-	@echo ""
-	@git add backend/pyproject.toml frontend/package.json frontend/package-lock.json backend/app/core/config.py CITATION.cff
-	@git commit -m "chore: bump version to $(NEW)"
-	@git tag -a "v$(NEW)" -m "Release v$(NEW)"
-	@echo ""
-	@echo "✅ Tagged v$(NEW). Now run:"
-	@echo "   git push && git push --tags"
+	$(call release_cmd,$(CURRENT),$(NEW))
 
 # Tag current version without bumping (for initial release)
 release-tag: ## Tag current version without bumping (then: git push && git push --tags)
@@ -910,29 +764,33 @@ release-tag: ## Tag current version without bumping (then: git push && git push 
 .PHONY: npm-network-create npm-network-check
 
 # Production mode (NPM-integrated, no ports exposed)
+# docker-compose.prod.yml has no project name: it follows this directory's name, and so do
+# the production volumes. Do not rename the checkout directory of a production host.
 prod-build:
 	@echo "🔨 Building production images..."
-	$(DOCKER_COMPOSE) -f docker-compose.prod.yml build --no-cache
+	$(PROD_COMPOSE) build --no-cache
 
 prod-up:
 	@echo "🚀 Starting production deployment (NPM mode)..."
 	@echo "⚠️  Requires '$(NPM_SHARED_NETWORK_NAME)' network to exist!"
 	@$(MAKE) npm-network-check
-	$(DOCKER_COMPOSE) -f docker-compose.prod.yml up -d
+	$(PROD_COMPOSE) up -d
 
 prod-down:
 	@echo "🛑 Stopping production deployment..."
-	$(DOCKER_COMPOSE) -f docker-compose.prod.yml down
+	$(PROD_COMPOSE) down
 
 prod-logs:
-	$(DOCKER_COMPOSE) -f docker-compose.prod.yml logs -f --tail=100
+	$(PROD_COMPOSE) logs -f --tail=100
 
 prod-restart:
-	$(DOCKER_COMPOSE) -f docker-compose.prod.yml restart
+	$(PROD_COMPOSE) restart
 
 prod-health:
 	@echo "=== Production Health Check ==="
-	@docker ps --filter "name=kidney_genetics" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" || echo "No containers running"
+	@docker ps --filter "name=kidney_genetics" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+	@unhealthy=$$(docker ps -q --filter "name=kidney_genetics" --filter health=unhealthy | wc -l); \
+	[ "$$unhealthy" -eq 0 ] || { echo "❌ $$unhealthy unhealthy container(s). db_backup is unhealthy when no dump succeeded within 26 h."; exit 1; }
 
 # Test mode (standalone with exposed ports)
 prod-test-up:
@@ -940,15 +798,14 @@ prod-test-up:
 	@echo "Access:"
 	@echo "  - Frontend: http://localhost:8080"
 	@echo "  - Backend API: http://localhost:8001/health"
-	@echo "  - Database: localhost:5433"
-	$(DOCKER_COMPOSE) -f docker-compose.prod.test.yml up -d
+	$(PROD_TEST_COMPOSE) up -d
 
 prod-test-down:
 	@echo "🛑 Stopping test mode..."
-	$(DOCKER_COMPOSE) -f docker-compose.prod.test.yml down
+	$(PROD_TEST_COMPOSE) down
 
 prod-test-logs:
-	$(DOCKER_COMPOSE) -f docker-compose.prod.test.yml logs -f --tail=100
+	$(PROD_TEST_COMPOSE) logs -f --tail=100
 
 prod-test-health:
 	@echo "=== Test Mode Health Check ==="
