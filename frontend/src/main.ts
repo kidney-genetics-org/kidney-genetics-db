@@ -2,10 +2,8 @@ import './assets/main.css'
 import { ViteSSG } from 'vite-ssg'
 import { createPinia } from 'pinia'
 import App from './App.vue'
-import { routes, safeRedirectPath } from './router'
-
-const CHUNK_RELOAD_KEY = 'kgdb:chunk-reload'
-const CHUNK_RELOAD_COOLDOWN_MS = 30_000
+import { routes } from './router'
+import { reloadForStaleChunk, trackPreloadErrors } from './utils/chunkReload'
 
 export const createApp = ViteSSG(
   App,
@@ -21,22 +19,13 @@ export const createApp = ViteSSG(
         : undefined)
   },
   async ({ app, router }) => {
-    // vite-ssg (28.3.0, latest) registers its state guard with the deprecated next() callback
-    // right after this hook, which logs VUE_ROUTER_R0025 on every navigation. Adapt such
-    // guards to the return style: next(x) resolves the guard's result with x.
-    const beforeEach = router!.beforeEach
-    router!.beforeEach = guard =>
-      beforeEach(
-        guard.length > 2
-          ? (to, from) => new Promise(resolve => guard.call(undefined, to, from, resolve as never))
-          : guard
-      )
-
     // Create and install Pinia (vite-ssg does NOT do this automatically)
     const pinia = createPinia()
     app.use(pinia)
 
     if (!import.meta.env.SSR) {
+      trackPreloadErrors()
+
       // Start auth refresh immediately in parallel with other client-only module imports
       const { useAuthStore } = await import('./stores/auth')
       const authStore = useAuthStore()
@@ -112,23 +101,7 @@ export const createApp = ViteSSG(
 
       // Handle chunk load failures and other navigation errors
       router!.onError((error, to) => {
-        if (error.message.includes('Failed to fetch dynamically imported module')) {
-          let canReload = true
-          try {
-            const lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0')
-            if (Date.now() - lastReload < CHUNK_RELOAD_COOLDOWN_MS) {
-              canReload = false
-            } else {
-              window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
-            }
-          } catch {
-            // Storage unavailable — allow single navigation attempt
-          }
-          if (canReload) {
-            window.location.href = safeRedirectPath(to.fullPath)
-            return
-          }
-        }
+        if (reloadForStaleChunk(error, to.fullPath)) return
         window.logService?.error('Navigation error', {
           error: error.message,
           stack: error.stack,
