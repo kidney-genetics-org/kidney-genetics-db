@@ -22,7 +22,7 @@ from ..contract import (
 )
 from .errors import invalid_input
 from .resolve import symbol_for
-from .shaping import apply_budget, project_fields
+from .shaping import META_RESERVE, char_budget, project_fields
 
 # The detail tool each search hit hands off to.
 _RESOLVE_WITH_TOOL = "get_gene"
@@ -55,6 +55,38 @@ _SEARCH_FIELDS_BY_MODE: dict[str, tuple[str, ...]] = {
     ),
     "full": (),  # () == keep every field
 }
+
+#: Largest page the API serves.
+MAX_PAGE_SIZE = 100
+#: Serialized size to plan for one hit per mode: a 17-character symbol, a
+#: full-precision score, the longest tier and group, and all 7 evidence sources.
+_HIT_CHARS = {"minimal": 260, "compact": 300, "standard": 400, "full": 400}
+#: Upper bound for one hit: symbol and HGNC id at their database column widths.
+_WIDEST_HIT_CHARS = 620
+#: Size of ``pagination``, ``guidance`` and the surrounding keys.
+_SEARCH_OVERHEAD_CHARS = 700
+
+
+def max_page_size(mode: str) -> int:
+    """Return the largest page of hits that fits the budget of *mode*.
+
+    The page size is limited before the request and hits are never trimmed
+    afterwards. Trimming a page would lose its tail, because the next page starts
+    after the rows the API sent, not after the rows the caller saw.
+
+    Args:
+        mode: The resolved response_mode.
+
+    Returns:
+        A page size between 1 and :data:`MAX_PAGE_SIZE`.
+    """
+    by_budget = (char_budget(mode) - _SEARCH_OVERHEAD_CHARS) // _HIT_CHARS.get(
+        mode, _HIT_CHARS["full"]
+    )
+    cap = get_settings().max_response_chars_cap - META_RESERVE
+    by_cap = (cap - _SEARCH_OVERHEAD_CHARS) // _WIDEST_HIT_CHARS
+    return max(1, min(MAX_PAGE_SIZE, by_budget, by_cap))
+
 
 # Per-mode field ladder for the single-gene detail payload. ``minimal`` is the
 # core score fields; ``full`` keeps everything (including score_breakdown +
@@ -197,6 +229,9 @@ async def search_genes(
     ``page[size]``). Each returned hit carries an explicit ``resolve_with``
     handoff to ``get_gene``.
 
+    *page_size* is lowered to :func:`max_page_size` of the mode, so every page is
+    returned whole and following ``has_more`` visits each gene exactly once.
+
     Args:
         client: Authenticated :class:`ApiClient` instance.
         query: Free-text search → ``filter[search]``.
@@ -213,14 +248,16 @@ async def search_genes(
         sort: Sort field (a :data:`GENE_SORT_FIELD_VALUES` member, optionally
             ``-``-prefixed for descending) → ``sort``.
         page: 1-based page number → ``page[number]`` (default 1).
-        page_size: Results per page → ``page[size]`` (default 20).
+        page_size: Results per page → ``page[size]`` (default 20), at most
+            :func:`max_page_size` for the mode.
         response_mode: One of ``minimal``/``compact``/``standard``/``full``;
             controls the per-hit field set.
 
     Returns:
         A dict with keys ``genes`` (the shaped hits), ``pagination`` (a
-        normalized ``{total, page, page_size, page_count, has_more}`` block),
-        and ``guidance``.
+        normalized ``{total, page, page_size, page_count, has_more}`` block, plus
+        ``next`` with the arguments of the next page when there is one), and
+        ``guidance``.
 
     Raises:
         McpToolError: ``invalid_input`` for an out-of-vocabulary tier/group/sort
@@ -251,6 +288,8 @@ async def search_genes(
             hint="ensure min_count <= max_count",
         )
 
+    requested_page_size = page_size
+    page_size = min(page_size, max_page_size(response_mode))
     params: dict[str, Any] = {
         "page[number]": page,
         "page[size]": page_size,
@@ -285,9 +324,16 @@ async def search_genes(
         projected["resolve_with"] = _resolve_with(full.get("approved_symbol"))
         hits.append(projected)
 
+    pagination = _pagination_meta(meta, page, page_size)
+    if pagination["has_more"]:
+        pagination["next"] = {
+            "page": pagination["page"] + 1,
+            "page_size": pagination["page_size"],
+            "response_mode": response_mode,
+        }
     result: dict[str, Any] = {
         "genes": hits,
-        "pagination": _pagination_meta(meta, page, page_size),
+        "pagination": pagination,
         "guidance": (
             "Each hit carries a 'resolve_with' object naming the tool and argument"
             " (get_gene / gene_symbol) to fetch its full record — call it"
@@ -295,11 +341,14 @@ async def search_genes(
         ),
     }
 
-    # Enforce the advertised char budget on the (potentially large) hit list.
-    max_chars = get_settings().mode_char_budgets.get(response_mode, 12000)
-    result, dropped = apply_budget(result, max_chars)
-    if dropped is not None:
-        result["_dropped"] = dropped
+    if page_size < requested_page_size:
+        result["_meta"] = {
+            "page_size_requested": requested_page_size,
+            "page_size_note": (
+                f"page_size is limited to {page_size} in response_mode="
+                f"{response_mode}; pages and page_count use that size"
+            ),
+        }
 
     return result
 

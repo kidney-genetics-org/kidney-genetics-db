@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="KGDB_MCP_",
         env_file=".env",
+        # A retired variable left in .env must not stop the server.
+        extra="ignore",
         # A validation error must not print the value: it could be the token.
         hide_input_in_errors=True,
     )
@@ -27,15 +29,15 @@ class Settings(BaseSettings):
     cache_ttl_default_seconds: int = 300
     host: str = "0.0.0.0"
     port: int = 8789
-    protocol_version: str = "2025-11-25"
-    default_response_mode: str = "compact"
-    mode_char_budgets: dict[str, int] = {
+    mode_char_budgets: dict[str, Annotated[int, Field(ge=1000)]] = {
         "minimal": 4000,
         "compact": 12000,
         "standard": 24000,
         "full": 48000,
     }
-    max_response_chars_cap: int = 80000
+    #: Hard cap on one serialized tool result, envelope included. The floor keeps
+    #: ``get_capabilities`` (about 11,500 characters) whole.
+    max_response_chars_cap: int = Field(default=80000, ge=16000)
     allowed_origins: Annotated[list[str], NoDecode] = [
         "https://claude.ai",
         "https://claude.com",

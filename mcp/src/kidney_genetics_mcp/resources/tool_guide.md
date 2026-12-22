@@ -9,12 +9,13 @@
 | `search_genes` | Filtered gene search: by free-text `query`, `tier`, `group`, score/count ranges, and `source`; sorted and paginated. Returns id, symbol, hgnc_id, evidence_score, evidence_tier, evidence_group, sources. |
 | `get_gene` | Gene overview by `gene_symbol`: aggregate score, evidence_tier, evidence_group, sources, score_breakdown, source_scores. |
 | `get_gene_evidence` | Per-source scored evidence (the 7 evidence sources) for a gene, optionally filtered by `sources`. Each record: source_name, source_detail, normalized_score, evidence_date, evidence_data. |
-| `get_gene_annotations` | Descriptive annotations (the 10 annotation sources) for a gene, by KGDB `gene_id`, optionally filtered by `source`. |
+| `get_gene_annotations` | Descriptive annotations (the 11 annotation sources) for a gene, by KGDB `gene_id`, optionally filtered by `source`. |
 | `get_constraint_summary` | Fast pLI / oe_lof constraint plus NCBI / Ensembl / MANE identifiers for a gene, by `gene_id`. |
-| `get_interaction_partners` | STRING-PPI ranked interaction partners (local data; no live external call, no heavy graph build), by `gene_id`, filtered by `min_string_score` and `limit`. |
+| `get_interaction_partners` | STRING-PPI ranked interaction partners (local data; no live external call, no heavy graph build), by `gene_id`, filtered by `min_string_score`, paged with `limit` and `offset`. |
 | `get_database_stats` | Database-wide rollup: totals, coverage, quality, and source-overlap statistics. |
-| `list_sources` | The 17 data sources (7 evidence + 10 annotation): display_name, version, url, last_update, counts. Powers provenance. |
+| `list_sources` | The 18 data sources (7 evidence + 11 annotation): display_name, version, url, last_update, counts. Powers provenance. |
 | `get_release_citation` | Current published data release: version (CalVer), dataset DOI, citation_text, checksum, plus the software concept DOI. |
+| `list_curated_associations` | Published expert-reviewed gene–disease associations, optionally by `gene_symbol` and `relationship_type`, paged with `offset`. Not part of the evidence score. |
 
 ## Canonical Workflow
 
@@ -60,10 +61,24 @@ only if needed.
 | `standard` | 24 000 | Detailed gene / evidence review. |
 | `full` | 48 000 | Complete record export for further analysis. |
 
-Lists longer than 10 entries are sampled inline with a `*_total` / `*_returned`
-/ `*_truncated` / `*_note` signal; oversized payloads are trimmed to the mode
-budget with a `dropped_summary`. The applied mode and any truncation are always
-echoed in `meta`.
+The applied mode and any truncation are always echoed in `meta`. A list that is
+not returned whole carries a `*_total` / `*_returned` / `*_truncated` / `*_note`
+signal. An oversized payload is trimmed to the mode budget, inside a record if one
+record alone is too large: `truncated` is `true`, and `dropped_summary` lists the
+cut positions (`cut`) and how to get the rest (`retrieve`). A cut string ends with
+` [cut]`.
+
+## Paging
+
+- `search_genes` — repeat the call with the `pagination.next` arguments (same
+  filters and sort) until `has_more` is false. This visits every match exactly
+  once. A `page_size` above the mode's maximum (`get_capabilities` `limits`) is
+  lowered; `pagination.page_size` is the size used, and page numbers count pages
+  of that size.
+- `get_interaction_partners`, `list_curated_associations` — repeat the call with
+  `offset` set to `meta.next_offset` until `next_offset` is absent.
+- `get_gene_evidence` — request the sources named in
+  `meta.evidence_omitted_sources` with `sources`.
 
 ## Citation Contract
 

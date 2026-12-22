@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from .shaping import sample_with_signal
+from .shaping import apply_budget, char_budget
 
 #: ``/api/statistics/summary`` path (allowlisted, read-only).
 _SUMMARY_PATH = "/api/statistics/summary"
@@ -36,8 +36,8 @@ async def get_database_stats(
     Reads ``/api/statistics/summary`` and returns the JSON:API ``data`` block
     projected to the sections allowed for *response_mode* (see
     :data:`_SECTIONS_BY_MODE`). The pairwise-overlap matrix only appears in
-    ``full`` and is sampled to a bounded inline list with a meta signal so a
-    long matrix never blows the token budget.
+    ``full``, whole unless it exceeds the mode's character budget (7 evidence
+    sources give 21 pairs, far below it).
 
     Args:
         client: Configured :class:`~kidney_genetics_mcp.client.api_client.ApiClient`.
@@ -45,8 +45,7 @@ async def get_database_stats(
 
     Returns:
         A dict with the projected statistics sections, ``data_class`` (attached
-        by ``run_tool``), and an optional ``_meta`` block carrying overlap
-        sampling signals.
+        by ``run_tool``).
     """
     payload: Any = await client.get(_SUMMARY_PATH)
     data: dict[str, Any] = {}
@@ -57,19 +56,12 @@ async def get_database_stats(
 
     sections = _SECTIONS_BY_MODE.get(response_mode, _SECTIONS_BY_MODE["compact"])
     out: dict[str, Any] = {}
-    meta_signals: dict[str, Any] = {}
-
     for section in sections:
         value = data.get(section)
-        if value is None:
-            continue
-        if section == "pairwise_overlaps" and isinstance(value, list):
-            sampled, signal = sample_with_signal(value, "pairwise_overlaps")
-            out["pairwise_overlaps"] = sampled
-            meta_signals.update(signal)
-        else:
+        if value is not None:
             out[section] = value
 
-    if meta_signals:
-        out["_meta"] = meta_signals
+    out, dropped = apply_budget(out, char_budget(response_mode))
+    if dropped is not None:
+        out["_dropped"] = dropped
     return out

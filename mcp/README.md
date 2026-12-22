@@ -12,7 +12,7 @@ auth, no pipeline or staging surfaces.
 ## What it is
 
 [Kidney-Genetics-DB](https://kidney-genetics.org) is a curated database of
-kidney disease-related genes with comprehensive annotations from 17 sources
+kidney disease-related genes with comprehensive annotations from 18 sources
 (PanelApp, ClinGen, GenCC, HPO, ClinVar, gnomAD, GTEx, UniProt, STRING PPI, and
 more). This MCP server makes that dataset queryable by LLM agents (Claude and
 other MCP-compatible hosts) **over the public REST API only** — it holds no
@@ -51,10 +51,38 @@ Every tool returns `structuredContent` mirrored as JSON text:
 }
 ```
 
-Size bound (GTS-CORE-TXT-03, not attested): list fields are trimmed to the
-`response_mode` character budget and the cut is reported in `result.meta` as
-`truncated: true` with a `dropped_summary`; a single record is never cut, so
-one oversized record is not bounded.
+**Size bound** (GTS-CORE-TXT-03, not attested). The tools that return lists or
+annotation and evidence blobs trim their payload to the `response_mode` character
+budget: whole records first, then, if one record is still too large, the record
+itself. `KGDB_MCP_MAX_RESPONSE_CHARS_CAP` bounds the serialized envelope of every
+tool, error frames included. (MCP carries that envelope twice, as
+`structuredContent` and as its JSON text.) A cut is always reported in
+`result.meta`:
+
+```json
+{
+  "truncated": true,
+  "dropped_summary": {
+    "dropped_records": 0,
+    "reason": "max_response_chars",
+    "cut": [
+      {"path": "string_ppi[0].data.interactions", "unit": "items", "total": 20000, "returned": 455}
+    ],
+    "cut_count": 1,
+    "retrieve": "how to get the rest"
+  }
+}
+```
+
+A cut string also ends with ` [cut]`.
+
+**Paging.** Each of these visits every match exactly once:
+
+| Tool | How to continue |
+|---|---|
+| `search_genes` | Repeat the call with the `pagination.next` arguments until `has_more` is false. A page is never trimmed; instead `page_size` is lowered before the request to what the mode's budget holds (`get_capabilities` → `limits.genes_page_size_max_by_mode`), and `pagination.page_size` is the size used. |
+| `get_interaction_partners`, `list_curated_associations` | Repeat the call with `offset` = `meta.next_offset` until `next_offset` is absent. |
+| `get_gene_evidence` | `meta.evidence_omitted_sources` names the sources left out; request them with `sources`. |
 
 `data_version` is the version of the live KGDB API that served the data (the
 API serves the current database, not a data release; cite the release with
@@ -83,13 +111,13 @@ token cost — start `compact` and widen only if needed.
 | `search_genes` | Filtered gene search: `query`, `tier`, `group`, `min_score`/`max_score`, `min_count`/`max_count`, `source`, `sort`, `page`, `page_size`. Returns id, symbol, hgnc_id, evidence_score, evidence_tier, evidence_group, sources. |
 | `get_gene` | Gene overview by symbol: score, evidence_tier, evidence_group, sources, score_breakdown, source_scores. |
 | `get_gene_evidence` | Per-source scored evidence (7 evidence sources): source_name, source_detail, normalized_score, evidence_date, and mode-projected evidence data. |
-| `get_gene_annotations` | Descriptive annotations (10 annotation sources) for a resolved `gene_id`, optionally filtered by `source`. |
+| `get_gene_annotations` | Descriptive annotations (11 annotation sources) for a resolved `gene_id`, optionally filtered by `source`. |
 | `get_constraint_summary` | Fast pLI / oe_lof constraint summary plus NCBI / Ensembl / MANE identifiers for a `gene_id`. |
-| `get_interaction_partners` | STRING-PPI ranked interaction partners from local data (no graph build). Params: `gene_id`, `min_string_score`, `limit`. |
+| `get_interaction_partners` | STRING-PPI ranked interaction partners from local data (no graph build). Params: `gene_id`, `min_string_score`, `limit`, `offset`. |
 | `get_database_stats` | Dashboard rollup: totals, coverage, quality, and source overlaps. |
-| `list_sources` | The 17 data sources with display_name, version, url, last_update, and counts. Powers provenance. |
+| `list_sources` | The 18 data sources with display_name, version, url, last_update, and counts. Powers provenance. |
 | `get_release_citation` | Current published data release: version (CalVer), dataset DOI, citation_text, and checksum, plus the software concept DOI. |
-| `list_curated_associations` | Published expert-reviewed gene–disease associations (optionally by `gene_symbol` and `relationship_type`); separate from the evidence score. |
+| `list_curated_associations` | Published expert-reviewed gene–disease associations (optionally by `gene_symbol` and `relationship_type`, paged with `offset`); separate from the evidence score. |
 
 The resolution chain is explicit: `resolve_gene` / `search_genes`
 return a typed identity with a `resolve_with: {tool, argument, value}` hint per
@@ -197,9 +225,7 @@ validation.
 | `KGDB_MCP_CACHE_TTL_DEFAULT_SECONDS` | `300` | In-process response cache TTL (seconds). |
 | `KGDB_MCP_HOST` | `0.0.0.0` | Bind address for the MCP HTTP server. |
 | `KGDB_MCP_PORT` | `8789` | Port for the MCP HTTP server. |
-| `KGDB_MCP_PROTOCOL_VERSION` | `2025-11-25` | MCP protocol version advertised in responses. |
-| `KGDB_MCP_DEFAULT_RESPONSE_MODE` | `compact` | Default payload mode (`minimal` / `compact` / `standard` / `full`). |
-| `KGDB_MCP_MAX_RESPONSE_CHARS_CAP` | `80000` | Hard cap on response size (characters). |
+| `KGDB_MCP_MAX_RESPONSE_CHARS_CAP` | `80000` | Hard cap on one serialized tool result, envelope included (characters, at least 16000). Mode budgets above it are lowered. |
 | `KGDB_MCP_ALLOWED_ORIGINS` | `https://claude.ai,https://claude.com` | Comma-separated `Origin`-header allowlist (browser clients). Non-browser clients without an `Origin` header are always allowed. |
 | `KGDB_MCP_REDIS_URL` | *(none)* | Optional Redis URL for the distributed rate-limit backend. When unset, uses the in-process limiter. If Redis fails, each process falls back to its own in-process global limit. |
 | `KGDB_MCP_RATE_LIMIT_GLOBAL_RPS` | `10.0` | Global rate limit (requests per second). |

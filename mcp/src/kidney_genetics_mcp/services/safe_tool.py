@@ -17,15 +17,57 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ..client.api_client import FETCH_TIMES
+from ..config import get_settings
 from ..contract import VERSION
 from .errors import McpToolError
-from .shaping import build_meta
+from .shaping import apply_budget, build_meta
 
 if TYPE_CHECKING:
     from ..client.api_client import ApiClient
 
 #: ``_meta.source``: the source database's short name (the namespace token).
 SOURCE = "kgdb"
+
+
+#: Room for what ``EnvelopeMiddleware`` stamps after the size check.
+_STAMP_CHARS = 256
+#: Room for the summary of a cut made by the size check itself.
+_CUT_SUMMARY_CHARS = 1500
+
+
+def _enforce_cap(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Cut an envelope that exceeds ``max_response_chars_cap``.
+
+    Services already budget their large lists; this is the bound for every tool
+    and for error frames (``choices``), whatever the data look like.
+
+    Args:
+        envelope: A complete success or error frame.
+
+    Returns:
+        The frame, at most the hard cap in size once it is stamped.
+    """
+    cap = get_settings().max_response_chars_cap - _STAMP_CHARS
+    size = len(json.dumps(envelope, default=str))
+    if size <= cap:
+        return envelope
+    if envelope["success"] is not True:
+        frame, dropped = apply_budget(envelope, cap - _CUT_SUMMARY_CHARS)
+        return {**frame, "truncated": True, "dropped_summary": dropped}
+    body = {k: v for k, v in envelope["result"].items() if k != "meta"}
+    fixed = size - len(json.dumps(body, default=str))
+    body, dropped = apply_budget(
+        body,
+        cap - fixed - _CUT_SUMMARY_CHARS,
+        retrieve="use a narrower response_mode or a filter of this tool",
+    )
+    meta = {
+        **envelope["result"]["meta"],
+        "effective_chars": len(json.dumps(body, default=str)),
+        "dropped_summary": dropped,
+        "truncated": True,
+    }
+    return {**envelope, "result": {**body, "meta": meta}}
 
 
 def _utc(epoch: float) -> str:
@@ -84,7 +126,7 @@ async def run_tool(
         result = await coro_factory()
         fetched = FETCH_TIMES.get() or []
     except McpToolError as exc:
-        return exc.to_envelope()
+        return _enforce_cap(exc.to_envelope())
     except Exception:  # noqa: BLE001 — never leak an internal error to clients
         return McpToolError(
             "internal",
@@ -111,4 +153,4 @@ async def run_tool(
     if client is not None:
         envelope_meta["data_version"] = await _data_version(client)
         envelope_meta["retrieved_at"] = _utc(min(fetched) if fetched else time.time())
-    return {"success": True, "result": result, "_meta": envelope_meta}
+    return _enforce_cap({"success": True, "result": result, "_meta": envelope_meta})

@@ -62,7 +62,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
           ``high_confidence_genes``.
         - ``coverage`` — single-/multi-source gene counts and source variety.
         - ``pairwise_overlaps`` — the source-vs-source overlap matrix (only in
-          ``full``; sampled with a meta signal when long).
+          ``full``).
 
         Sections widen with ``response_mode``: ``minimal`` returns only
         ``overview``; ``compact`` adds ``quality``; ``standard`` adds
