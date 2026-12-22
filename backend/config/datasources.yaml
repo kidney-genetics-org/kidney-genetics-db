@@ -38,6 +38,9 @@ datasources:
       max_pages: 500  # Stop after 500 pages max for smart updates
       duplicate_threshold: 0.9  # Stop at 90% duplicates
       consecutive_pages: 3  # Need 3 consecutive high-duplicate pages
+      # Known articles end the run only behind this many days of publication dates: PubMed adds
+      # articles long after they were published. A full update finds the even later ones.
+      lookback_days: 365
     full_update:
       max_pages: null  # No limit (get all pages) for full updates
     min_publications: 1  # Minimum publications for gene inclusion (1 = include everything)

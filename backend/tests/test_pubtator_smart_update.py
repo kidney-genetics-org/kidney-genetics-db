@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import date, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -21,19 +22,30 @@ BY_RELEVANCE = "score desc"
 
 
 class FakePubTator:
-    """Corpus of (pmid, symbol) in index order, served newest first or by relevance (oldest)."""
+    """Corpus in the order PubMed indexed it, one article per page.
+
+    Like the real API, "date desc" sorts by publication date, which may lie months before or
+    after the day an article is added. "score desc" serves the index order.
+    """
 
     def __init__(self, tag: str) -> None:
         self.tag = tag
-        self.corpus: list[tuple[str, str]] = []
+        self.corpus: list[tuple[str, str, date]] = []
         self.requests: list[tuple[int, str]] = []
-        self.failing: set[int] = set()
+        self.failing: set[Any] = set()  # pages, sort orders or (page, sort order)
+        self.answers: dict[int, Any] = {}  # instead of the page
+        self.clamps = False  # serve the last page for any page behind it
         self.unresolved: dict[str, str] = {}  # symbol -> normaliser status
         self.normalized: list[str] = []
         self.before_page: Any = None
 
-    def add(self, *names: str) -> None:
-        self.corpus += [(f"{self.tag}{n}", self.symbol(n)) for n in names]
+    def add(self, *names: str, published_in_days: int | None = None) -> None:
+        """Index articles; by default each is a day newer than the last, all long published."""
+        for name in names:
+            published = date(2000, 1, 1) + timedelta(days=len(self.corpus))
+            if published_in_days is not None:
+                published = date.today() + timedelta(days=published_in_days)
+            self.corpus.append((f"{self.tag}{name}", self.symbol(name), published))
 
     def symbol(self, name: str) -> str:
         return f"PTS{self.tag}{name}"
@@ -50,19 +62,28 @@ class FakePubTator:
             if self.before_page:
                 self.before_page(page)
             self.requests.append((page, source.sort_order))
-            if page in self.failing:
+            sort = source.sort_order
+            if {page, sort, (page, sort)} & self.failing:
                 raise TimeoutError("provider down")
-            newest_first = source.sort_order == NEWEST_FIRST
-            ordered = self.corpus[::-1] if newest_first else self.corpus
+            if page in self.answers:
+                return self.answers[page]
+            ordered = self.corpus
+            if source.sort_order == NEWEST_FIRST:
+                ordered = sorted(
+                    self.corpus, key=lambda a: (a[2], self.corpus.index(a)), reverse=True
+                )
+            if self.clamps:
+                page = min(page, len(ordered))
             return {
                 "results": [
                     {
                         "pmid": pmid,
                         "score": 1.0,
                         "title": "t",
+                        "date": f"{published}T00:00:00Z",
                         "text_hl": f"@GENE_{symbol} @GENE_1 @@@{symbol}@@@",
                     }
-                    for pmid, symbol in ordered[page - 1 : page]
+                    for pmid, symbol, published in ordered[page - 1 : page]
                 ],
                 "count": len(ordered),
                 "total_pages": len(ordered),
@@ -154,6 +175,14 @@ def _set_metadata(session: Any, **metadata: Any) -> None:
     row = session.query(DataSourceProgress).filter_by(source_name="PubTator").one()
     row.progress_metadata = metadata
     session.commit()
+
+
+def _pause(session: Any) -> None:
+    """What the pause endpoint does, in a session of its own."""
+    with session.bind.begin() as conn:
+        conn.execute(
+            text("UPDATE data_source_progress SET status = 'paused' WHERE source_name = 'PubTator'")
+        )
 
 
 def _names(prefix: str, n: int) -> list[str]:
@@ -251,20 +280,43 @@ async def test_articles_without_a_resolvable_gene_do_not_keep_a_smart_run_going(
 
 
 @pytest.mark.asyncio
-async def test_smart_request_finishes_an_interrupted_full_run(db):
+async def test_smart_request_finishes_an_aborted_full_run_after_the_new_articles(db):
     session, api = db
-    api.add(*_names("G", 6))
-    api.failing = {3, 4, 5, 6, 7}
+    api.add(*_names("G", 20))
+    api.failing = set(range(3, 21))
     with pytest.raises(Exception, match="unavailable"):
         await api.source(session).update_data(session, None, mode="full")
     api.failing = set()
     api.requests.clear()
 
-    stats = await api.source(session).update_data(session, None, mode="smart")
+    await api.source(session).update_data(session, None, mode="smart")
 
-    assert stats["mode"] == "full"
-    assert api.requests[0] == (3, BY_RELEVANCE)
-    assert _stored(session, api) == set(_names("G", 6))
+    assert api.requests[0] == (1, NEWEST_FIRST)
+    assert [page for page, sort in api.requests if sort == BY_RELEVANCE] == list(range(3, 21))
+    assert _stored(session, api) == set(_names("G", 20))
+    assert "interrupted_full" not in _metadata(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pages", [range(6, 11), range(6, 31), range(1, 60)])
+async def test_unreadable_pages_of_a_full_run_never_block_smart_requests(db, pages):
+    session, api = db
+    api.add(*_names("OLD", 40))
+    await api.source(session).update_data(session, None, mode="full")
+    api.failing = {(page, BY_RELEVANCE) for page in pages}
+    with pytest.raises(Exception, match="unavailable"):
+        await api.source(session).update_data(session, None, mode="full")
+
+    for i in range(8):
+        api.add(f"NEW{i}")
+        stats = await api.source(session).update_data(session, None, mode="smart")
+        assert f"NEW{i}" in _stored(session, api)
+        assert stats["incomplete"] is True
+        if "last_page" not in _metadata(session):
+            break  # the full run got past the pages
+
+    assert set(_names("OLD", 40)) <= _stored(session, api)  # nothing pruned
+    assert "last_page" not in _metadata(session)
 
 
 @pytest.mark.asyncio
@@ -361,22 +413,12 @@ async def test_article_is_read_again_after_a_transient_gene_lookup_failure(db):
 
 
 @pytest.mark.asyncio
-async def test_pause_stops_after_the_current_page_and_resume_continues(db, test_engine):
+async def test_pause_stops_after_the_current_page_and_resume_continues(db):
     session, api = db
     api.add(*_names("G", 6))
     tracker = ProgressTracker(session, "PubTator")
 
-    def pause_at_page_3(page: int) -> None:
-        if page == 3:
-            with test_engine.begin() as conn:
-                conn.execute(
-                    text(
-                        "UPDATE data_source_progress SET status = 'paused' "
-                        "WHERE source_name = 'PubTator'"
-                    )
-                )
-
-    api.before_page = pause_at_page_3
+    api.before_page = lambda page: page != 3 or _pause(session)
     stats = await api.source(session).update_data(session, tracker, mode="full")
 
     assert stats["status"] == "paused"
@@ -395,11 +437,185 @@ async def test_pause_stops_after_the_current_page_and_resume_continues(db, test_
     assert row.status == SourceStatus.completed
 
 
-def test_dates_out_of_order_show_that_the_sort_was_ignored():
-    def page(*dates: str) -> list[dict[str, Any]]:
-        return [{"date": d} for d in dates]
+def _missing(session: Any, api: FakePubTator) -> set[str]:
+    """Names of the corpus articles that are not stored."""
+    return {pmid.removeprefix(api.tag) for pmid, *_ in api.corpus} - _stored(session, api)
 
-    newest_first = PubTatorUnifiedSource._newest_first
-    assert newest_first(page("2026-03-01T00:00:00Z", "2026-02-01T00:00:00Z"))
-    assert not newest_first(page("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"))
-    assert newest_first(page("Mar 2026", "Apr 2026"))  # unknown format proves nothing
+
+@pytest.mark.asyncio
+async def test_new_articles_behind_known_future_dated_ones_are_found(db):
+    """Year-end issues fill the first pages for months; new articles are dated before them."""
+    session, api = db
+    api.add(*_names("OLD", 8))
+    api.add(*_names("ISSUE", 6), published_in_days=20)
+    api.add(*_names("RECENT", 6), published_in_days=-60)
+    await api.source(session).update_data(session, None, mode="full")
+    api.add("TODAY", published_in_days=0)
+    api.add("BACKFILLED", published_in_days=-300)
+    api.requests.clear()
+
+    stats = await api.source(session).update_data(session, None, mode="smart")
+
+    assert _missing(session, api) == set()
+    assert stats["incomplete"] is False and stats["warnings"] == []
+    assert len(api.requests) == 14 + 3  # the look-back, then three known pages
+
+
+@pytest.mark.asyncio
+async def test_page_limit_inside_the_look_back_is_reported(db):
+    session, api = db
+    api.add(*_names("OLD", 8))
+    api.add(*_names("RECENT", 6), published_in_days=-60)
+    await api.source(session).update_data(session, None, mode="full")
+    source = api.source(session)
+    source.smart_max_pages = 4
+
+    stats = await source.update_data(session, None, mode="smart")
+
+    assert stats["incomplete"] is True
+    assert "look-back" in stats["warnings"][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"results": [], "count": 8, "total_pages": 8},
+        {"results": None, "count": 8, "total_pages": 8},
+        {"results": [], "count": 0, "total_pages": 0},
+        {"results": [], "count": 2, "total_pages": 2},
+        {"detail": "internal error"},
+    ],
+)
+async def test_page_without_articles_does_not_end_a_full_run(db, answer):
+    session, api = db
+    api.add(*_names("G", 8))
+    await api.source(session).update_data(session, None, mode="full")
+    api.answers = {4: answer}
+
+    stats = await api.source(session).update_data(session, None, mode="full")
+
+    assert _missing(session, api) == set()  # nothing pruned
+    assert stats["incomplete"] is True
+    assert stats.get("entries_deleted", 0) == 0
+    assert _metadata(session)["retry_pages"][0]["pages"] == [4]
+
+
+@pytest.mark.asyncio
+async def test_full_run_that_read_fewer_articles_than_reported_does_not_prune(db):
+    session, api = db
+    api.add(*_names("G", 8))
+    await api.source(session).update_data(session, None, mode="full")
+    lost = api.corpus.pop()
+    api.answers = {
+        7: {
+            "results": [{"pmid": "1", "text_hl": None}],
+            "count": 30,  # says 30 articles, but serves 7 pages
+            "total_pages": 7,
+        }
+    }
+
+    stats = await api.source(session).update_data(session, None, mode="full")
+
+    assert lost[0].removeprefix(api.tag) in _stored(session, api)
+    assert stats["incomplete"] is True
+    assert "7 of 30 articles" in stats["warnings"][0]
+
+
+@pytest.mark.asyncio
+async def test_full_run_ends_when_the_api_repeats_the_last_page(db):
+    session, api = db
+    api.add(*_names("G", 4))
+    api.clamps = True
+
+    def stop(page: int) -> None:
+        assert len(api.requests) < 20, "endless run"
+
+    api.before_page = stop
+
+    stats = await api.source(session).update_data(session, None, mode="full")
+
+    assert len(api.requests) == 4
+    assert stats["incomplete"] is False
+    assert _stored(session, api) == set(_names("G", 4))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["full", "smart"])
+async def test_resumed_run_admits_that_newer_articles_may_be_missing(db, mode):
+    session, api = db
+    api.add(*_names("G", 6))
+    api.before_page = lambda page: page != 3 or _pause(session)
+    tracker = ProgressTracker(session, "PubTator")
+    await api.source(session).update_data(session, tracker, mode=mode)
+    api.before_page = None
+    api.add("NEW")  # on page 1 of the smart order, which the resumed run has behind it
+
+    stats = await api.source(session).update_data(session, tracker, mode=mode)
+
+    assert "last_page" not in _metadata(session)
+    assert stats["incomplete"] is True
+    assert "since the interruption" in stats["warnings"][0]
+
+
+@pytest.mark.asyncio
+async def test_max_pages_limits_every_full_run_to_the_same_pages(db):
+    session, api = db
+    api.add(*_names("G", 8))
+    for _ in range(3):
+        api.requests.clear()
+        source = api.source(session)
+        source.max_pages = 4
+        stats = await source.update_data(session, None, mode="full")
+        assert [page for page, _ in api.requests] == [1, 2, 3, 4]
+        assert stats["incomplete"] is True
+
+
+@pytest.mark.asyncio
+async def test_smart_run_without_news_leaves_updated_at_alone(db):
+    session, api = db
+    api.add(*_names("OLD", 4))
+    api.add(*_names("RECENT", 4), published_in_days=-10)
+    await api.source(session).update_data(session, None, mode="full")
+
+    def last_updated() -> Any:
+        session.commit()
+        return session.execute(
+            text("SELECT max(updated_at) FROM gene_evidence WHERE source_name = 'PubTator'")
+        ).scalar()
+
+    before = last_updated()
+    stats = await api.source(session).update_data(session, None, mode="smart")
+    assert last_updated() == before
+    assert stats["evidence_updated"] == 0
+
+    api.add("NEW")
+    await api.source(session).update_data(session, None, mode="smart")
+    assert last_updated() > before
+
+
+@pytest.mark.asyncio
+async def test_failed_page_is_found_again_although_articles_were_added_during_the_run(db):
+    session, api = db
+    api.add(*_names("G", 12))
+    api.failing = {6}
+    api.before_page = lambda page: api.add("NEW0", "NEW1") if page == 10 else None
+    await api.source(session).update_data(session, None, mode="smart")
+    assert "G6" in _missing(session, api)
+    api.failing, api.before_page = set(), None
+
+    await api.source(session).update_data(session, None, mode="smart")
+
+    assert _missing(session, api) == set()
+
+
+@pytest.mark.asyncio
+async def test_article_without_score_or_date_is_stored(db):
+    session, api = db
+    article = {"pmid": "1", "score": None, "date": None}
+    article["text_hl"] = f"@GENE_{api.symbol('X')} @GENE_1 @@@x@@@"
+    api.answers = {1: {"results": [article], "count": 1, "total_pages": 1}}
+
+    await api.source(session).update_data(session, None, mode="smart")
+
+    assert _stored(session, api) == {"X"}

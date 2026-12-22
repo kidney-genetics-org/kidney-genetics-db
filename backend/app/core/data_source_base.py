@@ -613,8 +613,8 @@ class DataSourceClient(ABC):
 
     def _merge_into_existing(
         self, existing: GeneEvidence, evidence_data: dict[str, Any]
-    ) -> dict[str, Any]:
-        """New evidence_data for an existing row; the default replaces it."""
+    ) -> dict[str, Any] | None:
+        """New evidence_data for an existing row, None to leave it; the default replaces it."""
         return evidence_data
 
     async def _create_or_update_evidence(
@@ -657,6 +657,8 @@ class DataSourceClient(ABC):
                         raise  # not a duplicate row: a real constraint violation
 
             merged = self._merge_into_existing(existing, clean_evidence)
+            if merged is None:
+                return
             with db.begin_nested():  # a rejected update must not break the caller's transaction
                 existing.source_detail = self._get_source_detail(merged)
                 existing.evidence_data = merged
