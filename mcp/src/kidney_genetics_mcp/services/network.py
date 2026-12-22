@@ -58,7 +58,7 @@ async def get_interaction_partners(
             meet to be included. Defaults to ``400``.
         limit: Maximum number of partners to return after filtering/ranking.
             Defaults to ``25``.
-        offset: Number of ranked partners to skip (the ``next_offset`` of the
+        offset: Number of ranked partners to skip (the ``next.offset`` of the
             previous call). Defaults to ``0``.
         response_mode: One of ``minimal``, ``compact``, ``standard``, ``full``;
             controls the char budget used to trim the partner list.
@@ -154,5 +154,14 @@ async def get_interaction_partners(
         "uri": f"kidney-genetics://gene/{gene.get('symbol')}",
     }
     return apply_window(
-        result, "partners", offset=offset, total=len(filtered), mode=response_mode
+        result,
+        "partners",
+        total=len(filtered),
+        mode=response_mode,
+        arguments={
+            "gene_id": gene_id,
+            "min_string_score": min_string_score,
+            "limit": limit,
+            "offset": offset,
+        },
     )

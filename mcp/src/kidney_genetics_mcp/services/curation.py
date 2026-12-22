@@ -60,7 +60,7 @@ async def list_curated_associations(
         gene_symbol: Approved symbol to filter on (server side), or ``None``.
         relationship_type: ``mendelian`` or ``susceptibility`` (filtered here),
             or ``None``.
-        offset: Number of matching records to skip (the ``next_offset`` of the
+        offset: Number of matching records to skip (the ``next.offset`` of the
             previous call).
         response_mode: ``full`` returns every field incl. citations and
             diagnostics.
@@ -104,5 +104,13 @@ async def list_curated_associations(
     if resolved_from:
         out["resolved_from"] = resolved_from
     return apply_window(
-        out, "associations", offset=offset, total=len(rows), mode=response_mode
+        out,
+        "associations",
+        total=len(rows),
+        mode=response_mode,
+        arguments={
+            "gene_symbol": gene_symbol,
+            "relationship_type": relationship_type,
+            "offset": offset,
+        },
     )

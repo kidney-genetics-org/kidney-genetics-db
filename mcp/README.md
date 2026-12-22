@@ -80,8 +80,8 @@ A cut string also ends with ` [cut]`.
 
 | Tool | How to continue |
 |---|---|
-| `search_genes` | Repeat the call with the `pagination.next` arguments until `has_more` is false. A page is never trimmed; instead `page_size` is lowered before the request to what the mode's budget holds (`get_capabilities` → `limits.genes_page_size_max_by_mode`), and `pagination.page_size` is the size used. |
-| `get_interaction_partners`, `list_curated_associations` | Repeat the call with `offset` = `meta.next_offset` until `next_offset` is absent. |
+| `search_genes` | Call again with the `pagination.next` arguments, which repeat every filter and the sort, until `has_more` is false. A page is never trimmed; instead `page_size` is lowered before the request to what the mode's budget holds (`get_capabilities` → `limits.genes_page_size_max_by_mode`), and `pagination.page_size` is the size used. |
+| `get_interaction_partners`, `list_curated_associations` | Call again with the `meta.next` arguments, which repeat every filter, until `next` is absent. |
 | `get_gene_evidence` | `meta.evidence_omitted_sources` names the sources left out; request them with `sources`. |
 
 `data_version` is the version of the live KGDB API that served the data (the
@@ -224,8 +224,12 @@ backend's OpenAPI JSON:
 make -C mcp contract-check-live OPENAPI=/absolute/path/to/openapi.json
 ```
 
-It looks only at the paths and schemas the MCP consumes, prints a diff, and exits
-non-zero on drift.
+It looks only at the paths and schemas the MCP consumes (security requirement,
+parameters, declared response), prints a diff, and exits non-zero on drift. A new
+optional parameter is not drift. Most of these endpoints, the gene and annotation
+ones among them, declare their response only as an object with
+`additionalProperties: true`: a field removed from such a response cannot be
+detected here.
 
 ---
 

@@ -9,6 +9,7 @@ group / source-score detail, field-laddered per response mode.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from ..client.api_client import ApiClient
@@ -65,9 +66,11 @@ _HIT_CHARS = {"minimal": 260, "compact": 300, "standard": 400, "full": 400}
 _WIDEST_HIT_CHARS = 620
 #: Size of ``pagination``, ``guidance`` and the surrounding keys.
 _SEARCH_OVERHEAD_CHARS = 700
+#: Part of it for the filters repeated in ``pagination.next``.
+_REPEATED_FILTER_CHARS = 250
 
 
-def max_page_size(mode: str) -> int:
+def max_page_size(mode: str, filter_chars: int = 0) -> int:
     """Return the largest page of hits that fits the budget of *mode*.
 
     The page size is limited before the request and hits are never trimmed
@@ -76,15 +79,18 @@ def max_page_size(mode: str) -> int:
 
     Args:
         mode: The resolved response_mode.
+        filter_chars: Size of the filters repeated in ``pagination.next``. Only an
+            unusually long query lowers the page size.
 
     Returns:
         A page size between 1 and :data:`MAX_PAGE_SIZE`.
     """
-    by_budget = (char_budget(mode) - _SEARCH_OVERHEAD_CHARS) // _HIT_CHARS.get(
+    overhead = _SEARCH_OVERHEAD_CHARS + max(0, filter_chars - _REPEATED_FILTER_CHARS)
+    by_budget = (char_budget(mode) - overhead) // _HIT_CHARS.get(
         mode, _HIT_CHARS["full"]
     )
     cap = get_settings().max_response_chars_cap - META_RESERVE
-    by_cap = (cap - _SEARCH_OVERHEAD_CHARS) // _WIDEST_HIT_CHARS
+    by_cap = (cap - overhead) // _WIDEST_HIT_CHARS
     return max(1, min(MAX_PAGE_SIZE, by_budget, by_cap))
 
 
@@ -256,7 +262,7 @@ async def search_genes(
     Returns:
         A dict with keys ``genes`` (the shaped hits), ``pagination`` (a
         normalized ``{total, page, page_size, page_count, has_more}`` block, plus
-        ``next`` with the arguments of the next page when there is one), and
+        ``next`` with all arguments of the next page when there is one), and
         ``guidance``.
 
     Raises:
@@ -289,7 +295,22 @@ async def search_genes(
         )
 
     requested_page_size = page_size
-    page_size = min(page_size, max_page_size(response_mode))
+    filters = {
+        name: value
+        for name, value in {
+            "query": query,
+            "tier": tier,
+            "group": group,
+            "min_score": min_score,
+            "max_score": max_score,
+            "min_count": min_count,
+            "max_count": max_count,
+            "source": source,
+            "sort": sort,
+        }.items()
+        if value is not None
+    }
+    page_size = min(page_size, max_page_size(response_mode, len(json.dumps(filters))))
     params: dict[str, Any] = {
         "page[number]": page,
         "page[size]": page_size,
@@ -327,6 +348,7 @@ async def search_genes(
     pagination = _pagination_meta(meta, page, page_size)
     if pagination["has_more"]:
         pagination["next"] = {
+            **filters,
             "page": pagination["page"] + 1,
             "page_size": pagination["page_size"],
             "response_mode": response_mode,

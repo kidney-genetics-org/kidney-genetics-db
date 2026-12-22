@@ -178,8 +178,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             min_string_score: Minimum STRING combined score (0-1000) a partner
                 must meet to be included. Defaults to ``400``.
             limit: Maximum number of partners to return. Defaults to ``25``.
-            offset: Number of ranked partners to skip. Defaults to ``0``; pass
-                ``meta.next_offset`` of the previous call to get the next ones.
+            offset: Number of ranked partners to skip. Defaults to ``0``; to get
+                the next ones, call the tool with the ``meta.next`` arguments.
             response_mode: Response verbosity — ``minimal``, ``compact``,
                 ``standard``, or ``full``. Defaults to ``compact``.
 

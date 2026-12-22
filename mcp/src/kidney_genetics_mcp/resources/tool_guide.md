@@ -70,13 +70,13 @@ cut positions (`cut`) and how to get the rest (`retrieve`). A cut string ends wi
 
 ## Paging
 
-- `search_genes` — repeat the call with the `pagination.next` arguments (same
-  filters and sort) until `has_more` is false. This visits every match exactly
-  once. A `page_size` above the mode's maximum (`get_capabilities` `limits`) is
+- `search_genes` — call again with the `pagination.next` arguments until `has_more`
+  is false. `next` is complete: it repeats every filter and the sort. This visits
+  every match exactly once. A `page_size` above the mode's maximum (`get_capabilities` `limits`) is
   lowered; `pagination.page_size` is the size used, and page numbers count pages
   of that size.
-- `get_interaction_partners`, `list_curated_associations` — repeat the call with
-  `offset` set to `meta.next_offset` until `next_offset` is absent.
+- `get_interaction_partners`, `list_curated_associations` — call again with the
+  `meta.next` arguments, which are complete too, until `next` is absent.
 - `get_gene_evidence` — request the sources named in
   `meta.evidence_omitted_sources` with `sources`.
 

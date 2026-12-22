@@ -305,26 +305,29 @@ def apply_window(
     payload: dict[str, Any],
     key: str,
     *,
-    offset: int,
     total: int,
     mode: str,
+    arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Budget a payload whose *key* holds rows ``offset..`` of *total* ranked rows.
 
-    What did not fit stays reachable: the signal names the exact ``offset`` of
-    the first row not returned, counted after the budget trimmed the list.
+    What did not fit stays reachable: ``next`` in the signal holds the complete
+    arguments of the next call. Its ``offset`` is the first row not returned,
+    counted after the budget trimmed the list.
 
     Args:
         payload: The payload; ``payload[key]`` holds the rows from *offset* on.
         key: The list key, also the prefix of the meta signal.
-        offset: 0-based position of the first row in the full list.
         total: Length of the full list.
         mode: The resolved response_mode.
+        arguments: The arguments of this call, its ``offset`` included; ``None``
+            values are left out of ``next``.
 
     Returns:
         The payload with the ``_dropped`` / ``_meta`` channels of ``run_tool``.
     """
     shaped, dropped = apply_budget(payload, char_budget(mode))
+    offset = arguments["offset"]
     end = offset + len(shaped[key])
     if dropped is not None:
         shaped["_dropped"] = dropped
@@ -334,10 +337,14 @@ def apply_window(
             f"{key}_returned": end - offset,
             f"{key}_truncated": True,
             f"{key}_note": (
-                f"showing {end - offset} of {total}; repeat the call with "
-                f"offset={end} for the next ones"
+                f"showing {end - offset} of {total}; call the tool with the "
+                "arguments in 'next' for the next ones"
             ),
-            "next_offset": end,
+            "next": {
+                **{k: v for k, v in arguments.items() if v is not None},
+                "offset": end,
+                "response_mode": mode,
+            },
         }
     return shaped
 

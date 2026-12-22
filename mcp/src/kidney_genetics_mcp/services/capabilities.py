@@ -199,13 +199,13 @@ _IDENTIFIERS: dict[str, str] = {
 _PAGINATION_SEMANTICS: str = (
     "List/search 'total' is the full count AFTER all filters are applied "
     "server-side (post-filter), so 'total' and 'has_more' stay trustworthy "
-    "across pages — never just the current page's count. search_genes: repeat "
-    "the call with the 'pagination.next' arguments until 'has_more' is false; "
+    "across pages — never just the current page's count. search_genes: call "
+    "again with the 'pagination.next' arguments until 'has_more' is false; "
     "that visits every match exactly once. A page_size above "
     "genes_page_size_max_by_mode is lowered, and page numbers count pages of the "
     "returned 'page_size'. get_interaction_partners and "
-    "list_curated_associations: repeat the call with offset=meta.next_offset "
-    "until 'next_offset' is absent."
+    "list_curated_associations: call again with the 'meta.next' arguments until "
+    "'next' is absent. 'next' is complete: it repeats every filter."
 )
 
 #: The citation contract clients must honor for every factual claim.
@@ -416,7 +416,7 @@ def _filterable_fields() -> dict[str, Any]:
             },
             "offset": {
                 "type": "integer",
-                "hint": "partners to skip; pass meta.next_offset",
+                "hint": "partners to skip; meta.next has the next value",
             },
         },
         "list_curated_associations": {
@@ -427,7 +427,7 @@ def _filterable_fields() -> dict[str, Any]:
             },
             "offset": {
                 "type": "integer",
-                "hint": "records to skip; pass meta.next_offset",
+                "hint": "records to skip; meta.next has the next value",
             },
         },
     }

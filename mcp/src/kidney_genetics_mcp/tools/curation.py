@@ -61,8 +61,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         Args:
             gene_symbol: Approved HGNC symbol to filter on (e.g. ``"PKD1"``).
             relationship_type: ``"mendelian"`` or ``"susceptibility"``.
-            offset: Number of matching records to skip. Defaults to ``0``; pass
-                ``meta.next_offset`` of the previous call to get the next ones.
+            offset: Number of matching records to skip. Defaults to ``0``; to get
+                the next ones, call the tool with the ``meta.next`` arguments.
             response_mode: ``"minimal"``, ``"compact"`` (default),
                 ``"standard"`` or ``"full"``.
 

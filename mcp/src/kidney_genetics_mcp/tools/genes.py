@@ -113,10 +113,10 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         sources}`` (field-laddered by ``response_mode``) with a per-hit
         ``resolve_with`` handoff to ``get_gene``.
 
-        To read every match, repeat the call with the ``pagination.next``
-        arguments (same filters and sort) until ``has_more`` is false. A page is
-        always returned whole: a ``page_size`` above the mode's maximum
-        (``get_capabilities`` ``limits``) is lowered, and
+        To read every match, call the tool again with the ``pagination.next``
+        arguments (they repeat the filters and sort) until ``has_more`` is
+        false. A page is always returned whole: a ``page_size`` above the mode's
+        maximum (``get_capabilities`` ``limits``) is lowered, and
         ``pagination.page_size`` is the size used.
 
         Args:
