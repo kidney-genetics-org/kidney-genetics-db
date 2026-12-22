@@ -16,6 +16,7 @@ from app.core.percentile_service import PercentileService
 from app.core.pipeline_orchestrator import PipelineOrchestrator
 from app.core.retry_utils import RetryStrategy
 from app.core.task_decorator import TaskMixin
+from app.models.gene import Gene, GeneCuration, GeneEvidence
 from app.pipeline.aggregate import _aggregate_evidence_metadata, update_all_curations
 from app.pipeline.annotation_pipeline import AnnotationPipeline, UpdateStrategy
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
@@ -486,24 +487,32 @@ def test_aggregate_evidence_metadata_extracts_hpo_diagnostic_panels_literature()
     assert agg["literature_refs"] == ["PMID:12345", "PMID:67890"]
 
 
-@pytest.mark.unit
-def test_update_all_curations_deletes_orphan_rows() -> None:
-    ev = SimpleNamespace(gene_id=1, source_name="HPO", evidence_data={"hpo_terms": ["HP:0000077"]})
-    existing = SimpleNamespace(gene_id=1, classification=None, updated_at=None)
-    orphan = SimpleNamespace(gene_id=999, classification=None, updated_at=None)
+@pytest.mark.integration
+def test_update_all_curations_deletes_orphan_rows(db_session: Any) -> None:
+    with_evidence = Gene(approved_symbol="KGTCUR1", hgnc_id="HGNC:9936701")
+    orphaned = Gene(approved_symbol="KGTCUR2", hgnc_id="HGNC:9936702")
+    db_session.add_all([with_evidence, orphaned])
+    db_session.flush()
+    db_session.add_all(
+        [
+            GeneEvidence(
+                gene_id=with_evidence.id,
+                source_name="HPO",
+                evidence_data={"hpo_terms": ["HP:0000077"]},
+            ),
+            GeneCuration(gene_id=with_evidence.id),
+            GeneCuration(gene_id=orphaned.id),
+        ]
+    )
+    db_session.flush()
 
-    db = MagicMock()
-    db.query.side_effect = [
-        MagicMock(all=MagicMock(return_value=[ev])),
-        MagicMock(all=MagicMock(return_value=[existing, orphan])),
-    ]
-    db.execute.return_value.all.return_value = [(1, 80.0)]
+    stats = update_all_curations(db_session)
 
-    stats = update_all_curations(db)
-
-    assert stats["curations_updated"] == 1
-    assert stats["curations_deleted"] == 1
-    db.delete.assert_called_once_with(orphan)
+    assert stats["curations_updated"] >= 1
+    assert stats["curations_deleted"] >= 1
+    kept = {c.gene_id: c for c in db_session.query(GeneCuration)}
+    assert kept[with_evidence.id].hpo_terms == ["HP:0000077"]
+    assert orphaned.id not in kept
 
 
 # ── 12. Dead/broken pipeline cleanup ─────────────────────────────────────
