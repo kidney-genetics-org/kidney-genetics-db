@@ -80,7 +80,7 @@ help:
 	@echo "  make db-validate-schema - Compare the database with the models (alembic check)"
 	@echo "  make db-verify-views - Check that every defined view exists"
 	@echo "  make db-show-view-deps - Show view dependency hierarchy"
-	@echo "  Rebuild source data through the API: POST /api/annotations/pipeline/update"
+	@echo "  To refill source data, start the backend or POST /api/datasources/update-all"
 	@echo ""
 	@echo "📊 MONITORING:"
 	@echo "  make status          - Show system status and statistics"
