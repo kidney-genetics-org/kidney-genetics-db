@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import require_admin, require_any_role
+from app.core.dependencies import require_admin, require_reviewer
 from app.core.email import email_enabled
 from app.core.exceptions import GeneNotFoundError
 from app.models.user import User
@@ -41,9 +41,6 @@ from app.services import (
 
 router = APIRouter()
 admin_router = APIRouter()
-
-# The same set the service assigns to, so nobody is given a gene they may not review
-require_reviewer = require_any_role(*expert_review_service.REVIEWER_ROLES)
 
 
 @router.get("/my-queue", response_model=MyQueueResponse)
@@ -107,7 +104,7 @@ def submit_review(
 def list_association_comments(
     association_id: int,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+    actor: User = Depends(require_reviewer),
 ) -> list[ReviewCommentResponse]:
     """List internal threaded review comments for an association (never public)."""
     return review_comments_service.list_association_comments(db, association_id, actor)
@@ -122,7 +119,7 @@ def create_association_comment(
     association_id: int,
     body: ReviewCommentCreateRequest,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+    actor: User = Depends(require_reviewer),
 ) -> ReviewCommentResponse:
     """Post an internal review comment anchored to an evidence section/row or reply."""
     return review_comments_service.create_association_comment(db, association_id, body, actor)
@@ -136,7 +133,7 @@ def update_review_comment(
     comment_id: int,
     body: ReviewCommentUpdateRequest,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+    actor: User = Depends(require_reviewer),
 ) -> ReviewCommentResponse:
     """Edit comment body (author only) or resolve/reopen a review comment."""
     return review_comments_service.update_review_comment(db, comment_id, body, actor)

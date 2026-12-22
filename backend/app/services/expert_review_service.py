@@ -14,7 +14,7 @@ from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene import Gene
 from app.models.gene_disease_association import CLINICAL_GROUPS
 from app.models.gene_disease_association import GeneDiseaseAssociation as GDA
-from app.models.user import User
+from app.models.user import REVIEWER_ROLES, User
 from app.schemas.expert_review import (
     AdminGroupRow,
     AdminReviewOverviewResponse,
@@ -41,8 +41,6 @@ logger = get_logger(__name__)
 
 BATCH_SIZE = 10
 BATCH_DUE_DAYS = 21
-# Who may hold and submit reviews: assignment, queue, pull and submit all use this one set
-REVIEWER_ROLES = ("reviewer", "curator", "admin")
 
 _gene_scores = table("gene_scores", column("gene_id"), column("percentage_score"))
 

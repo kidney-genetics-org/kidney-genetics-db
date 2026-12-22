@@ -13,6 +13,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy import ColumnElement, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -43,6 +44,7 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdate,
 )
+from app.services.expert_review_service import free_ineligible_assignments
 from app.services.settings_service import runtime_int
 from app.services.user_invites import refuse_unproven_account, release_disowned_identity
 
@@ -628,6 +630,12 @@ async def list_users(
     return [_user_response(user) for user in users]
 
 
+def _free_reviews(db: Session) -> None:
+    """Return the open reviews of users who may no longer review to the pool."""
+    free_ineligible_assignments(db)
+    db.commit()
+
+
 @router.put("/users/{user_id}", response_model=UserResponse)
 async def update_user(
     user_id: int,
@@ -707,6 +715,8 @@ async def update_user(
     if user.email.lower() != old_email.lower():
         release_disowned_identity(db, user)
     db.commit()
+    if not user.is_active or user.role not in REVIEWER_ROLES:
+        await run_in_threadpool(_free_reviews, db)
     db.refresh(user)
 
     await logger.info("User updated", username=user.username, updated_by=current_user.username)

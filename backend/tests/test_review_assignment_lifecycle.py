@@ -227,6 +227,21 @@ def test_genes_of_a_former_reviewer_return_to_the_pool(
     assert _events(db_session, record.id) == ["review_assign", "review_withdraw", "review_assign"]
 
 
+@pytest.mark.parametrize("change", [{"is_active": False}, {"role": "viewer"}])
+async def test_an_admin_edit_frees_the_genes_at_once(
+    async_client, db_session, admin, reviewer, change
+) -> None:
+    record = _record(db_session, 1)
+    reviews.pull_next_batch(db_session, reviewer)
+    resp = await async_client.put(
+        f"/api/auth/users/{reviewer.id}", json=change, headers=_bearer(admin)
+    )
+    assert resp.status_code == 200, resp.text
+    db_session.refresh(record)
+    assert record.review_state is None
+    assert _events(db_session, record.id) == ["review_assign", "review_withdraw"]
+
+
 async def test_whoever_is_assigned_can_use_the_queue_and_submit(
     async_client, db_session, admin
 ) -> None:
