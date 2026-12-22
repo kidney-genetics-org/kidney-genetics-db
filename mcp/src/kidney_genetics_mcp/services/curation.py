@@ -10,12 +10,11 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
+from ..contract import CURATION_ASSOCIATIONS
 from .errors import invalid_input
 from .resolve import symbol_for
 from .shaping import apply_window
 
-#: Public list endpoint (allowlisted, read-only).
-_LIST_PATH = "/api/curation/associations/"
 #: Largest page the API serves; longer lists are read page by page.
 _API_PAGE_SIZE = 1000
 
@@ -84,7 +83,7 @@ async def list_curated_associations(
     rows: list[Any] = []
     while True:
         payload: Any = await client.get(
-            _LIST_PATH, params={**params, "offset": len(rows)}
+            CURATION_ASSOCIATIONS, params={**params, "offset": len(rows)}
         )
         page = payload.get("data", []) if isinstance(payload, dict) else []
         rows.extend(page)

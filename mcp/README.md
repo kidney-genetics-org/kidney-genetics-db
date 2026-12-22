@@ -216,6 +216,17 @@ when intentionally regenerating the tracked contract modules; do not hand-edit
 `src/kidney_genetics_mcp/contract/_generated_*.py`. To run only the
 generated-contract verification, use `make -C mcp contract-verify`.
 
+`contract-verify` compares the generated modules with the committed snapshot. To
+compare the snapshot itself with a running or freshly built backend, pass that
+backend's OpenAPI JSON:
+
+```bash
+make -C mcp contract-check-live OPENAPI=/absolute/path/to/openapi.json
+```
+
+It looks only at the paths and schemas the MCP consumes, prints a diff, and exits
+non-zero on drift.
+
 ---
 
 ## Environment variables
