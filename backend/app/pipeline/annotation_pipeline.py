@@ -373,13 +373,9 @@ class AnnotationPipeline:
             if results or errors:
                 try:
                     from app.api.endpoints.genes import (
-                        clear_gene_ids_cache_sync as clear_gene_ids_cache,
-                    )
-                    from app.api.endpoints.genes import (
                         invalidate_metadata_cache_sync as invalidate_metadata_cache,
                     )
 
-                    clear_gene_ids_cache()
                     invalidate_metadata_cache()
                     logger.sync_info("API caches invalidated after pipeline completion")
                 except Exception as e:
@@ -1250,9 +1246,9 @@ class AnnotationPipeline:
         finally:
             view_db.close()
 
-    async def check_source_status(self) -> list[dict[str, Any]]:
+    def check_source_status(self) -> list[dict[str, Any]]:
         """
-        Check the status of all annotation sources.
+        Check the status of all annotation sources. Blocking; run it off the event loop.
 
         Returns:
             List of source status dictionaries
