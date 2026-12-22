@@ -13,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
-from utils import find_gene_symbols
+from utils import drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ class CentogeneScraper(BaseDiagnosticScraper):
     def extract_genes(self, content: str) -> List[str]:
         """Extract genes from Centogene page"""
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
         genes = []
 
         # Look for gene list in various contexts

@@ -39,11 +39,13 @@ undecodable brotli), `scraped_at` is UTC, single-panel outputs carry one `sub_pa
 linking the panel page, and HGNC normalization ignores non-Approved records and never maps a
 reported symbol of 3 characters or fewer through an alias.
 
-**Re-scrape needed.** These runs predate the symbol fix in `utils.clean_gene_symbol`: until
-then hyphenated and `orf` symbols (`NKX2-5`, `MT-TL1`, `C8orf37`) were dropped and `X-AS1` was
-reported as `X`. Blueprint Genetics, Centogene, Invitae, Mayo Clinic, MVZ Medicover and Natera
-use that function; their gene counts and any output produced before the fix can miss such genes.
-CeGaT, MGZ, PreventionGenetics and UChicago do not use it.
+**Re-scrape needed.** These runs predate two extraction fixes, so the gene counts above and
+any earlier output can miss genes:
+
+- All ten providers: the panel-code filter dropped `KIDINS220` and genes such as `METTL14`.
+- Blueprint Genetics, Centogene, Invitae, Mayo Clinic, MVZ Medicover and Natera: hyphenated
+  and `orf` symbols (`NKX2-5`, `MT-TL1`, `C8orf37`) were dropped, and `X-AS1` was reported
+  as `X`.
 
 ### Provider Validation (2026-10-27)
 

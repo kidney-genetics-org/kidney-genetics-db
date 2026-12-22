@@ -13,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData, SubPanel
-from utils import clean_gene_symbol, find_gene_symbols
+from utils import clean_gene_symbol, drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ class BlueprintGeneticsScraper(BaseDiagnosticScraper):
         """Extract gene symbols from a single Blueprint panel page"""
         self.logger.debug("Starting gene extraction from panel content")
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
         genes = []
 
         # Try multiple selectors for Blueprint Genetics tables

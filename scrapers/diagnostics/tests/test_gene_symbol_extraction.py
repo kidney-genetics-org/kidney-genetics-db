@@ -9,11 +9,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import filter_config  # noqa: E402
 from providers.blueprint_genetics import BlueprintGeneticsScraper  # noqa: E402
+from providers.cegat import CegatScraper  # noqa: E402
 from providers.centogene import CentogeneScraper  # noqa: E402
 from providers.invitae import InvitaeScraper  # noqa: E402
 from providers.mayo_clinic import MayoClinicScraper  # noqa: E402
 from providers.mvz_medicover import MVZMedicoverScraper  # noqa: E402
 from providers.natera import NateraScraper  # noqa: E402
+from providers.uchicago_genetics import UChicagoGeneticsScraper  # noqa: E402
 from utils import clean_gene_symbol, find_gene_symbols  # noqa: E402
 
 SPECIAL = ["C8orf37", "CXorf56", "GNAS-AS1", "MT-TL1", "NKX2-5"]
@@ -36,7 +38,7 @@ def test_clean_keeps_the_whole_symbol(symbol):
     assert clean_gene_symbol(f" {symbol}* (NM_000001.2) [x]") == symbol
 
 
-@pytest.mark.parametrize("dash", ["\u2010", "\u2011", "\u2013"])
+@pytest.mark.parametrize("dash", ["\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2212"])
 def test_typographic_hyphens_are_part_of_the_symbol(dash):
     assert clean_gene_symbol(f"GNAS{dash}AS1") == "GNAS-AS1"
     assert find_gene_symbols(f"NKX2{dash}5, PKD\u00ad1") == ["NKX2-5", "PKD1"]
@@ -51,14 +53,55 @@ def test_clean_rejects_what_is_not_one_symbol(text):
 
 def test_text_search_never_returns_a_part_of_a_symbol():
     assert find_gene_symbols(f"Genes: {', '.join(SPECIAL)}.") == SPECIAL
-    # Longer than any symbol, or continued in lower case: no part is reported.
-    assert find_gene_symbols("GNAS-AS1b GNAS-AS1_x GNAS-" + "A" * 20) == []
+    # A suffix continued in lower case: neither the gene nor the suffix is reported.
+    assert find_gene_symbols("GNAS-AS1b GNAS-AS1_x NKX2-5-AS1b NKX2-5a gnas-AS1") == []
     assert find_gene_symbols("PKD1-related, non-PKD2 and PKHD1/UMOD") == [
         "PKD1",
         "PKD2",
         "PKHD1",
         "UMOD",
     ]
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    "GNAS-AS1 WT1-AS AFDN-DT GAS6-AS2 HLA-DRB1 HLA-DQB1-AS1 MT-TL1 NKX2-5 NKX2-5-AS1 "
+    "C8orf37-AS1 TRA-AGC1-1 TRA-AS1 H1-4 IGHV3-23 IGHV3-30-3 KRTAP5-9 MIR7-3HG ERVW-1".split(),
+)
+def test_hyphenated_symbols_stay_whole_alone_and_in_a_pair(symbol):
+    assert find_gene_symbols(f"gene {symbol}, x") == [symbol]
+    assert find_gene_symbols(f"PKD1-{symbol} {symbol}-PKD2") == ["PKD1", symbol, symbol, "PKD2"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("COL4A3\u2013COL4A5, PKD1-PKD2", ["COL4A3", "COL4A5", "PKD1", "PKD2"]),
+        ("PKD1-ADPKD", ["PKD1", "ADPKD"]),
+        ("PKD1-ASSOCIATED", ["PKD1", "ASSOCIATED"]),
+        ("PKD1-AS3MT PKD1-DTNA", ["PKD1", "AS3MT", "PKD1", "DTNA"]),
+        ("MLPA-CNV NGS-PANEL", ["MLPA", "CNV", "NGS", "PANEL"]),
+    ],
+)
+def test_words_joined_by_a_hyphen_are_separate_candidates(text, expected):
+    assert find_gene_symbols(text) == expected
+
+
+REAL_GENES = [f"METTL{i}" for i in (*range(14, 19), *range(22, 28))] + ["KIDINS220", "CILK1"]
+PANEL_CODES = ["KID01", "KID-01", "KID21", "BRN07", "CIL03", "NEU01", "MET01", "IMM01", "IMM123"]
+
+
+def test_panel_code_filter_keeps_genes_with_the_same_prefix(make):
+    assert [g for g in REAL_GENES if filter_config.should_filter_gene(g)] == []
+    assert [filter_config.get_filter_reason(g) for g in REAL_GENES] == [""] * len(REAL_GENES)
+    scraper = make(CentogeneScraper, "centogene")
+    assert scraper.filter_genes(REAL_GENES + PANEL_CODES) == REAL_GENES
+
+
+@pytest.mark.parametrize("code", PANEL_CODES)
+def test_every_filtered_panel_code_has_a_reason(code):
+    assert filter_config.should_filter_gene(code)
+    assert filter_config.get_filter_reason(code).startswith("Panel code")
 
 
 def test_method_suffix_is_removed_with_its_hyphen():
@@ -106,6 +149,46 @@ def test_provider_page_yields_whole_symbols_only(make, cls, provider_id, html):
     # Blueprint names its parser after the sub-panel page.
     extract = getattr(scraper, "extract_genes_from_panel", None) or scraper.extract_genes
     assert sorted(extract(f"<html><body>{html}</body></html>")) == SPECIAL
+
+
+FOOTNOTED = "PKD1<sup>1</sup>, PKD2<sup>a</sup>, NKX2-5<sup>2</sup>"
+FOOTNOTED_ROWS = "".join(
+    f"<tr class='title-row'><td><a href='/gene/x'>{cell}</a></td><td>x</td></tr>"
+    for cell in FOOTNOTED.split(", ")
+)
+
+
+@pytest.mark.parametrize(
+    ("cls", "provider_id", "method", "html"),
+    [
+        (
+            BlueprintGeneticsScraper,
+            "blueprint_genetics",
+            "extract_genes_from_panel",
+            f"<table class='table'><tr><th>Gene</th></tr>{FOOTNOTED_ROWS}</table>",
+        ),
+        (
+            CegatScraper,
+            "cegat",
+            "extract_genes",
+            f"<h2>Gene Directory</h2><p><em>{FOOTNOTED}</em></p>",
+        ),
+        (CentogeneScraper, "centogene", "extract_genes", f"<div class='gene-list'>{FOOTNOTED}</div>"),
+        (InvitaeScraper, "invitae", "extract_genes", f"<table>{FOOTNOTED_ROWS}</table>"),
+        (MayoClinicScraper, "mayo_clinic", "extract_genes", f"<p>x <em>{FOOTNOTED}</em></p>"),
+        (NateraScraper, "natera", "extract_genes", f"<table>{FOOTNOTED_ROWS}</table>"),
+        (
+            NateraScraper,
+            "natera",
+            "extract_genes_from_api_response",
+            f"<table>{FOOTNOTED_ROWS}</table>",
+        ),
+        (UChicagoGeneticsScraper, "uchicago_genetics", "extract_genes_from_panel", FOOTNOTED_ROWS),
+    ],
+)
+def test_footnote_marks_are_not_read_as_part_of_a_symbol(make, cls, provider_id, method, html):
+    genes = getattr(make(cls, provider_id), method)(f"<html><body>{html}</body></html>")
+    assert sorted(genes) == ["NKX2-5", "PKD1", "PKD2"]
 
 
 def test_natera_api_rows_yield_whole_symbols_only(make):

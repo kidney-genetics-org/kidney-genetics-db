@@ -13,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
-from utils import clean_gene_symbol, find_gene_symbols
+from utils import clean_gene_symbol, drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,7 @@ class MayoClinicScraper(BaseDiagnosticScraper):
         self.logger.debug(f"Saved raw HTML, {len(content)} characters")
 
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
 
         # Try multiple approaches to find genes
 

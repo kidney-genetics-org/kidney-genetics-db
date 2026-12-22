@@ -241,19 +241,44 @@ def resolve_hgnc_symbol(symbol: str) -> Optional[Dict[str, Any]]:
         logger.error(f"Error resolving HGNC symbol {symbol}: {e}")
         return None
 
-# An HGNC-style symbol: PKD1, C8orf37, NKX2-5, MT-TL1, GNAS-AS1. Lower case is only
-# allowed in "orf", so that ordinary words of a page are not taken for genes.
-_SYMBOL = r"(?:C(?:\d+|X|Y)orf\d+|[A-Z][A-Z0-9]+)(?:-[A-Z0-9]+)*"
-_SYMBOL_ONLY = re.compile(_SYMBOL)
-# A whole symbol within text. The guards refuse a part of a longer one: "GNAS" in
-# "GNAS-AS1" is a different gene. "PKD1" in "PKD1-related" is still found.
+# A symbol without a hyphen. Lower case is only allowed in "orf" (C8orf37), so that
+# ordinary words of a page are not taken for genes.
+_BASE = r"(?:C(?:\d+|X|Y)orf\d+|[A-Z][A-Z0-9]+)"
+_SYMBOL_ONLY = re.compile(rf"{_BASE}(?:-[A-Z0-9]+)*")
+
+# In free text a hyphen also joins two genes (COL4A3-COL4A5) or words (NGS-PANEL), so
+# there it belongs to the symbol only in the shapes HGNC uses: MT-TL1, HLA-DRB1,
+# TRA-AGC1-1, and a part that is a number (NKX2-5) or a transcript type (GNAS-AS1).
+_TRANSCRIPT = r"(?:AS|IT|OT|DT)\d*(?![A-Z0-9])"
+_END = r"(?![A-Za-z0-9_])"
 _SYMBOL_IN_TEXT = re.compile(
-    rf"(?<![A-Za-z0-9_])(?<![A-Z0-9]-){_SYMBOL}(?![A-Za-z0-9_])(?!-[A-Z0-9])"
+    r"(?<![A-Za-z0-9_])"
+    rf"(?!(?<=-){_TRANSCRIPT})"  # "AS1" cut from "x-AS1" is no symbol
+    rf"(?:(?:MT|HLA)-[A-Z0-9]+|TR[A-Z]-[A-Z]{{3}}\d+-\d+|{_BASE}){_END}"
+    rf"(?:-(?:\d[A-Z0-9]*|{_TRANSCRIPT}){_END})*"
+    # "GNAS" in "GNAS-AS1" or "GNAS-AS1b" is another gene; in "GNAS-related" it is not.
+    rf"(?!-(?:\d|{_TRANSCRIPT}))"
 )
-# Typographic hyphens to "-"; soft hyphen, zero-width space and BOM to nothing.
+# Typographic hyphens, dashes and minus to "-"; soft hyphen, zero-width space and BOM to
+# nothing.
 _HYPHENS = str.maketrans(
-    {"\u2010": "-", "\u2011": "-", "\u2013": "-", "\u00ad": "", "\u200b": "", "\ufeff": ""}
+    {
+        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe63\uff0d", "-"),
+        **dict.fromkeys("\u00ad\u200b\ufeff", ""),
+    }
 )
+
+
+def drop_footnote_marks(soup: Any) -> None:
+    """Remove superscripts from a parsed page, in place.
+
+    ``get_text()`` would join PKD1<sup>1</sup> to PKD11, which is not the listed gene.
+
+    Args:
+        soup: BeautifulSoup document
+    """
+    for mark in soup.find_all("sup"):
+        mark.replace_with(" ")
 
 
 def clean_gene_symbol(symbol: str) -> str:
@@ -278,6 +303,9 @@ def clean_gene_symbol(symbol: str) -> str:
 
 def find_gene_symbols(text: str) -> List[str]:
     """Find the strings in free text that look like gene symbols.
+
+    Genes joined by a hyphen are returned separately. That includes read-through genes
+    named after two others (INS-IGF2), which text alone cannot tell from a pair.
 
     Args:
         text: Page text
