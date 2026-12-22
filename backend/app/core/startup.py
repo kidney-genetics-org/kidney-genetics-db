@@ -336,6 +336,10 @@ def run_startup_tasks() -> None:
         # Cleanup orphaned records
         cleanup_orphaned_sources()
 
+        from app.services.backup_service import remove_stale_restore_dirs
+
+        remove_stale_restore_dirs()
+
         logger.sync_info("Application startup tasks completed successfully")
 
     except Exception as e:

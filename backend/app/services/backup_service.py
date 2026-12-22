@@ -199,6 +199,15 @@ def _is_intact(backup: BackupJob) -> bool:
         return False
 
 
+def remove_stale_restore_dirs() -> None:
+    """Delete the plaintext SQL that a restore leaves behind when its process is killed."""
+    cutoff = (datetime.now(timezone.utc) - RESTORE_DIR_MAX_AGE).timestamp()
+    for path in Path(settings.BACKUP_DIR).glob(f"{RESTORE_DIR_PREFIX}*"):
+        if path.is_dir() and not path.is_symlink() and path.stat().st_mtime < cutoff:
+            shutil.rmtree(path, ignore_errors=True)
+            logger.sync_warning("Deleted files of an interrupted restore", directory=path.name)
+
+
 class BackupService:
     """Production-grade PostgreSQL backup service"""
 
@@ -284,7 +293,7 @@ class BackupService:
             BackupJob object with metadata
         """
         self._require_tool("pg_dump")
-        self._remove_stale_restore_dirs()
+        remove_stale_restore_dirs()
 
         compression_level = (
             settings.BACKUP_COMPRESSION_LEVEL if compression_level is None else compression_level
@@ -462,7 +471,7 @@ class BackupService:
         self._require_tool("psql")
         if create_safety_backup:
             self._require_tool("pg_dump")
-        self._remove_stale_restore_dirs()
+        remove_stale_restore_dirs()
 
         backup_job = self.db.get(BackupJob, backup_id)
         if not backup_job:
@@ -669,21 +678,13 @@ class BackupService:
             )
             return result.scalar() or 0
 
-    def _remove_stale_restore_dirs(self) -> None:
-        """Delete the plaintext SQL that a restore leaves behind when its process is killed."""
-        cutoff = (datetime.now(timezone.utc) - RESTORE_DIR_MAX_AGE).timestamp()
-        for path in self.backup_dir.glob(f"{RESTORE_DIR_PREFIX}*"):
-            if path.is_dir() and not path.is_symlink() and path.stat().st_mtime < cutoff:
-                shutil.rmtree(path, ignore_errors=True)
-                logger.sync_warning("Deleted files of an interrupted restore", directory=path.name)
-
     def _cleanup_old_backups_sync(self) -> int:
         """Delete expired backups and unrecorded backup files (sync for thread pool).
 
         The newest usable backup is kept even when it has expired. Without one, the records may
         be new and empty while the files are not, so unrecorded files are kept as well.
         """
-        self._remove_stale_restore_dirs()
+        remove_stale_restore_dirs()
         now = datetime.now(timezone.utc)
         in_progress = BackupJob.status.in_([BackupStatus.PENDING, BackupStatus.RUNNING])
 
