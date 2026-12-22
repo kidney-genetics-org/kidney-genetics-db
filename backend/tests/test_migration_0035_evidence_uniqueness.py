@@ -124,6 +124,17 @@ def _papers(details: dict, hgnc_ids: list) -> dict:
     }
 
 
+BOTH_LABS = {
+    "panels": ["B1", "N1"],
+    "providers": ["Blueprint", "Natera"],
+    "panel_count": 2,
+    "provider_count": 2,
+    "hgnc_ids": ["HGNC:1"],
+    "provider_panels": {"Blueprint": ["B1"], "Natera": ["N1"]},
+}
+PAPERS = {pmid: {"title": f"Paper {pmid}"} for pmid in ("1", "2", "3")}
+TWO_PAPERS = {pmid: PAPERS[pmid] for pmid in ("1", "2")}
+
 # symbol -> (source, evidence_data oldest first, merged evidence_data, source_detail)
 UPLOADS = {
     "G35LABS": (
@@ -224,6 +235,31 @@ UPLOADS = {
         _papers({"111": {"title": None, "journal": "Kidney Int"}}, []),
         "Literature: Unknown... (Kidney Int)",
     ),
+    # An older row already has everything, so the merged source_detail equals its own
+    "G35LABSUPERSET": (
+        "DiagnosticPanels",
+        [BOTH_LABS, _panels("Natera", "N1")],
+        BOTH_LABS,
+        "DiagnosticPanels: 2 panels from Blueprint, Natera",
+    ),
+    "G35LABSUPERSET3": (
+        "DiagnosticPanels",
+        [_panels("Blueprint", "B1"), BOTH_LABS, _panels("Natera", "N1")],
+        BOTH_LABS,
+        "DiagnosticPanels: 2 panels from Blueprint, Natera",
+    ),
+    "G35PAPERSUPERSET": (
+        "Literature",
+        [_papers(PAPERS, []), _papers(TWO_PAPERS, [])],
+        _papers(PAPERS, []),
+        "Literature: 3 publications",
+    ),
+    "G35PAPERSUPERSET3": (
+        "Literature",
+        [_papers(PAPERS, []), _papers(TWO_PAPERS, []), _papers({"3": PAPERS["3"]}, [])],
+        _papers(PAPERS, []),
+        "Literature: 3 publications",
+    ),
 }
 ALL_ROWS = "SELECT * FROM gene_evidence ORDER BY id"
 
@@ -233,7 +269,7 @@ def uploads(baseline_db):  # noqa: F811
     engine, url = baseline_db
     _alembic(url, "upgrade", "0034")
     with engine.begin() as conn:
-        for symbol, (source, stored, _, _) in UPLOADS.items():
+        for symbol, (source, stored, merged, detail) in UPLOADS.items():
             gene = _add_gene(conn, symbol)
             for day, data in enumerate(stored, start=1):
                 conn.execute(
@@ -244,7 +280,7 @@ def uploads(baseline_db):  # noqa: F811
                     {
                         "g": gene,
                         "s": source,
-                        "t": f"upload {day}",
+                        "t": detail if data == merged else f"upload {day}",
                         "d": json.dumps(data),
                         "at": f"2026-01-{day:02d}",
                     },
@@ -306,7 +342,9 @@ def test_uploaded_evidence_is_merged_not_dropped(uploads):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("symbol", ["G35LABS", "G35LEGACY", "G35PAPERS"])
+@pytest.mark.parametrize(
+    "symbol", ["G35LABS", "G35LEGACY", "G35LABSUPERSET3", "G35PAPERS", "G35PAPERSUPERSET3"]
+)
 async def test_expected_merge_equals_uploading_in_sequence(db_session, symbol):
     source_name, (first, *later), merged, detail = UPLOADS[symbol]
     gene = Gene(approved_symbol=symbol, hgnc_id=f"HGNC:{symbol}")

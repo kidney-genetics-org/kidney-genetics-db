@@ -55,7 +55,7 @@ class ReviewAssignment(Base):
     id = Column(BigInteger, primary_key=True)
     batch_number = Column(Integer, nullable=False)
     clinical_group = Column(String(32), nullable=False)
-    reviewer_id = Column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
+    reviewer_id = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     gene_id = Column(BigInteger, ForeignKey("genes.id"), nullable=False, index=True)
     state = Column(String(20), nullable=False, server_default="assigned")
     assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

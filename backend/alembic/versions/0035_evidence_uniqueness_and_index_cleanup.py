@@ -26,6 +26,8 @@ the database depends on is left in place.
 Downgrade restores the archived rows, except those of since-deleted genes, and
 refuses if one no longer fits the old key. A merged row that was updated after the
 upgrade keeps its current content, which already includes the other rows.
+Downgrading and then upgrading again brings back archived evidence that was deleted
+after the first upgrade.
 """
 
 import json
@@ -71,9 +73,11 @@ REDUNDANT_INDEXES = {
     "ix_system_logs_id": ("system_logs", "id"),
     "ix_system_settings_id": ("system_settings", "id"),
     "ix_users_id": ("users", "id"),
-    # Leading column of unique_gene_source and idx_cache_entries_namespace_key
+    # Leading column of unique_gene_source, idx_cache_entries_namespace_key and
+    # ix_review_assignments_reviewer_state
     "ix_gene_annotations_gene_id": ("gene_annotations", "gene_id"),
     "idx_cache_entries_namespace": ("cache_entries", "namespace"),
+    "ix_review_assignments_reviewer_id": ("review_assignments", "reviewer_id"),
 }
 
 UNUSED_VIEWS = {
@@ -296,10 +300,10 @@ def _merge_uploaded_duplicates() -> None:
         sa.text(
             """
             SELECT e.id, e.gene_id, e.source_name, e.evidence_data, g.approved_symbol
-            FROM gene_evidence e JOIN genes g ON g.id = e.gene_id
-            WHERE e.source_name IN ('DiagnosticPanels', 'Literature')
-              AND (SELECT count(*) FROM gene_evidence d
-                   WHERE d.gene_id = e.gene_id AND d.source_name = e.source_name) > 1
+            FROM (SELECT *, count(*) OVER (PARTITION BY gene_id, source_name) AS n
+                  FROM gene_evidence WHERE source_name IN ('DiagnosticPanels', 'Literature')) e
+            JOIN genes g ON g.id = e.gene_id
+            WHERE e.n > 1
             ORDER BY e.gene_id, e.source_name, e.updated_at, e.id
             """
         )
@@ -358,6 +362,8 @@ def upgrade() -> None:
             "archived_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
     )
+    # Before the merge: a merged source_detail can equal that of a row not removed yet
+    op.execute("ALTER TABLE gene_evidence DROP CONSTRAINT IF EXISTS gene_evidence_source_idx")
     _merge_uploaded_duplicates()
     moved = op.get_bind().execute(
         sa.text(
@@ -380,7 +386,6 @@ def upgrade() -> None:
     op.create_unique_constraint(
         "uq_gene_evidence_gene_source", "gene_evidence", ["gene_id", "source_name"]
     )
-    op.execute("ALTER TABLE gene_evidence DROP CONSTRAINT IF EXISTS gene_evidence_source_idx")
     if moved.rowcount:
         logger.info("0035: moved %s rows to gene_evidence_duplicates", moved.rowcount)
         _refresh_scores()
