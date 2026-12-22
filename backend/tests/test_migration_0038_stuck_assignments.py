@@ -12,7 +12,7 @@ from tests.test_audit_migration_views import (  # noqa: F401 - baseline_db is a 
 @pytest.mark.integration
 def test_0038_closes_only_stuck_assignments(baseline_db):  # noqa: F811
     engine, url = baseline_db
-    _alembic(url, "upgrade", "0033")
+    _alembic(url, "upgrade", "0037")
     with engine.begin() as conn:
         user = conn.execute(
             text(
@@ -128,7 +128,7 @@ def test_0038_closes_only_stuck_assignments(baseline_db):  # noqa: F811
         }
         assert rows(human) == before
         assert user_nullable()
-        _alembic(url, "downgrade", "0033")
+        _alembic(url, "downgrade", "0037")
         assert not user_nullable()
         freed = "declined"  # the older name for a gene returned to the pool; it stays
         assert set(rows(assignments).values()) == {"assigned", "completed", freed}
@@ -143,7 +143,7 @@ def test_0038_closes_only_stuck_assignments(baseline_db):  # noqa: F811
                 "gene_disease_associations LIMIT 1"
             )
         )
-    _alembic(url, "downgrade", "0033")
+    _alembic(url, "downgrade", "0037")
     events = "SELECT action, user_id FROM gene_disease_association_events"
     assert rows(events) == {"review_withdraw": None} and user_nullable()
     _alembic(url, "upgrade", "0038")

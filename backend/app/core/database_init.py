@@ -22,16 +22,6 @@ from app.pipeline.aggregate import update_all_curations
 
 logger = get_logger(__name__)
 
-# Indexes the migrations create on each registered materialized view; without the unique one
-# REFRESH ... CONCURRENTLY fails.
-MATVIEW_INDEXES: dict[str, tuple[str, ...]] = {
-    "gene_scores": (
-        "CREATE UNIQUE INDEX idx_gene_scores_gene_id ON gene_scores (gene_id)",
-        "CREATE INDEX idx_gene_scores_percentage_score ON gene_scores (percentage_score)",
-        "CREATE INDEX idx_gene_scores_evidence_tier ON gene_scores (evidence_tier)",
-    ),
-}
-
 
 async def initialize_database(db: Session) -> dict:
     """
@@ -161,7 +151,7 @@ async def create_database_views(db: Session) -> None:
                 # Only for indexes that are missing: even IF NOT EXISTS waits for a refresh
                 statements += [
                     index_sql.replace("INDEX ", "INDEX IF NOT EXISTS ", 1)
-                    for index_sql in MATVIEW_INDEXES.get(name, ())
+                    for index_sql in view_def.indexes
                     if name not in existing_views
                     or index_sql.split(" ON ")[0].split()[-1] not in existing_indexes
                 ]

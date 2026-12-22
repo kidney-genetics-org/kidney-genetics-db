@@ -63,7 +63,7 @@ def test_migration_hashes_existing_tokens_in_place(baseline_db) -> None:  # noqa
     stored = text("SELECT refresh_token FROM users WHERE username = :u")
     table = text("SELECT to_regclass('refresh_tokens') IS NOT NULL")
 
-    _alembic(url, "upgrade", "0033")
+    _alembic(url, "upgrade", "0035")
     with engine.begin() as conn:
         conn.execute(insert, {"e": "mig0036@example.org", "u": "mig0036", "t": token})
         conn.execute(insert, {"e": "out0036@example.org", "u": "out0036", "t": None})
@@ -74,7 +74,7 @@ def test_migration_hashes_existing_tokens_in_place(baseline_db) -> None:  # noqa
         assert conn.execute(stored, {"u": "out0036"}).scalar_one() is None
         assert conn.execute(table).scalar_one() is False
 
-    _alembic(url, "downgrade", "0033")
+    _alembic(url, "downgrade", "0035")
     with engine.begin() as conn:
         assert conn.execute(stored, {"u": "mig0036"}).scalar_one() is None
         assert conn.execute(table).scalar_one() is True
