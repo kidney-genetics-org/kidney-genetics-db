@@ -1,11 +1,15 @@
-/** Request columns appear only when a row on the page has request data (#423). */
+/**
+ * Request columns appear only when a row on the page has request data (#423); filters and
+ * exports describe the moment they are requested.
+ */
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import AdminLogViewer from '@/views/admin/AdminLogViewer.vue'
-import { queryLogs } from '@/api/admin/logs'
+import { exportLogs, queryLogs } from '@/api/admin/logs'
+import { toast } from 'vue-sonner'
 
 const log = (id: number, extra = {}) => ({
   id,
@@ -21,7 +25,7 @@ vi.mock('@/api/admin/logs', () => ({
   cleanupLogs: vi.fn(),
   exportLogs: vi.fn()
 }))
-vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }))
 vi.stubGlobal('logService', { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 vi.stubGlobal(
   'ResizeObserver',
@@ -31,6 +35,8 @@ vi.stubGlobal(
     disconnect() {}
   }
 )
+
+beforeEach(() => vi.clearAllMocks())
 
 async function headers(logs: object[]) {
   vi.mocked(queryLogs).mockResolvedValue({
@@ -65,5 +71,83 @@ describe('AdminLogViewer request columns', () => {
       'Message',
       'Actions'
     ])
+  })
+})
+
+describe('AdminLogViewer filters and export', () => {
+  const page = (logs: object[]) => ({ data: { logs, pagination: { total: logs.length } } }) as never
+  const mountViewer = async () => {
+    const w = mount(() => h(TooltipProvider, () => h(AdminLogViewer)), {
+      global: { stubs: { AdminHeader: true } }
+    })
+    await flushPromises()
+    return w
+  }
+  const click = async (w: Awaited<ReturnType<typeof mountViewer>>, text: string) => {
+    await w
+      .findAll('button')
+      .find(b => b.text().includes(text))!
+      .trigger('click')
+    await flushPromises()
+  }
+
+  it('ends the time range at the moment the filters are applied', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-27T10:00:00Z') })
+    try {
+      vi.mocked(queryLogs).mockResolvedValue(page([]))
+      const w = await mountViewer()
+      vi.setSystemTime(new Date('2026-10-27T10:30:00Z'))
+      await click(w, 'Apply Filters')
+      expect(queryLogs).toHaveBeenLastCalledWith(
+        expect.objectContaining({ end_time: '2026-10-27T10:30:00.000Z' })
+      )
+      w.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the newer rows when an older request answers late', async () => {
+    let answerFirst!: (_r: never) => void
+    vi.mocked(queryLogs).mockReturnValueOnce(new Promise(resolve => (answerFirst = resolve)))
+    vi.mocked(queryLogs).mockResolvedValue(page([log(2)]))
+    const w = await mountViewer()
+    await w.get('input[placeholder^="Search"]').setValue(' second ')
+    await w.get('input[placeholder^="Search"]').trigger('keyup.enter')
+    await flushPromises()
+    expect(queryLogs).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'second' }))
+
+    answerFirst(page([log(1)]))
+    await flushPromises()
+    expect(w.find('tbody').text()).toContain('message 2')
+    expect(w.find('tbody').text()).not.toContain('message 1')
+    w.unmount()
+  })
+
+  it('exports with the filters and warns when the export is incomplete', async () => {
+    vi.mocked(queryLogs).mockResolvedValue(page([log(1)]))
+    vi.mocked(exportLogs).mockResolvedValue({
+      logs: [log(1)],
+      pagination: { total: 12000, limit: 1, offset: 0, has_more: true }
+    })
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} })
+    const w = await mountViewer()
+    await w.get('input[placeholder^="Search"]').setValue('timeout')
+    await click(w, 'Export')
+    expect(exportLogs).toHaveBeenCalledWith(expect.objectContaining({ search: 'timeout' }))
+    expect(vi.mocked(toast.warning).mock.calls[0]![0]).toContain('12,000')
+    expect(toast.success).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('says why an export failed', async () => {
+    vi.mocked(queryLogs).mockResolvedValue(page([]))
+    vi.mocked(exportLogs).mockRejectedValue({
+      response: { data: { error: { detail: 'Search text is too long' } } }
+    })
+    const w = await mountViewer()
+    await click(w, 'Export')
+    expect(vi.mocked(toast.error).mock.calls[0]![0]).toContain('Search text is too long')
+    w.unmount()
   })
 })
