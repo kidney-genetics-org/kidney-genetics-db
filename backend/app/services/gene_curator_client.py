@@ -81,7 +81,7 @@ def _get_service_auth_header(client: httpx.Client, *, prefer_session: bool = Fal
             token = resp.json().get("access_token")
             if isinstance(token, str) and token:
                 return f"Bearer {token}"
-        logger.warning(
+        logger.sync_warning(
             "Gene Curator service-admin login failed",
             status_code=resp.status_code,
         )
@@ -164,7 +164,7 @@ def provision_scope_member(
                     status="already_member",
                     detail=detail or "User is already a member of the Gene Curator scope.",
                 )
-            logger.warning(
+            logger.sync_warning(
                 "Gene Curator member provisioning returned error",
                 status_code=resp.status_code,
                 detail=detail,
@@ -174,7 +174,7 @@ def provision_scope_member(
                 detail=detail or f"Gene Curator returned HTTP {resp.status_code}",
             )
     except httpx.HTTPError as exc:
-        logger.warning("Gene Curator provisioning request failed", error=str(exc))
+        logger.sync_warning("Gene Curator provisioning request failed", error=str(exc))
         return GeneCuratorProvisionResult(
             status="error",
             detail="Could not reach Gene Curator API.",
@@ -222,13 +222,13 @@ def push_review_comment(
             if resp.status_code == 201:
                 created_id = resp.json().get("id")
                 return str(created_id) if created_id else None
-            logger.warning(
+            logger.sync_warning(
                 "Gene Curator comment sync skipped",
                 status_code=resp.status_code,
                 curation_id=curation_uuid,
             )
     except httpx.HTTPError as exc:
-        logger.warning("Gene Curator comment sync failed", error=str(exc))
+        logger.sync_warning("Gene Curator comment sync failed", error=str(exc))
     return None
 
 

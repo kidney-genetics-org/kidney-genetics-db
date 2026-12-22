@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session
 if TYPE_CHECKING:
     from app.services.gene_curator_client import GeneCuratorProvisionResult
 
+from app.core.exceptions import ResourceConflictError
 from app.core.security import (
     generate_password_reset_token,
     get_password_hash,
     hash_reset_token,
 )
+from app.models.expert_review import UserIdentity
 from app.models.user import User
 
 INVITE_VALID_DAYS = 7
@@ -69,6 +71,16 @@ def create_or_update_invited_user(
 
     # Never downgrade an existing admin or curator when inviting as reviewer.
     if user.role == "viewer" and role in ("curator", "reviewer"):
+        # A Gene Curator sign-in without a verified email opened this account: whoever did so
+        # never proved the address, so the invitation could promote someone else.
+        if not user.is_verified and (
+            db.query(UserIdentity.id).filter(UserIdentity.user_id == user.id).first()
+        ):
+            raise ResourceConflictError(
+                "User",
+                f"{user.email} already has an account with an unverified email address; confirm "
+                "who owns it and mark it verified in user management, then invite again",
+            )
         user.role = role
     if full_name and not user.full_name:
         user.full_name = full_name
@@ -91,7 +103,6 @@ def invite_to_gene_curator(
     auto_accept: bool = True,
 ) -> "GeneCuratorProvisionResult":
     """Provision or link a Gene Curator account for ``user`` and record ``user_identities``."""
-    from app.models.expert_review import UserIdentity
     from app.services import gene_curator_client
 
     result = gene_curator_client.provision_scope_member(

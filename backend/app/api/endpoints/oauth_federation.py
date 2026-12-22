@@ -5,7 +5,7 @@ import hashlib
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import httpx
@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import JSONResponse, RedirectResponse
 from jwt.exceptions import PyJWTError
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.api.endpoints.auth import get_current_user
@@ -29,8 +29,9 @@ from app.core.security import (
     hash_token,
 )
 from app.models.expert_review import UserIdentity
-from app.models.user import User
+from app.models.user import REVIEWER_ROLES, User
 from app.services import gene_curator_client, user_invites
+from app.services.settings_service import runtime_int
 
 logger = get_logger(__name__)
 
@@ -64,6 +65,16 @@ class OAuthExchangeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     code: str = Field(..., min_length=16, max_length=2048)
+
+
+class OAuthLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    next: str = Field("/profile", max_length=500)
+
+
+class OAuthLinkResponse(BaseModel):
+    authorization_url: str
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -103,10 +114,10 @@ def _decode_token(token: str, expected_type: str) -> dict[str, Any] | None:
     return dict(payload)
 
 
-def _safe_next_path(next_path: str | None) -> str:
+def _safe_next_path(next_path: str | None, default: str = "/reviews") -> str:
     if next_path and next_path.startswith("/") and not next_path.startswith("//"):
         return next_path
-    return "/reviews"
+    return default
 
 
 def _prune_used_handoffs() -> None:
@@ -117,15 +128,53 @@ def _prune_used_handoffs() -> None:
 
 
 def _map_gc_role(userinfo: dict[str, Any]) -> str:
-    if userinfo.get("role") == "admin":
-        return "admin"
+    """Role of a new account: curator at most, KGDB admins are only made in KGDB."""
     scopes = userinfo.get("scopes") or []
     scope_roles = {str(s.get("role", "")).lower() for s in scopes if isinstance(s, dict)}
-    if "admin" in scope_roles or "curator" in scope_roles:
+    if userinfo.get("role") == "admin" or "admin" in scope_roles or "curator" in scope_roles:
         return "curator"
     if "reviewer" in scope_roles:
         return "reviewer"
     return "viewer"
+
+
+_SIGN_IN_AND_LINK = (
+    "A KGDB account with this email address or ORCID already exists. Sign in to KGDB with your "
+    "password, then link your Gene Curator account from your profile."
+)
+
+
+def _match_unlinked_account(
+    db: Session, *, email: str | None, email_verified: bool, orcid: str | None
+) -> User | None:
+    """Return the account an unlinked Gene Curator login may take over, or None if none matches.
+
+    Only a verified email may select an account, and never one with a staff role. Anything else
+    that matches (an ORCID is self-declared on both sides) needs a KGDB sign-in and an explicit
+    link, and must not create a second account for the same person either.
+    """
+    matches = (
+        db.query(User)
+        .filter(
+            or_(
+                func.lower(User.email) == email if email else False,
+                User.orcid == orcid if orcid else False,
+            )
+        )
+        .all()
+    )
+    if not matches:
+        return None
+    user: User = matches[0]
+    if (
+        len(matches) == 1
+        and email_verified
+        and user.email.lower() == email
+        and user.role not in REVIEWER_ROLES
+        and not user.is_admin
+    ):
+        return user
+    raise ValueError(_SIGN_IN_AND_LINK)
 
 
 def _resolve_or_create_user(
@@ -195,15 +244,12 @@ def _resolve_or_create_user(
             existing_link.email = email or existing_link.email
             existing_link.external_metadata = meta
 
-    # 2. Persistent ORCID researcher anchor match
-    if user is None and orcid:
-        user = db.query(User).filter(User.orcid == orcid).first()
+    # 2. Verified email match against an existing KGDB account without a staff role
+    email_verified = userinfo.get("email_verified") is True
+    if user is None:
+        user = _match_unlinked_account(db, email=email, email_verified=email_verified, orcid=orcid)
 
-    # 3. Verified email match against an existing active KGDB account
-    if user is None and email:
-        user = db.query(User).filter(func.lower(User.email) == email).first()
-
-    # 4. Provision a new KGDB account for an active Gene Curator user
+    # 3. Provision a new KGDB account for an active Gene Curator user
     if user is None:
         if not email:
             raise ValueError("Gene Curator account has no email claim; cannot provision KGDB user")
@@ -216,8 +262,8 @@ def _resolve_or_create_user(
             affiliation=affiliation,
             role=_map_gc_role(userinfo),
             is_active=True,
-            is_verified=True,
-            is_admin=(_map_gc_role(userinfo) == "admin"),
+            is_verified=email_verified,
+            is_admin=False,
         )
         db.add(user)
         db.flush()
@@ -306,43 +352,16 @@ def unlink_my_identity(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/gene-curator/start")
-def start_gene_curator_oauth(
-    mode: str = Query("login", pattern="^(login|link)$"),
-    next_path: str = Query("/reviews", alias="next"),
-    link_token: str | None = Query(None),
-    db: Session = Depends(get_db),
-) -> RedirectResponse:
-    """Start an OAuth 2.1 + PKCE S256 flow against Gene Curator."""
-    if not gene_curator_client.is_oauth_configured():
+def _begin_authorization(
+    *, mode: Literal["login", "link"], next_path: str, link_user_id: int | None = None
+) -> tuple[str, str]:
+    """Return the Gene Curator authorize URL and the signed transaction for the cookie."""
+    gc_public = gene_curator_client.public_base_url()
+    if not gene_curator_client.is_oauth_configured() or not gc_public:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Gene Curator sign-in is not configured on this server",
         )
-
-    link_user_id: int | None = None
-    if mode == "link":
-        if not link_token:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Authentication required to link a Gene Curator account",
-            )
-        from app.core.security import verify_token
-
-        payload = verify_token(link_token, token_type="access")
-        username = payload.get("sub") if payload else None
-        user = (
-            db.query(User).filter(User.username == username, User.is_active.is_(True)).first()
-            if username
-            else None
-        )
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid session for account linking",
-            )
-        link_user_id = user.id
-
     verifier, challenge = _pkce_pair()
     state = secrets.token_urlsafe(24)
     tx_jwt = _sign_token(
@@ -351,14 +370,11 @@ def start_gene_curator_oauth(
             "state": state,
             "code_verifier": verifier,
             "mode": mode,
-            "next": _safe_next_path(next_path),
+            "next": next_path,
             "link_user_id": link_user_id,
         },
         _TX_TTL_SECONDS,
     )
-
-    gc_public = gene_curator_client.public_base_url()
-    assert gc_public
     params = urlencode(
         {
             "response_type": "code",
@@ -370,7 +386,10 @@ def start_gene_curator_oauth(
             "code_challenge_method": "S256",
         }
     )
-    response = RedirectResponse(url=f"{gc_public}/authorize?{params}", status_code=302)
+    return f"{gc_public}/authorize?{params}", tx_jwt
+
+
+def _set_tx_cookie(response: Response, tx_jwt: str) -> None:
     response.set_cookie(
         key=_TX_COOKIE,
         value=tx_jwt,
@@ -379,7 +398,38 @@ def start_gene_curator_oauth(
         samesite="lax",
         secure=(settings.ENVIRONMENT != "dev"),
     )
+
+
+@router.get("/gene-curator/start")
+def start_gene_curator_oauth(
+    mode: Literal["login"] = Query("login"),
+    next_path: str = Query("/reviews", alias="next"),
+) -> RedirectResponse:
+    """Start an OAuth 2.1 + PKCE S256 sign-in against Gene Curator."""
+    url, tx_jwt = _begin_authorization(mode=mode, next_path=_safe_next_path(next_path))
+    response = RedirectResponse(url=url, status_code=302)
+    _set_tx_cookie(response, tx_jwt)
     return response
+
+
+@router.post("/gene-curator/link", response_model=OAuthLinkResponse)
+def link_gene_curator_account(
+    body: OAuthLinkRequest,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+) -> OAuthLinkResponse:
+    """Start linking a Gene Curator account to the signed-in user.
+
+    The browser then goes to the returned URL. The session token stays in the request header,
+    so it never reaches a URL, a proxy log or the browser history.
+    """
+    url, tx_jwt = _begin_authorization(
+        mode="link",
+        next_path=_safe_next_path(body.next, default="/profile"),
+        link_user_id=current_user.id,
+    )
+    _set_tx_cookie(response, tx_jwt)
+    return OAuthLinkResponse(authorization_url=url)
 
 
 @router.get("/gene-curator/callback")
@@ -437,8 +487,10 @@ def gene_curator_oauth_callback(
         return _error_redirect(str(exc), target_error_path)
 
     if mode == "link":
+        next_path = _safe_next_path(tx.get("next"), default="/profile")
+        separator = "&" if "?" in next_path else "?"
         resp = RedirectResponse(
-            url=f"{site_url}/profile?oauth_linked=gene_curator",
+            url=f"{site_url}{next_path}{separator}oauth_linked=gene_curator",
             status_code=302,
         )
         resp.delete_cookie(_TX_COOKIE)
@@ -491,8 +543,12 @@ def exchange_oauth_handoff(
         )
 
     permissions = user.get_permissions()
+    expires_minutes = runtime_int(db, "security.jwt_expire_minutes")
     access_token = create_access_token(
-        subject=user.username, role=user.role, permissions=permissions
+        subject=user.username,
+        expires_delta=timedelta(minutes=expires_minutes),
+        role=user.role,
+        permissions=permissions,
     )
     refresh_token_str = create_refresh_token(subject=user.username)
     user.last_login = datetime.now(UTC)
@@ -505,7 +561,7 @@ def exchange_oauth_handoff(
         content={
             "access_token": access_token,
             "token_type": "bearer",
-            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "expires_in": expires_minutes * 60,
         }
     )
     is_production = settings.ENVIRONMENT not in ("dev", "development", "test")
