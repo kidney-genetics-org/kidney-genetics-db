@@ -15,13 +15,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import case, func, or_, text
+from sqlalchemy import case, exists, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, contains_eager, selectinload
 
 from app.core.exceptions import PermissionDeniedError, ResourceConflictError
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.crud.gene import gene_crud
+from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene import Gene
 from app.models.gene_disease_association import EVIDENCE_STRENGTHS, MOI_TERMS
 from app.models.gene_disease_association import GeneDiseaseAssociation as GDA
@@ -223,8 +224,60 @@ def _require_seen(record: GDA, decision: ReviewDecision) -> None:
         )
 
 
+# Who made or approved a curation elsewhere, and where: a reviewer signs off on the content,
+# not on these. Every other field counts as reviewed.
+BOOKKEEPING_FIELDS = frozenset(
+    {"external_url", "external_curator", "external_reviewer", "ai_agents"}
+)
+
+
+def changed_fields(record: GDA, values: dict[str, Any]) -> set[str]:
+    return {key for key, value in values.items() if getattr(record, key) != value}
+
+
+def restart_review(record: GDA) -> None:
+    """The reviewed content changed: an expert sign-off or discussion covers the old version only."""
+    record.human_reviewed_at = record.human_reviewer_id = None
+    record.review_state = None
+
+
+# In a reviewer's hands: assigned and not yet decided
+UNDER_REVIEW = (
+    GDA.status == "published",
+    GDA.approval_kind == "ai",
+    GDA.human_reviewed_at.is_(None),
+    GDA.review_state == "in_review",
+)
+
+
+def _close_finished_assignment(db: Session, record: GDA) -> None:
+    """Close the gene's open review assignment once none of its records is under review.
+
+    Called for every logged transition, so a record cannot leave the review (reviewed by a
+    curator, re-imported, returned to draft) and leave the reviewer with a gene they can no
+    longer submit. Locks records before assignments, as every caller must.
+    """
+    if record.review_state == "in_review" and record.status == "published":
+        return
+    assignment = (
+        db.query(ReviewAssignment)
+        .filter(ReviewAssignment.gene_id == record.gene_id, ReviewAssignment.state == "assigned")
+        .with_for_update()
+        .first()
+    )
+    if assignment is None:
+        return
+    if db.query(exists().where(GDA.gene_id == record.gene_id, *UNDER_REVIEW)).scalar():
+        return
+    reviewed = db.query(exists().where(GdaReview.assignment_id == assignment.id)).scalar()
+    assignment.state = "completed" if reviewed else "withdrawn"
+    assignment.completed_at = datetime.now(UTC)
+    db.flush()
+
+
 def _log(db: Session, record: GDA, action: str, user: User) -> None:
-    """Stamp the new version and append the record as it is now to the event trace."""
+    """Stamp the new version, append the record as it is now to the event trace, and close the
+    gene's review assignment if this was its last record under review."""
     # Wall clock, not now(): updated_at is the version a reviewer confirms (_require_seen)
     record.updated_at = datetime.now(UTC)
     db.flush()
@@ -236,6 +289,7 @@ def _log(db: Session, record: GDA, action: str, user: User) -> None:
         ),
         {"id": record.id, "action": action, "user_id": user.id},
     )
+    _close_finished_assignment(db, record)
 
 
 def same_entity(query: Any, record: Any) -> Any:
@@ -320,9 +374,13 @@ def update(db: Session, record_id: int, payload: AssociationUpdate, user: User) 
     _require_author(record, user)
     _require_status(record, "draft")
     changes = payload.model_dump(mode="json", exclude_unset=True)
+    if changed_fields(record, changes) - BOOKKEEPING_FIELDS:
+        restart_review(record)
     for key, value in changes.items():
         setattr(record, key, value)
     record.curator_id = user.id  # editing takes over an import (#448); no-op for the author
+    if record.reviewer_id == user.id:  # they returned the import and now author it themselves
+        record.reviewer_id = record.reviewed_at = None
     # A PATCH may change one side only (e.g. relationship_type): check the merged record
     try:
         check_classification(record.relationship_type, record.evidence_strength)
@@ -384,6 +442,8 @@ def return_to_draft(db: Session, record_id: int, decision: ReviewDecision, user:
     record.reviewed_at = datetime.now(UTC)
     record.submitted_at = None
     record.published_at = None
+    if record.review_state == "in_review":  # back to the pool once it is published again
+        record.review_state = None
     _log(db, record, "return", user)
     db.commit()
     db.refresh(record)
