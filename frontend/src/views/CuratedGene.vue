@@ -226,6 +226,7 @@
               :association-id="activeAssociation.id"
               :association-label="commentsAssociationLabel"
               :selected-anchor="selectedAnchor"
+              :reload-key="commentsReloadKey"
               @clear-anchor="selectedAnchor = null"
             />
           </div>
@@ -263,6 +264,7 @@
             :association-id="activeAssociation.id"
             :association-label="commentsAssociationLabel"
             :selected-anchor="selectedAnchor"
+            :reload-key="commentsReloadKey"
             @clear-anchor="selectedAnchor = null"
           />
         </div>
@@ -343,6 +345,7 @@ const gene = ref<GeneScore | null>(null)
 const reviewContext = ref<GeneReviewContext | null>(null)
 const selectedAssociationId = ref<number | null>(null)
 const selectedAnchor = ref<string | null>(null)
+const commentsReloadKey = ref(0)
 const commentsCardRef = ref<{
   scrollIntoView?: (_opts?: { behavior?: 'smooth' | 'auto'; block?: 'nearest' }) => void
 } | null>(null)
@@ -549,6 +552,7 @@ const load = async () => {
 
 /** After a 409: stay on this association even if the change took it off the open ones */
 const reloadRecord = () => {
+  commentsReloadKey.value++
   selectedAssociationId.value = activeAssociation.value?.id ?? null
   return load()
 }

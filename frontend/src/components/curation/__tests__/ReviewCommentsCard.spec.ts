@@ -404,6 +404,75 @@ describe('ReviewCommentsCard', () => {
       expect(valueOf(w, composer)).toBe('Do not lose me')
     })
 
+    it('keeps the evidence row of a note, and posts it there', async () => {
+      mockListComments.mockResolvedValue([])
+      mockCreateComment.mockResolvedValue(makeComment({ id: 51 }))
+      const row = 'genetic.probands[2]'
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42, selectedAnchor: row } })
+      await flushPromises()
+      await w.get(composer).setValue('Counted twice')
+      await w.setProps({ associationId: 43, selectedAnchor: null })
+      expect(w.find('[data-testid="selected-anchor-pill"]').exists()).toBe(false)
+      await w.setProps({ associationId: 42 })
+      expect(w.get('[data-testid="selected-anchor-pill"]').text()).toContain('Probands · row 3')
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      expect(mockCreateComment).toHaveBeenCalledWith(42, {
+        body: 'Counted twice',
+        anchor_path: row
+      })
+      expect(w.find('[data-testid="selected-anchor-pill"]').exists()).toBe(false)
+    })
+
+    it('clears a kept evidence row, and follows a row clicked later', async () => {
+      mockListComments.mockResolvedValue([])
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+      await w.get(composer).setValue('Which row?')
+      await w.setProps({ selectedAnchor: 'genetic.cohort[0]' })
+      await w.setProps({ selectedAnchor: null })
+      const pill = () => w.find('[data-testid="selected-anchor-pill"]')
+      expect(pill().text()).toContain('Cohort · row 1')
+      await w.get('[aria-label="Clear anchor"]').trigger('click')
+      expect(pill().exists()).toBe(false)
+      expect(valueOf(w, composer)).toBe('Which row?')
+    })
+
+    it('keeps the text of a failed edit and reports failures only where they belong', async () => {
+      mockListComments.mockImplementation(async id =>
+        id === 42 ? [makeComment({ id: 5, body: 'Original' })] : []
+      )
+      let refuse!: (_reason: unknown) => void
+      mockUpdateComment.mockImplementation(() => new Promise((_, reject) => (refuse = reject)))
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+      await flushPromises()
+      const button = (text: string) => w.findAll('button').find(b => b.text().trim() === text)!
+      const failAfterLeaving = async (expected: string) => {
+        await w.setProps({ associationId: 43 })
+        await flushPromises()
+        refuse({ response: { data: { error: { detail: 'Service unavailable' } } } })
+        await flushPromises()
+        expect(w.find('[role="alert"]').exists()).toBe(false)
+        expect(toast.error).toHaveBeenLastCalledWith(
+          expect.stringContaining(expected),
+          expect.objectContaining({ description: 'Service unavailable' })
+        )
+        await w.setProps({ associationId: 42 })
+        await flushPromises()
+      }
+      await button('Resolve').trigger('click')
+      await failAfterLeaving('not resolved')
+      await button('Edit').trigger('click')
+      await w.get('textarea[aria-label="Edit comment"]').setValue('Long new text')
+      await button('Save').trigger('click')
+      await failAfterLeaving('edit was not saved')
+      await button('Edit').trigger('click')
+      expect(valueOf(w, 'textarea[aria-label="Edit comment"]')).toBe('Long new text')
+      // Cancel is the way to drop it
+      await button('Cancel').trigger('click')
+      await button('Edit').trigger('click')
+      expect(valueOf(w, 'textarea[aria-label="Edit comment"]')).toBe('Original')
+    })
+
     it("does not show one association's thread while the next one's loads or fails", async () => {
       mockListComments.mockResolvedValueOnce([makeComment({ id: 5, body: 'Thread on 42' })])
       const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
