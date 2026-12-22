@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.models.gene import Gene
-from app.models.gene_annotation import GeneAnnotation
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
 
 logger = get_logger(__name__)
@@ -299,22 +298,14 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
     # ── Attribution of LOOKUP rows ──────────────────────────────────────
 
     def _known_identifiers(self, symbols: list[str]) -> dict[str, set[str]]:
-        """Each symbol's HGNC ID plus, from its HGNC annotation, NCBI ID and previous symbols."""
-        rows = (
-            self.session.query(Gene.approved_symbol, Gene.hgnc_id, GeneAnnotation.annotations)
-            .outerjoin(
-                GeneAnnotation,
-                (GeneAnnotation.gene_id == Gene.id) & (GeneAnnotation.source == "hgnc"),
-            )
-            .filter(Gene.approved_symbol.in_(symbols))
-            .all()
-        )
-        self._release_transaction()  # a network await follows
-        known: dict[str, set[str]] = {symbol: {symbol} for symbol in symbols}
-        for symbol, hgnc_id, hgnc in rows:
-            hgnc = hgnc or {}
-            ids = [hgnc_id, hgnc.get("ncbi_gene_id"), *(hgnc.get("prev_symbol") or [])]
-            known[symbol].update(str(i) for i in ids if i)
+        """Each symbol plus, where corroborated, its HGNC ID, NCBI ID and previous symbols."""
+        records = self._corroborated_hgnc(Gene.approved_symbol.in_(symbols))
+        known: dict[str, set[str]] = {}
+        for symbol in symbols:
+            record = records.get(symbol, {})
+            ids = [record.get("hgnc_id"), record.get("ncbi_gene_id")]
+            ids += record.get("prev_symbol") or []
+            known[symbol] = {symbol, *(str(i) for i in ids if i)}
         return known
 
     @staticmethod

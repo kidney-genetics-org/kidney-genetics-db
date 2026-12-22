@@ -55,7 +55,12 @@ def gene(db_session):
         GeneAnnotation(
             gene_id=gene.id,
             source="hgnc",
-            annotations={"ncbi_gene_id": "987654", "prev_symbol": [f"MM{tag}OLD"]},
+            annotations={
+                "hgnc_id": gene.hgnc_id,
+                "symbol": gene.approved_symbol,
+                "ncbi_gene_id": "987654",
+                "prev_symbol": [f"MM{tag}OLD"],
+            },
         )
     )
     db_session.flush()
@@ -119,4 +124,21 @@ async def test_rows_of_another_known_gene_mean_no_phenotype(make, gene):
     bulk = await source._bulk_query_phenotypes([gene.approved_symbol], {KIDNEY})
 
     assert bulk[gene.approved_symbol]["has_kidney_phenotype"] is False
+    assert bulk[gene.approved_symbol]["mouse_orthologs"] == []
+
+
+@pytest.mark.asyncio
+async def test_wrong_stored_hgnc_id_brings_no_foreign_rows(make, db_session, gene):
+    """DLX4 was once stored with PHIP's HGNC ID (migration 0016)."""
+    right_id, gene.hgnc_id = gene.hgnc_id, "HGNC:15673"
+    db_session.flush()
+    source = make([_row("HGNC:15673", "PHIP", "Phip")])
+
+    bulk = await source._bulk_query_phenotypes([gene.approved_symbol], {KIDNEY})
+    assert gene.approved_symbol not in bulk
+    assert await source.query_mousemine_phenotypes(gene.approved_symbol, {KIDNEY}) is None
+
+    gene.hgnc_id = right_id  # repaired: the row is now known to be another gene's
+    db_session.flush()
+    bulk = await source._bulk_query_phenotypes([gene.approved_symbol], {KIDNEY})
     assert bulk[gene.approved_symbol]["mouse_orthologs"] == []

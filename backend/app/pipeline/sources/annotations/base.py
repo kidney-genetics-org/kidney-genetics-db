@@ -435,6 +435,37 @@ class BaseAnnotationSource(ABC):
         finally:
             self.session.expire_on_commit = expire_on_commit
 
+    def _corroborated_hgnc(self, *criteria: Any) -> dict[str, dict[str, Any]]:
+        """Stored HGNC annotations by our approved symbol, where symbol and HGNC ID agree.
+
+        A stored ``genes.hgnc_id`` can be another gene's (DLX4 had PHIP's, migration 0016), and
+        a symbol can have moved on to another gene. Identifiers are only safe to join on when
+        the HGNC record has the gene's ID and names the gene as its current or previous symbol;
+        otherwise the gene is left out and callers match by symbol.
+        """
+        rows = (
+            self.session.query(Gene.approved_symbol, Gene.hgnc_id, GeneAnnotation.annotations)
+            .join(GeneAnnotation, GeneAnnotation.gene_id == Gene.id)
+            .filter(GeneAnnotation.source == "hgnc", *criteria)
+            .all()
+        )
+        self._release_transaction()  # callers go on to network or long file work
+        records: dict[str, dict[str, Any]] = {}
+        for symbol, hgnc_id, record in rows:
+            names = [record.get("symbol"), *(record.get("prev_symbol") or [])]
+            if hgnc_id and record.get("hgnc_id") == hgnc_id and symbol in names:
+                records[symbol] = record
+            else:
+                logger.sync_warning(
+                    "Stored HGNC ID and symbol disagree with the HGNC record; joining by symbol",
+                    source=self.source_name,
+                    gene_symbol=symbol,
+                    hgnc_id=hgnc_id,
+                    record_symbol=record.get("symbol"),
+                    record_hgnc_id=record.get("hgnc_id"),
+                )
+        return records
+
     def _mark_failed(self, gene: Gene) -> None:
         """Note that the gene's fetch errored, so "no data" is not mistaken for an answer."""
         self.failed_gene_ids = self.failed_gene_ids | {gene.id}

@@ -76,12 +76,15 @@ async def test_protein_coding_locus_wins_in_any_file_order(make, gene, reverse):
     _describes_one_locus(await source.fetch_annotation(gene), "ENSG02", 5000, 3)
 
 
+def _add_hgnc_record(db_session, gene, symbol, hgnc_id):
+    record = {"symbol": symbol, "hgnc_id": hgnc_id, "ensembl_gene_id": "ENSG01"}
+    db_session.add(GeneAnnotation(gene_id=gene.id, source="hgnc", annotations=record))
+    db_session.flush()
+
+
 @pytest.mark.asyncio
 async def test_hgnc_ensembl_id_decides_where_known(make, db_session, gene):
-    db_session.add(
-        GeneAnnotation(gene_id=gene.id, source="hgnc", annotations={"ensembl_gene_id": "ENSG01"})
-    )
-    db_session.flush()
+    _add_hgnc_record(db_session, gene, gene.approved_symbol, gene.hgnc_id)
     source = await make(
         # Ensembl may still use an older name for the locus HGNC points to
         _locus("ENSG01", "OLDNAME", "protein_coding", 1000, "Ensembl_canonical", exons=2),
@@ -89,3 +92,15 @@ async def test_hgnc_ensembl_id_decides_where_known(make, db_session, gene):
     )
 
     _describes_one_locus((await source.fetch_batch([gene]))[gene.id], "ENSG01", 1000, 2)
+
+
+@pytest.mark.asyncio
+async def test_record_of_another_gene_does_not_decide(make, db_session, gene):
+    """A wrong stored HGNC ID fetches another gene's HGNC record (DLX4 had PHIP's)."""
+    _add_hgnc_record(db_session, gene, "PHIP", gene.hgnc_id)
+    source = await make(
+        _locus("ENSG01", "PHIP", "protein_coding", 1000, "MANE_Select"),
+        _locus("ENSG02", gene.approved_symbol, "protein_coding", 5000, "MANE_Select"),
+    )
+
+    _describes_one_locus(await source.fetch_annotation(gene), "ENSG02", 5000, 1)

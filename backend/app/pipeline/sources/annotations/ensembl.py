@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.models.gene import Gene
-from app.models.gene_annotation import GeneAnnotation
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
 from app.pipeline.sources.unified.bulk_mixin import BulkDataSourceMixin, gunzip_to_sibling
 
@@ -519,24 +518,12 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
     # Fetch methods (pure dict lookups, no API calls)
     # ------------------------------------------------------------------
 
-    def _hgnc_ensembl_ids(self, genes: list[Gene]) -> dict[int, str]:
-        """The Ensembl gene ID that HGNC gives for each gene, where we have its annotation."""
-        rows = (
-            self.session.query(
-                GeneAnnotation.gene_id, GeneAnnotation.annotations["ensembl_gene_id"].astext
-            )
-            .filter(
-                GeneAnnotation.source == "hgnc", GeneAnnotation.gene_id.in_([g.id for g in genes])
-            )
-            .all()
-        )
-        self._release_transaction()
-        return {gene_id: ensembl_id for gene_id, ensembl_id in rows if ensembl_id}
-
-    def _find_locus(self, gene: Gene, ensembl_ids: dict[int, str]) -> dict[str, Any] | None:
+    def _find_locus(
+        self, gene: Gene, hgnc_records: dict[str, dict[str, Any]]
+    ) -> dict[str, Any] | None:
         """The locus HGNC names for the gene, else the preferred locus of its symbol."""
-        by_id = self._loci_by_gene_id.get(ensembl_ids.get(gene.id, ""))
-        return by_id or self.lookup_gene(gene.approved_symbol)
+        ensembl_id = hgnc_records.get(gene.approved_symbol, {}).get("ensembl_gene_id") or ""
+        return self._loci_by_gene_id.get(ensembl_id) or self.lookup_gene(gene.approved_symbol)
 
     async def fetch_annotation(self, gene: Gene) -> dict[str, Any] | None:
         """Fetch Ensembl annotation for a single gene via GTF lookup.
@@ -549,7 +536,7 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         """
         await self.ensure_bulk_data_loaded()
 
-        annotation = self._find_locus(gene, self._hgnc_ensembl_ids([gene]))
+        annotation = self._find_locus(gene, self._corroborated_hgnc(Gene.id == gene.id))
         if not annotation:
             logger.sync_debug(
                 "Gene not found in GTF data",
@@ -579,10 +566,10 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         await self.ensure_bulk_data_loaded()
 
-        ensembl_ids = self._hgnc_ensembl_ids(genes)
+        hgnc_records = self._corroborated_hgnc(Gene.id.in_([g.id for g in genes]))
         results: dict[int, dict[str, Any]] = {}
         for gene in genes:
-            annotation = self._find_locus(gene, ensembl_ids)
+            annotation = self._find_locus(gene, hgnc_records)
             if annotation:
                 results[gene.id] = annotation
 

@@ -83,7 +83,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     # Target genes loaded from DB for filtering bulk file
     _target_genes: set[str] | None = None
-    # HGNC ID -> approved symbol of the target genes; ClinVar may use an older symbol
+    # Corroborated HGNC ID -> approved symbol of the target genes; ClinVar may use an older symbol
     _target_hgnc_ids: dict[str, str] | None = None
 
     def __init__(self, session: Session) -> None:
@@ -118,12 +118,12 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         if self._target_genes is not None:
             return self._target_genes
         genes = (
-            self.session.query(Gene.approved_symbol, Gene.hgnc_id)
-            .filter(Gene.approved_symbol.isnot(None))
-            .all()
+            self.session.query(Gene.approved_symbol).filter(Gene.approved_symbol.isnot(None)).all()
         )
-        self._target_genes = {symbol for symbol, _ in genes if symbol}
-        self._target_hgnc_ids = {hgnc_id: symbol for symbol, hgnc_id in genes if symbol and hgnc_id}
+        self._target_genes = {g[0] for g in genes if g[0]}
+        self._target_hgnc_ids = {
+            record["hgnc_id"]: symbol for symbol, record in self._corroborated_hgnc().items()
+        }
         # Release DB transaction before long-running parse to avoid
         # idle_in_transaction_session_timeout (30 s) during 60-90 s file parse.
         self.session.commit()
@@ -174,7 +174,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         ClinVar gives HGNC_ID for single-gene rows; it wins over the symbol, which may be an
         older name of our gene or a former name now used by another one. Symbols decide for
-        rows without an ID (several genes) and for target genes whose ID we do not know.
+        rows without an ID (several genes) and for target genes whose ID is not corroborated.
         """
         by_id = self._target_hgnc_ids or {}
         hgnc_id = row.get("HGNC_ID") or ""
