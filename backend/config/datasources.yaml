@@ -33,13 +33,12 @@ datasources:
     requests_per_second: 3.0  # PubTator3 official limit - DO NOT exceed
     # Search configuration
     max_pages: null  # null = unlimited, process all pages
+    max_consecutive_failed_pages: 5  # Stop the run after this many failed pages in a row
     # Update modes configuration
     smart_update:
       max_pages: 500  # Stop after 500 pages max for smart updates
       duplicate_threshold: 0.9  # Stop at 90% duplicates
       consecutive_pages: 3  # Need 3 consecutive high-duplicate pages
-    full_update:
-      max_pages: null  # No limit (get all pages) for full updates
     min_publications: 1  # Minimum publications for gene inclusion (1 = include everything)
     min_publications_enabled: true  # Enable filtering for PubTator (threshold of 1 includes all)
     filter_after_complete: true  # Apply filter after all chunks processed
