@@ -20,6 +20,9 @@ logger = get_logger(__name__)
 INITIAL_DELAY_SECONDS = 60.0
 MIN_INTERVAL_SECONDS = 60.0
 
+DEFAULT_RETENTION_DAYS = 30
+MAX_RETENTION_DAYS = 3650
+
 
 class LogMaintenance:
     """
@@ -31,7 +34,7 @@ class LogMaintenance:
 
     def __init__(
         self,
-        retention_days: int = 30,
+        retention_days: int = DEFAULT_RETENTION_DAYS,
         cleanup_interval_hours: int = 24,
         initial_delay_seconds: float = INITIAL_DELAY_SECONDS,
         interval_seconds: float | None = None,
@@ -107,6 +110,22 @@ class LogMaintenance:
         with SessionLocal() as db:  # enables the database layer; opens no connection itself
             return await get_cache_service(db).cleanup_expired()
 
+    def _checked_retention_days(self, stored: Any) -> int:
+        """The stored retention, or the default for a value that would delete every log."""
+        try:
+            days = int(stored)
+        except (TypeError, ValueError, OverflowError):
+            days = 0
+        if 1 <= days <= MAX_RETENTION_DAYS:
+            return days
+        logger.sync_warning(
+            "Invalid log retention setting, using the default",
+            stored_value=str(stored)[:100],
+            allowed=f"1-{MAX_RETENTION_DAYS} days",
+            retention_days=self.retention_days,
+        )
+        return self.retention_days
+
     def _cleanup_old_logs_sync(self) -> tuple[int, datetime]:
         """Run log retention cleanup synchronously (intended for asyncio.to_thread)."""
         from app.core.database import get_db_context
@@ -121,10 +140,11 @@ class LogMaintenance:
                     .filter(SystemSetting.key == "logging.log_retention_days")
                     .first()
                 )
-                if setting is not None:
-                    retention_days = int(setting.value)
-                else:
-                    retention_days = self.retention_days
+                retention_days = (
+                    self.retention_days
+                    if setting is None
+                    else self._checked_retention_days(setting.value)
+                )
             except Exception:
                 retention_days = self.retention_days
 
@@ -245,7 +265,9 @@ class LogMaintenance:
 log_maintenance = LogMaintenance()
 
 
-async def setup_log_maintenance(retention_days: int = 30, cleanup_interval_hours: int = 24) -> None:
+async def setup_log_maintenance(
+    retention_days: int = DEFAULT_RETENTION_DAYS, cleanup_interval_hours: int = 24
+) -> None:
     """
     Setup and start log maintenance tasks.
 

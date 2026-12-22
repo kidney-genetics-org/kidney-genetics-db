@@ -3,12 +3,15 @@
 import asyncio
 import threading
 import uuid
+from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import JSON, text
 
 from app.core.config import settings
 from app.core.logging.maintenance import LogMaintenance
+from app.models.system_setting import SettingCategory, SettingType, SystemSetting
 
 
 @pytest.fixture
@@ -115,3 +118,45 @@ async def test_expired_cache_rows_and_old_logs_are_deleted(test_engine):
     finally:
         with test_engine.begin() as conn:
             conn.execute(text("DELETE FROM system_logs WHERE logger = :k"), {"k": key})
+
+
+@pytest.mark.parametrize("stored", [0, -5, 999999999, "junk", None, 1, 3650])
+def test_retention_setting_can_never_delete_every_log(db_session, monkeypatch, stored):
+    @contextmanager
+    def test_transaction():
+        yield db_session
+
+    monkeypatch.setattr("app.core.database.get_db_context", test_transaction)
+    monkeypatch.setattr(db_session, "commit", db_session.flush)
+    monkeypatch.setattr("app.core.logging.maintenance.logger", log := MagicMock())
+    setting = (
+        db_session.query(SystemSetting).filter_by(key="logging.log_retention_days").one_or_none()
+    )
+    if setting is None:
+        setting = SystemSetting(
+            key="logging.log_retention_days",
+            value_type=SettingType.NUMBER,
+            category=SettingCategory.LOGGING,
+            default_value=30,
+        )
+        db_session.add(setting)
+    setting.value = JSON.NULL if stored is None else stored
+    marker = f"retention-{uuid.uuid4()}"
+    db_session.execute(
+        text(
+            "INSERT INTO system_logs (timestamp, level, logger, message) VALUES "
+            "(now() - interval '5 minutes', 'INFO', :m, 'recent'), "
+            "(now() - interval '20 days', 'INFO', :m, '20 days'), "
+            "(now() - interval '5000 days', 'INFO', :m, 'ancient')"
+        ),
+        {"m": marker},
+    )
+    db_session.flush()
+
+    LogMaintenance()._cleanup_old_logs_sync()
+
+    left = db_session.execute(
+        text("SELECT message FROM system_logs WHERE logger = :m ORDER BY id"), {"m": marker}
+    ).scalars()
+    assert list(left) == (["recent"] if stored == 1 else ["recent", "20 days"])
+    assert log.sync_warning.called == (stored not in (1, 3650))
