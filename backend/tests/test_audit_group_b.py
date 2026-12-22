@@ -265,40 +265,36 @@ class TestBackupFixes:
         assert "--compress=0" in cmd
         assert all("PGPASSWORD" not in arg for arg in cmd)
         assert "PGPASSWORD" in captured["kwargs"]["env"]
-        assert captured["kwargs"]["stdout"] is subprocess.DEVNULL
-        assert captured["kwargs"]["stderr"] is subprocess.PIPE
+        assert "--exclude-table-data=public.system_logs" in cmd
+        assert "--exclude-table-data=public.cache_entries" in cmd
 
-    def test_execute_pg_restore_uses_positional_file_and_clean_if_exists(self, tmp_path):
+    def test_execute_restore_runs_dump_script_in_one_transaction(self, tmp_path):
         service = BackupService(MagicMock())
         service.backup_dir = tmp_path
         dump_file = tmp_path / "b.dump"
         dump_file.write_bytes(b"PGDMP")
-        captured: dict = {}
+        calls: list[tuple[list[str], dict]] = []
 
         def fake_run(cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["kwargs"] = kwargs
+            calls.append((cmd, kwargs))
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         with (
-            patch("app.services.backup_service.shutil.which", return_value="/usr/bin/pg_restore"),
+            patch("app.services.backup_service.shutil.which", side_effect=lambda t: f"/bin/{t}"),
             patch("app.services.backup_service.subprocess.run", side_effect=fake_run),
         ):
-            service._execute_pg_restore(
-                file_path=str(dump_file),
-                parallel_jobs=4,
-                drop_existing=True,
-            )
+            service._execute_restore(str(dump_file), 1, dump_listing="")
 
-        cmd = captured["cmd"]
-        assert cmd[0] == "/usr/bin/pg_restore"
-        assert "docker" not in cmd
-        assert "--clean" in cmd and "--if-exists" in cmd
-        assert "--jobs=4" in cmd
-        assert cmd[-1] == str(dump_file)
-        assert "stdin" not in captured["kwargs"]
-        assert all("PGPASSWORD" not in arg for arg in cmd)
-        assert "PGPASSWORD" in captured["kwargs"]["env"]
+        (render, _), (apply, _) = calls
+        script = next(arg for arg in render if arg.startswith("--file="))
+        assert render[0] == "/bin/pg_restore" and render[-1] == str(dump_file)
+        assert not any(arg.startswith("--dbname") for arg in render)  # only writes the script
+        assert apply[0] == "/bin/psql"
+        assert "--single-transaction" in apply and "--set=ON_ERROR_STOP=1" in apply
+        assert [arg for arg in apply if arg.startswith("--file=")][1] == script
+        for cmd, kwargs in calls:
+            assert all("PGPASSWORD" not in arg for arg in cmd)
+            assert "PGPASSWORD" in kwargs["env"]
 
     @pytest.mark.asyncio
     async def test_create_backup_preserves_compression_level_zero_and_closes_db_before_dump(
@@ -338,7 +334,7 @@ class TestBackupFixes:
             patch.object(service, "_get_database_size", return_value=100),
             patch.object(service, "_get_table_count", return_value=5),
         ):
-            job = await service.create_backup(user_id=1, compression_level=0, parallel_jobs=1)
+            job = await service.create_backup(user_id=1, compression_level=0)
 
         assert job.compression_level == 0
         assert job.status == BackupStatus.COMPLETED
@@ -398,30 +394,20 @@ class TestBackupFixes:
         )
         db.get.return_value = stored_job
 
-        fresh_job = BackupJob(
-            id=9,
-            filename="ok.dump",
-            file_path=str(dump_file),
-            checksum_sha256=checksum,
-            parallel_jobs=2,
-            status=BackupStatus.COMPLETED,
-        )
         fresh_db = MagicMock()
         fresh_db.__enter__.return_value = fresh_db
-        fresh_db.get.return_value = fresh_job
 
         seen_args: list[tuple] = []
 
-        def fake_restore(file_path, parallel_jobs, drop_existing):
+        def fake_restore(file_path, backup_id, dump_listing):
             events.append("pg_restore")
-            seen_args.append((file_path, parallel_jobs, drop_existing))
-            assert not any(isinstance(a, BackupJob) for a in seen_args[-1])
-            return subprocess.CompletedProcess([], 0, "", "")
+            seen_args.append((file_path, backup_id, dump_listing))
 
         with (
             patch("app.services.backup_service.shutil.which", return_value="/usr/bin/pg_restore"),
             patch("app.services.backup_service.SessionLocal", return_value=fresh_db),
-            patch.object(service, "_execute_pg_restore", side_effect=fake_restore),
+            patch.object(service, "_list_dump", return_value="toc"),
+            patch.object(service, "_execute_restore", side_effect=fake_restore),
         ):
             res = await service.restore_backup(
                 backup_id=9,
@@ -432,10 +418,8 @@ class TestBackupFixes:
             )
 
         assert res["success"] is True
-        assert seen_args == [(str(dump_file), 2, True)]
+        assert seen_args == [(str(dump_file), 9, "toc")]
         assert events.index("db.close") < events.index("pg_restore")
-        assert fresh_job.status == BackupStatus.RESTORED
-        fresh_db.commit.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_admin_create_backup_maps_missing_tool_to_503(self, async_client, db_session):

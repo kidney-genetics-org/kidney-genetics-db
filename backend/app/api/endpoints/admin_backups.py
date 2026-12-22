@@ -26,10 +26,16 @@ class CreateBackupRequest(BaseModel):
     """Request model for creating a backup"""
 
     description: str = Field(default="", description="Optional description for the backup")
-    include_logs: bool = Field(default=False, description="Include system log tables")
-    include_cache: bool = Field(default=False, description="Include cache tables")
+    include_logs: bool = Field(default=False, description="Include system log rows")
+    include_cache: bool = Field(default=False, description="Include cached rows")
     compression_level: int = Field(default=6, ge=0, le=9, description="Compression level (0-9)")
-    parallel_jobs: int = Field(default=2, ge=1, le=8, description="Number of parallel jobs")
+    parallel_jobs: int = Field(
+        default=1,
+        ge=1,
+        le=8,
+        deprecated=True,
+        description="Ignored: backup and all-or-nothing restore each use one connection",
+    )
 
 
 class RestoreBackupRequest(BaseModel):
@@ -38,7 +44,9 @@ class RestoreBackupRequest(BaseModel):
     create_safety_backup: bool = Field(
         default=True, description="Create safety backup before restore"
     )
-    drop_existing: bool = Field(default=True, description="Drop existing database")
+    drop_existing: bool = Field(
+        default=True, description="Must be true: a restore replaces the whole database"
+    )
     run_analyze: bool = Field(default=True, description="Run ANALYZE after restore")
 
 
@@ -52,10 +60,9 @@ async def create_backup(
     Create a database backup (admin only).
 
     Options:
-    - include_logs: Include system log tables
-    - include_cache: Include cache tables
+    - include_logs: Include system log rows
+    - include_cache: Include cached rows
     - compression_level: 0-9 (higher = better compression, slower)
-    - parallel_jobs: Number of parallel dump jobs (faster on multi-core)
     """
     service = BackupService(db)
 
@@ -66,7 +73,6 @@ async def create_backup(
             include_logs=request.include_logs,
             include_cache=request.include_cache,
             compression_level=request.compression_level,
-            parallel_jobs=request.parallel_jobs,
         )
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
@@ -92,9 +98,12 @@ async def restore_backup(
 
     ⚠️ WARNING: This will replace the current database!
 
+    All or nothing: a failed restore leaves the database unchanged. The list of backups
+    survives, and so do the system logs unless the backup contains log rows. If the result
+    says migration_required, restart the backend to upgrade the restored schema.
+
     Options:
     - create_safety_backup: Create backup before restore (RECOMMENDED)
-    - drop_existing: Drop current database (required for clean restore)
     - run_analyze: Run ANALYZE after restore (RECOMMENDED for performance)
     """
     service = BackupService(db)
@@ -107,6 +116,11 @@ async def restore_backup(
             drop_existing=request.drop_existing,
             run_analyze=request.run_analyze,
         )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        status_code = 404 if "not found" in str(e) else 400
+        raise HTTPException(status_code=status_code, detail=str(e)) from e
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 

@@ -4,7 +4,8 @@ Backup Service for production-grade PostgreSQL backups
 Implements automated database backup and restore with:
 - Non-blocking operations using ThreadPoolExecutor
 - SHA256 checksum verification
-- Flexible options (compression, parallel jobs, table exclusions)
+- Flexible options (compression, log and cache data)
+- All-or-nothing restore in a single transaction
 - Safety backups before restore
 - Post-restore ANALYZE for query optimizer
 """
@@ -12,15 +13,19 @@ Implements automated database backup and restore with:
 import asyncio
 import hashlib
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from sqlalchemy import text
+from sqlalchemy import or_, text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session
 
+from app.core.cache_service import get_cache_service
 from app.core.config import settings
 from app.core.constants import BACKUP_TIMEOUT_EXTENDED, BACKUP_TIMEOUT_STANDARD
 from app.core.database import SessionLocal, get_thread_pool_executor
@@ -28,6 +33,111 @@ from app.core.logging import get_logger
 from app.models.backup_job import BackupJob, BackupStatus, BackupTrigger
 
 logger = get_logger(__name__)
+
+# Tables whose rows are left out of a backup by default. Backups made before their definitions
+# were always dumped lack the tables altogether, although dumped views select from them.
+LOG_TABLE = "system_logs"
+CACHE_TABLE = "cache_entries"
+
+BACKUP_FILE_PATTERN = re.compile(r"^backup_\d{8}_\d{6}(_\d{6})?\.dump$")
+
+# Longer than the 30 s idle_in_transaction_session_timeout of the app's own connections
+RESTORE_LOCK_TIMEOUT = "60s"
+
+
+def _restore_scripts(backup_id: int, dump_listing: str) -> tuple[str, str]:
+    """SQL to run before and after a dump's own script, all in one transaction.
+
+    The public schema is replaced as a whole, because tables added after the backup may
+    reference older ones and would block dropping them one by one. Kept across the restore:
+    - backup_jobs, which describes the files on disk now, not at backup time;
+    - system_logs, unless the backup contains log rows.
+
+    Args:
+        backup_id: Backup being restored, marked as restored
+        dump_listing: Output of ``pg_restore --list``
+    """
+    absent = [
+        t for t in (LOG_TABLE, CACHE_TABLE) if not re.search(rf" TABLE public {t} ", dump_listing)
+    ]
+    keep_logs = LOG_TABLE not in absent and not _dump_has_log_rows(dump_listing)
+
+    before = [
+        "SET client_min_messages = warning;",  # else errors drown in "drop cascades to ..."
+        f"SET lock_timeout = '{RESTORE_LOCK_TIMEOUT}';",
+        f"LOCK TABLE public.backup_jobs, public.{LOG_TABLE} IN ACCESS EXCLUSIVE MODE;",
+        "CREATE TEMP TABLE kept_backup_jobs AS"
+        " SELECT to_jsonb(j) AS kept FROM public.backup_jobs j;",
+    ]
+    if keep_logs:
+        before.append(
+            f"CREATE TEMP TABLE kept_logs AS SELECT to_jsonb(l) AS kept FROM public.{LOG_TABLE} l;"
+        )
+    if absent:
+        before.append("CREATE SCHEMA kgdb_restore;")
+        before += [f"ALTER TABLE public.{t} SET SCHEMA kgdb_restore;" for t in absent]
+    before.append(
+        "DO $$ DECLARE owner text; note text; BEGIN"
+        " SELECT nspowner::regrole, obj_description(oid, 'pg_namespace') INTO owner, note"
+        " FROM pg_namespace WHERE nspname = 'public';"
+        " DROP SCHEMA public CASCADE;"
+        " EXECUTE 'CREATE SCHEMA public AUTHORIZATION ' || owner;"
+        " GRANT USAGE ON SCHEMA public TO PUBLIC;"
+        " EXECUTE format('COMMENT ON SCHEMA public IS %L', note);"
+        " END $$;"
+    )
+    for t in absent:
+        before += [
+            f"ALTER TABLE kgdb_restore.{t} SET SCHEMA public;",
+            # Such a dump has the table's sequence all the same
+            f"ALTER TABLE public.{t} ALTER id DROP DEFAULT;",
+            f"DROP SEQUENCE public.{t}_id_seq;",
+        ]
+    if absent:
+        before.append("DROP SCHEMA kgdb_restore;")
+    if CACHE_TABLE in absent:
+        before.append(f"TRUNCATE public.{CACHE_TABLE};")
+
+    def reset_sequence(table: str) -> str:
+        return (
+            f"SELECT setval(pg_get_serial_sequence('public.{table}', 'id'),"
+            f" COALESCE(max(id), 1)) FROM public.{table};"
+        )
+
+    # Attribution to a user the restored database does not have becomes NULL
+    def put_back(table: str, kept: str, user_column: str) -> list[str]:
+        return [
+            f"DELETE FROM public.{table};",
+            f"INSERT INTO public.{table} SELECT row.* FROM {kept} k"
+            f" LEFT JOIN public.users u ON u.id = (k.kept ->> '{user_column}')::bigint"
+            f" CROSS JOIN LATERAL jsonb_populate_record(NULL::public.{table},"
+            f" k.kept || jsonb_build_object('{user_column}', u.id)) row;",
+            reset_sequence(table),
+        ]
+
+    after = put_back("backup_jobs", "kept_backup_jobs", "created_by_id")
+    after.append(f"UPDATE public.backup_jobs SET status = 'restored' WHERE id = {int(backup_id)};")
+    if keep_logs:
+        after += put_back(LOG_TABLE, "kept_logs", "user_id")
+    for t in absent:
+        after += [
+            f"CREATE SEQUENCE IF NOT EXISTS public.{t}_id_seq;",
+            f"ALTER SEQUENCE public.{t}_id_seq OWNED BY public.{t}.id;",
+            f"ALTER TABLE public.{t} ALTER id SET DEFAULT nextval('public.{t}_id_seq');",
+            reset_sequence(t),
+        ]
+    if LOG_TABLE in absent:
+        after += [
+            f"UPDATE public.{LOG_TABLE} l SET user_id = NULL WHERE user_id IS NOT NULL"
+            " AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = l.user_id);",
+            f"ALTER TABLE public.{LOG_TABLE} ADD CONSTRAINT {LOG_TABLE}_user_id_fkey"
+            " FOREIGN KEY (user_id) REFERENCES public.users (id) ON DELETE SET NULL;",
+        ]
+    return "\n".join(before) + "\n", "\n".join(after) + "\n"
+
+
+def _dump_has_log_rows(dump_listing: str) -> bool:
+    return f" TABLE DATA public {LOG_TABLE} " in dump_listing
 
 
 class BackupService:
@@ -46,14 +156,47 @@ class BackupService:
         path = shutil.which(tool)
         if not path:
             raise RuntimeError(
-                f"PostgreSQL client tool '{tool}' is not installed or not found in PATH"
+                f"PostgreSQL client tool '{tool}' is not installed or not found in PATH. "
+                "Install the postgresql-client package matching the server's major version "
+                "on the API host to use in-app backup and restore."
             )
         return path
 
     @staticmethod
     def _pg_env() -> dict[str, str]:
         """Subprocess environment carrying PGPASSWORD out of argv."""
-        return {**os.environ, "PGPASSWORD": settings.POSTGRES_PASSWORD.get_secret_value()}
+        password = (
+            make_url(settings.DATABASE_URL.get_secret_value()).password
+            or settings.POSTGRES_PASSWORD.get_secret_value()
+        )
+        return {**os.environ, "PGPASSWORD": str(password)}
+
+    @staticmethod
+    def _pg_connection() -> str:
+        """--dbname argument for the application's own database, without the password."""
+        url = make_url(settings.DATABASE_URL.get_secret_value())
+        uri = URL.create(
+            "postgresql",
+            username=url.username,
+            host=url.host,
+            port=url.port,
+            database=url.database,
+            query=url.query,
+        )
+        return f"--dbname={uri.render_as_string(hide_password=False)}"
+
+    def _run_pg_tool(self, cmd: list[str], timeout: int) -> str:
+        """Run a PostgreSQL client tool and return its stdout; raise with its last messages."""
+        name = Path(cmd[0]).name
+        try:
+            result = subprocess.run(
+                cmd, env=self._pg_env(), capture_output=True, text=True, timeout=timeout
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"{name} did not finish within {timeout} s") from e
+        if result.returncode != 0:
+            raise RuntimeError(f"{name} failed: {result.stderr.strip()[-2000:]}")
+        return result.stdout
 
     async def create_backup(
         self,
@@ -62,7 +205,6 @@ class BackupService:
         include_logs: bool = False,
         include_cache: bool = False,
         compression_level: int | None = None,
-        parallel_jobs: int | None = None,
         trigger_source: BackupTrigger = BackupTrigger.MANUAL_API,
     ) -> BackupJob:
         """
@@ -71,10 +213,9 @@ class BackupService:
         Args:
             user_id: ID of user triggering backup
             description: Optional description
-            include_logs: Include log tables in backup
-            include_cache: Include cache tables in backup
+            include_logs: Include the rows of the log table (its definition always is)
+            include_cache: Include the rows of the cache table (its definition always is)
             compression_level: 0-9 (default from settings)
-            parallel_jobs: Number of parallel jobs (default from settings)
             trigger_source: How backup was triggered
 
         Returns:
@@ -85,11 +226,10 @@ class BackupService:
         compression_level = (
             settings.BACKUP_COMPRESSION_LEVEL if compression_level is None else compression_level
         )
-        parallel_jobs = settings.BACKUP_PARALLEL_JOBS if parallel_jobs is None else parallel_jobs
 
         # Create backup job record
         timestamp = datetime.now(timezone.utc)
-        filename = f"backup_{timestamp.strftime('%Y%m%d_%H%M%S')}.dump"
+        filename = f"backup_{timestamp.strftime('%Y%m%d_%H%M%S_%f')}.dump"
         file_path = self.backup_dir / filename
 
         backup_job = BackupJob(
@@ -98,7 +238,7 @@ class BackupService:
             compression_level=compression_level,
             include_logs=include_logs,
             include_cache=include_cache,
-            parallel_jobs=parallel_jobs,
+            parallel_jobs=1,  # a custom-format dump runs on one connection
             status=BackupStatus.PENDING,
             trigger_source=trigger_source,
             created_by_id=user_id,
@@ -177,6 +317,7 @@ class BackupService:
         except Exception as e:
             # Mark as failed in a fresh session (self.db was closed or may be in error state)
             self.db.close()
+            file_path.unlink(missing_ok=True)  # a partial dump is of no use
             completed_at = datetime.now(timezone.utc)
             with SessionLocal() as db:
                 failed_job = db.get(BackupJob, backup_id)
@@ -200,47 +341,25 @@ class BackupService:
         compression_level: int,
         include_logs: bool,
         include_cache: bool,
-    ) -> subprocess.CompletedProcess:
+    ) -> None:
         """Execute pg_dump command directly against PostgreSQL (sync, runs in thread pool)"""
-        pg_dump_bin = self._require_tool("pg_dump")
-
         cmd = [
-            pg_dump_bin,
-            f"--host={settings.POSTGRES_HOST}",
-            f"--port={settings.POSTGRES_PORT}",
-            f"--username={settings.POSTGRES_USER}",
-            f"--dbname={settings.POSTGRES_DB}",
+            self._require_tool("pg_dump"),
+            self._pg_connection(),
             "--format=custom",
             f"--compress={compression_level}",
             f"--file={file_path}",
-            "--verbose",
             "--no-owner",
             "--no-acl",
         ]
 
-        # Exclude tables based on options
+        # Leave out rows only: views and foreign keys need the tables themselves
         if not include_logs:
-            cmd.append("--exclude-table=system_logs")
+            cmd.append(f"--exclude-table-data=public.{LOG_TABLE}")
         if not include_cache:
-            cmd.append("--exclude-table=cache_entries")
+            cmd.append(f"--exclude-table-data=public.{CACHE_TABLE}")
 
-        result = subprocess.run(
-            cmd,
-            env=self._pg_env(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=BACKUP_TIMEOUT_STANDARD,
-        )
-
-        if result.returncode != 0:
-            error_msg = (
-                result.stderr.decode(errors="replace")
-                if isinstance(result.stderr, bytes)
-                else (result.stderr or "")
-            )
-            raise RuntimeError(f"pg_dump failed: {error_msg}")
-
-        return result
+        self._run_pg_tool(cmd, BACKUP_TIMEOUT_STANDARD)
 
     async def restore_backup(
         self,
@@ -251,7 +370,11 @@ class BackupService:
         run_analyze: bool = True,
     ) -> dict[str, Any]:
         """
-        Restore database from backup.
+        Restore database from backup, completely or not at all.
+
+        The restore runs in one transaction: any failure leaves the database as it was.
+        The list of backups and the system logs (unless the backup contains log rows)
+        survive it.
 
         BEST PRACTICE: Always creates safety backup before restore.
 
@@ -259,32 +382,37 @@ class BackupService:
             backup_id: ID of backup to restore
             user_id: ID of user performing restore
             create_safety_backup: Create safety backup before restore (recommended)
-            drop_existing: Drop existing objects before restore (--clean --if-exists)
+            drop_existing: Must be true; a restore always replaces the existing objects
             run_analyze: Run ANALYZE after restore (recommended)
 
         Returns:
             Dictionary with restore results
+
+        Raises:
+            ValueError: If the backup cannot be restored
+            FileNotFoundError: If its file is missing
+            RuntimeError: If a client tool is missing or fails
         """
+        if not drop_existing:
+            raise ValueError("Restoring without replacing the existing objects is not possible")
         self._require_tool("pg_restore")
+        self._require_tool("psql")
         if create_safety_backup:
             self._require_tool("pg_dump")
-        if run_analyze:
-            self._require_tool("psql")
 
         backup_job = self.db.get(BackupJob, backup_id)
         if not backup_job:
             raise ValueError(f"Backup {backup_id} not found")
 
-        if backup_job.status != BackupStatus.COMPLETED:
+        if backup_job.status not in (BackupStatus.COMPLETED, BackupStatus.RESTORED):
             raise ValueError("Can only restore completed backups")
 
         file_path_str = str(backup_job.file_path)
         expected_checksum = backup_job.checksum_sha256
-        parallel_jobs = backup_job.parallel_jobs
 
         backup_path = Path(file_path_str)
         if not backup_path.exists():
-            raise FileNotFoundError(f"Backup file not found: {backup_path}")
+            raise FileNotFoundError(f"Backup file not found: {backup_path.name}")
 
         # Release transaction/locks on self.db before I/O, safety backup, or pg_restore
         self.db.commit()
@@ -307,17 +435,23 @@ class BackupService:
 
         safety_backup_id: int | None = None
         try:
-            # Create safety backup
+            dump_listing = await loop.run_in_executor(
+                self._executor, self._list_dump, file_path_str
+            )
+            revision = await loop.run_in_executor(self._executor, self._schema_revision)
+
+            # Create safety backup, with the log rows if the restore replaces them
             if create_safety_backup:
                 await logger.info("Creating safety backup before restore")
                 safety_backup_job = await self.create_backup(
                     user_id=user_id,
                     description=f"Safety backup before restoring backup {backup_id}",
+                    include_logs=_dump_has_log_rows(dump_listing),
                     trigger_source=BackupTrigger.PRE_RESTORE_SAFETY,
                 )
                 safety_backup_id = safety_backup_job.id
 
-            # Ensure self.db holds no transaction/locks before pg_restore --clean --if-exists
+            # Ensure self.db holds no transaction/locks before the restore needs them
             self.db.close()
 
             # Execute restore in thread pool (plain primitives only)
@@ -325,23 +459,36 @@ class BackupService:
 
             await loop.run_in_executor(
                 self._executor,
-                self._execute_pg_restore,
+                self._execute_restore,
                 file_path_str,
-                parallel_jobs,
-                drop_existing,
+                backup_id,
+                dump_listing,
             )
+            # Values cached from the replaced database are stale
+            cache = get_cache_service()
+            with cache._memory_lock:
+                cache.memory_cache.clear()
 
-            # Run ANALYZE for query optimizer (BEST PRACTICE)
+            # Run ANALYZE for query optimizer (BEST PRACTICE); the restore itself is done
+            analyzed = run_analyze
             if run_analyze:
                 await logger.info("Running ANALYZE on restored database")
-                await loop.run_in_executor(self._executor, self._run_analyze)
+                try:
+                    await loop.run_in_executor(self._executor, self._run_analyze)
+                except Exception as e:
+                    analyzed = False
+                    await logger.warning("ANALYZE after restore failed", error=str(e))
 
-            # Mark backup as restored in a fresh session
-            with SessionLocal() as db:
-                restored_job = db.get(BackupJob, backup_id)
-                if restored_job is not None:
-                    restored_job.status = BackupStatus.RESTORED
-                    db.commit()
+            restored_revision = await loop.run_in_executor(self._executor, self._schema_revision)
+            migration_required = restored_revision != revision
+            if migration_required:
+                await logger.warning(
+                    "Restored database has another schema revision; run 'alembic upgrade head' "
+                    "(done on every container start) before using the application",
+                    backup_id=backup_id,
+                    revision=revision,
+                    restored_revision=restored_revision,
+                )
 
             duration = (datetime.now(timezone.utc) - start_time).total_seconds()
 
@@ -357,7 +504,8 @@ class BackupService:
                 "backup_id": backup_id,
                 "duration_seconds": duration,
                 "safety_backup_id": safety_backup_id,
-                "analyzed": run_analyze,
+                "analyzed": analyzed,
+                "migration_required": migration_required,
             }
 
         except Exception as e:
@@ -369,62 +517,64 @@ class BackupService:
             )
             raise
 
-    def _execute_pg_restore(
-        self,
-        file_path: str,
-        parallel_jobs: int | None,
-        drop_existing: bool,
-    ) -> subprocess.CompletedProcess:
-        """Execute pg_restore command directly against PostgreSQL (sync, runs in thread pool)"""
-        pg_restore_bin = self._require_tool("pg_restore")
-
-        cmd = [
-            pg_restore_bin,
-            f"--host={settings.POSTGRES_HOST}",
-            f"--port={settings.POSTGRES_PORT}",
-            f"--username={settings.POSTGRES_USER}",
-            f"--dbname={settings.POSTGRES_DB}",
-            "--verbose",
-            "--no-owner",
-            "--no-acl",
-        ]
-
-        if drop_existing:
-            cmd.extend(["--clean", "--if-exists"])
-
-        # Add parallel jobs for faster restore (requires file path positional arg, not stdin)
-        if parallel_jobs and parallel_jobs > 1:
-            cmd.append(f"--jobs={parallel_jobs}")
-
-        cmd.append(file_path)
-
-        result = subprocess.run(
-            cmd,
-            env=self._pg_env(),
-            capture_output=True,
-            text=True,
-            timeout=BACKUP_TIMEOUT_EXTENDED,
+    def _list_dump(self, file_path: str) -> str:
+        """Table of contents of a dump (sync, runs in thread pool)"""
+        return self._run_pg_tool(
+            [self._require_tool("pg_restore"), "--list", file_path], BACKUP_TIMEOUT_EXTENDED
         )
 
-        if result.returncode != 0:
-            raise RuntimeError(f"pg_restore failed: {result.stderr}")
+    def _execute_restore(self, file_path: str, backup_id: int, dump_listing: str) -> None:
+        """Replace the database contents in one transaction (sync, runs in thread pool).
 
-        return result
+        pg_restore only writes the dump's SQL to a file, so an unreadable dump fails before
+        the database is touched; psql then runs it together with our own statements.
+        """
+        before, after = _restore_scripts(backup_id, dump_listing)
+        with tempfile.TemporaryDirectory(dir=self.backup_dir, prefix=".restore_") as tmp:
+            scripts = [Path(tmp) / name for name in ("before.sql", "dump.sql", "after.sql")]
+            scripts[0].write_text(before)
+            scripts[2].write_text(after)
+            self._run_pg_tool(
+                [
+                    self._require_tool("pg_restore"),
+                    "--no-owner",
+                    "--no-acl",
+                    f"--file={scripts[1]}",
+                    file_path,
+                ],
+                BACKUP_TIMEOUT_EXTENDED,
+            )
+            try:
+                self._run_pg_tool(
+                    [
+                        self._require_tool("psql"),
+                        self._pg_connection(),
+                        "--no-psqlrc",
+                        "--quiet",
+                        "--output=/dev/null",
+                        "--set=ON_ERROR_STOP=1",
+                        "--single-transaction",
+                        *(f"--file={script}" for script in scripts),
+                    ],
+                    BACKUP_TIMEOUT_EXTENDED,
+                )
+            except RuntimeError as e:
+                raise RuntimeError(f"Restore rolled back, database unchanged: {e}") from e
+
+    def _schema_revision(self) -> str | None:
+        """Alembic revision of the database (sync, runs in thread pool)"""
+        with SessionLocal() as db:
+            revision: str | None = db.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+            return revision
 
     def _run_analyze(self) -> None:
         """Run ANALYZE on all tables (BEST PRACTICE after restore)"""
-        psql_bin = self._require_tool("psql")
-
-        cmd = [
-            psql_bin,
-            f"--host={settings.POSTGRES_HOST}",
-            f"--port={settings.POSTGRES_PORT}",
-            f"--username={settings.POSTGRES_USER}",
-            f"--dbname={settings.POSTGRES_DB}",
-            "-c",
-            "ANALYZE;",
-        ]
-        subprocess.run(cmd, env=self._pg_env(), check=True, capture_output=True, text=True)
+        self._run_pg_tool(
+            [self._require_tool("psql"), self._pg_connection(), "--command=ANALYZE;"],
+            BACKUP_TIMEOUT_STANDARD,
+        )
 
     def _calculate_checksum(self, file_path: Path) -> str:
         """Calculate SHA256 checksum of file"""
@@ -437,9 +587,7 @@ class BackupService:
     def _get_database_size(self) -> int:
         """Get current database size in bytes (sync, runs in thread pool)"""
         with SessionLocal() as db:
-            result = db.execute(
-                text("SELECT pg_database_size(:dbname)"), {"dbname": settings.POSTGRES_DB}
-            )
+            result = db.execute(text("SELECT pg_database_size(current_database())"))
             return result.scalar() or 0
 
     def _get_table_count(self) -> int:
@@ -451,13 +599,18 @@ class BackupService:
             return result.scalar() or 0
 
     def _cleanup_old_backups_sync(self) -> int:
-        """Delete expired backups (sync for thread pool)"""
+        """Delete expired backups and unrecorded backup files (sync for thread pool)"""
         now = datetime.now(timezone.utc)
+        in_progress = BackupJob.status.in_([BackupStatus.PENDING, BackupStatus.RUNNING])
 
         with SessionLocal() as db:
             old_backups = (
                 db.query(BackupJob)
-                .filter(BackupJob.status == BackupStatus.COMPLETED, BackupJob.expires_at < now)
+                .filter(
+                    BackupJob.expires_at < now,
+                    # After a day, a backup still in progress was cut off by a crash
+                    or_(~in_progress, BackupJob.created_at < now - timedelta(days=1)),
+                )
                 .all()
             )
 
@@ -484,7 +637,22 @@ class BackupService:
                     )
 
             db.commit()
-            return deleted_count
+
+            # Files no backup refers to, e.g. after a manual restore of an older database
+            recorded = {name for (name,) in db.query(BackupJob.filename)}
+
+        cutoff = (now - timedelta(days=settings.BACKUP_RETENTION_DAYS)).timestamp()
+        for path in self.backup_dir.glob("backup_*.dump"):
+            if path.name in recorded or not BACKUP_FILE_PATTERN.match(path.name):
+                continue
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    deleted_count += 1
+                    logger.sync_info("Deleted unrecorded backup file", filename=path.name)
+            except OSError as e:
+                logger.sync_error("Failed to delete backup file", error=e, filename=path.name)
+        return deleted_count
 
     async def cleanup_old_backups(self) -> int:
         """Delete expired backups (non-blocking)"""
@@ -524,7 +692,8 @@ class BackupService:
             total_size = (
                 db.execute(
                     text(
-                        "SELECT COALESCE(SUM(file_size), 0) FROM backup_jobs WHERE status = 'completed'"
+                        "SELECT COALESCE(SUM(file_size), 0) FROM backup_jobs"
+                        " WHERE status IN ('completed', 'restored')"
                     )
                 ).scalar()
                 or 0
