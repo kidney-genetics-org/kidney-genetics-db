@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -798,6 +799,10 @@ def create_gene(
     """
     from app.crud.gene import gene_crud
 
+    for field in ("approved_symbol", "hgnc_id", "aliases"):
+        if "\x00" in "".join(getattr(gene_in, field) or ""):  # PostgreSQL text cannot hold it
+            raise ValidationError(field=field, reason="NUL is not allowed")
+
     # Check if gene already exists
     existing = (
         db.query(Gene)
@@ -810,8 +815,20 @@ def create_gene(
             field="approved_symbol", reason=f"Gene '{gene_in.approved_symbol}' already exists"
         )
 
+    hgnc_id_taken = ValidationError(
+        field="hgnc_id", reason=f"Gene with HGNC ID '{gene_in.hgnc_id}' already exists"
+    )
+    if gene_in.hgnc_id is not None and gene_crud.get_by_hgnc_id(db, gene_in.hgnc_id):
+        raise hgnc_id_taken
+
     # Create gene
-    gene = gene_crud.create(db, gene_in)
+    try:
+        gene = gene_crud.create(db, gene_in)
+    except IntegrityError as e:  # a concurrent request created it
+        db.rollback()
+        if "hgnc_id" not in str(e.orig):
+            raise
+        raise hgnc_id_taken from e
 
     # Format as JSON:API
     result = {
