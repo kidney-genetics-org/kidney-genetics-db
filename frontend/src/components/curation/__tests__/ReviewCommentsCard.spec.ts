@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { QUICK_COMMENT_TEMPLATES, reviewsApi, type ReviewCommentItem } from '@/api/reviews'
+import { toast } from 'vue-sonner'
 import ReviewCommentsCard from '@/components/curation/ReviewCommentsCard.vue'
 
+vi.mock('vue-sonner', () => ({ toast: { error: vi.fn() } }))
 vi.mock('@/api/reviews', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/reviews')>()),
   reviewsApi: {
@@ -40,6 +43,7 @@ function makeComment(overrides: Partial<ReviewCommentItem> = {}): ReviewCommentI
 describe('ReviewCommentsCard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    setActivePinia(createPinia())
   })
 
   it('loads and renders threaded comments with metadata, badges, and All/Open filtering', async () => {
@@ -326,5 +330,93 @@ describe('ReviewCommentsCard', () => {
     const unknownBadge = w.get('[data-testid="comment-thread-35"] [title="custom.unknown_row[0]"]')
     expect(unknownBadge.text()).toBe('custom.unknown_row[0]')
     expect(unknownBadge.classes()).toContain('font-mono')
+  })
+
+  describe('switching association', () => {
+    const composer = 'textarea[aria-label="New internal review comment"]'
+    const valueOf = (w: ReturnType<typeof mount>, selector: string) =>
+      (w.get(selector).element as { value: string }).value
+
+    it('keeps one draft per association and thread and never carries it over', async () => {
+      mockListComments.mockImplementation(async id =>
+        id === 42 ? [makeComment({ id: 5, body: 'Root on 42' })] : []
+      )
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+      await flushPromises()
+      await w.get('#review-comment-anchor').setValue('synopsis')
+      await w.get(composer).setValue('Only for 42')
+      const reply = () => w.findAll('button').find(b => b.text().trim() === 'Reply')!
+      await reply().trigger('click')
+      await w.get('textarea[aria-label="Reply to comment"]').setValue('Reply on 42')
+
+      await w.setProps({ associationId: 43 })
+      await flushPromises()
+      expect(valueOf(w, composer)).toBe('')
+      expect(valueOf(w, '#review-comment-anchor')).toBe('')
+
+      await w.setProps({ associationId: 42 })
+      await flushPromises()
+      expect(valueOf(w, composer)).toBe('Only for 42')
+      expect(valueOf(w, '#review-comment-anchor')).toBe('synopsis')
+      await reply().trigger('click')
+      expect(valueOf(w, 'textarea[aria-label="Reply to comment"]')).toBe('Reply on 42')
+    })
+
+    it('does not show a comment posted on the previous association', async () => {
+      mockListComments.mockResolvedValue([])
+      let post!: (_created: ReviewCommentItem) => void
+      mockCreateComment.mockReturnValue(new Promise(resolve => (post = resolve)))
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+      await flushPromises()
+      await w.get(composer).setValue('Note for 42')
+      await w.get('form').trigger('submit')
+      await w.setProps({ associationId: 43 })
+      await w.get(composer).setValue('Draft for 43')
+      post(makeComment({ id: 50, body: 'Note for 42' }))
+      await flushPromises()
+
+      expect(mockCreateComment).toHaveBeenCalledWith(42, { body: 'Note for 42', anchor_path: null })
+      expect(w.find('[data-testid="comment-thread-50"]').exists()).toBe(false)
+      expect(valueOf(w, composer)).toBe('Draft for 43')
+      await w.setProps({ associationId: 42 })
+      expect(valueOf(w, composer)).toBe('') // sent
+    })
+
+    it('keeps the text of a failed post, also after moving on', async () => {
+      mockListComments.mockResolvedValue([])
+      let refuse!: (_reason: unknown) => void
+      mockCreateComment.mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+      await flushPromises()
+      await w.get(composer).setValue('Do not lose me')
+      await w.get('form').trigger('submit')
+      await w.setProps({ associationId: 43 })
+      await flushPromises()
+      refuse({ response: { data: { error: { detail: 'Service unavailable' } } } })
+      await flushPromises()
+
+      expect(w.find('[role="alert"]').exists()).toBe(false) // not an error of 43
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ description: expect.stringContaining('Service unavailable') })
+      )
+      await w.setProps({ associationId: 42 })
+      expect(valueOf(w, composer)).toBe('Do not lose me')
+    })
+
+    it("does not show one association's thread while the next one's loads or fails", async () => {
+      mockListComments.mockResolvedValueOnce([makeComment({ id: 5, body: 'Thread on 42' })])
+      const w = mount(ReviewCommentsCard, { props: { associationId: 42 } })
+      await flushPromises()
+      expect(w.text()).toContain('Thread on 42')
+      let refuse!: (_reason: unknown) => void
+      mockListComments.mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+      await w.setProps({ associationId: 43 })
+      expect(w.text()).not.toContain('Thread on 42')
+      refuse(new Error('offline'))
+      await flushPromises()
+      expect(w.get('[role="alert"]').text()).toContain('Could not load')
+      expect(w.text()).not.toContain('No internal comments yet')
+    })
   })
 })
