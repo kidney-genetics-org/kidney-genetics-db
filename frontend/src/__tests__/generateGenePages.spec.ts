@@ -33,6 +33,24 @@ describe('fetchAllGenes', () => {
     expect(new Set(genes.map(g => g.attributes.approved_symbol)).size).toBe(total)
   })
 
+  it('waits as long as the rate limiter asks, then carries on', async () => {
+    vi.useFakeTimers()
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new globalThis.Response('slow down', { status: 429, headers: { 'Retry-After': '7' } })
+      )
+      .mockResolvedValueOnce(
+        globalThis.Response.json({ data: [{ id: '1' }], meta: { page_count: 1 } })
+      )
+    const genes = fetchAllGenes(fetchFn as unknown as typeof fetch)
+    await vi.advanceTimersByTimeAsync(6900)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(await genes).toHaveLength(1)
+    vi.useRealTimers()
+  })
+
   it('surfaces API errors', async () => {
     const fetchFn = vi.fn(async () => new globalThis.Response('boom', { status: 500 }))
     await expect(fetchAllGenes(fetchFn as unknown as typeof fetch)).rejects.toThrow(
