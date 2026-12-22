@@ -9,7 +9,7 @@ async function report(message: string, data?: unknown): Promise<Record<string, u
   new LogService().error(message, data)
   vi.runAllTimers()
   vi.useRealTimers()
-  const reader = new FileReader()
+  const reader = new window.FileReader()
   const loaded = new Promise(resolve => (reader.onload = resolve))
   reader.readAsText(beacon.mock.calls[0]![1])
   await loaded
