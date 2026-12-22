@@ -53,6 +53,7 @@ export const STATUS: Record<string, StatusConfig> = {
   running: s('info', 'Running', LoaderCircle, true),
   processing: s('info', 'Processing', LoaderCircle, true),
   in_progress: s('info', 'In progress', LoaderCircle, true),
+  publishing: s('info', 'Publishing', LoaderCircle, true),
   in_expert_review: s('info', 'In expert review', CircleDot),
   info: s('info', 'Info', Info),
   // warning / needs attention
