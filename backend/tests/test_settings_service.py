@@ -39,12 +39,12 @@ class TestSettingsService:
         """Create a sample setting for testing"""
         setting = SystemSetting()
         setting.id = 1
-        setting.key = "cache.default_ttl"
-        setting.value = 3600
+        setting.key = "logging.log_retention_days"
+        setting.value = 30
         setting.value_type = SettingType.NUMBER
-        setting.category = SettingCategory.CACHE
-        setting.description = "Default cache TTL in seconds"
-        setting.default_value = 3600
+        setting.category = SettingCategory.LOGGING
+        setting.description = "Days to retain system logs before cleanup"
+        setting.default_value = 30
         setting.requires_restart = False
         setting.is_sensitive = False
         setting.is_readonly = False
@@ -68,8 +68,8 @@ class TestSettingsService:
 
         # Verify results
         assert len(settings) == 1
-        assert settings[0]["key"] == "cache.default_ttl"
-        assert settings[0]["value"] == 3600
+        assert settings[0]["key"] == "logging.log_retention_days"
+        assert settings[0]["value"] == 30
         assert settings[0]["is_sensitive"] is False
 
     async def test_get_single_setting(self, service, mock_db, sample_setting):
@@ -87,8 +87,8 @@ class TestSettingsService:
 
         # Verify we can retrieve a specific setting
         assert len(settings) == 1
-        assert settings[0]["key"] == "cache.default_ttl"
-        assert settings[0]["value"] == 3600
+        assert settings[0]["key"] == "logging.log_retention_days"
+        assert settings[0]["value"] == 30
 
     async def test_update_setting_success(self, service, mock_db, sample_setting):
         """Test successfully updating a setting"""
@@ -98,15 +98,15 @@ class TestSettingsService:
         # Call service method
         result = await service.update_setting(
             setting_id=1,
-            new_value=7200,
+            new_value=60,
             user_id=1,
             ip_address="127.0.0.1",
             change_reason="Testing update",
         )
 
         # Verify results
-        assert result["key"] == "cache.default_ttl"
-        assert result["value"] == 7200
+        assert result["key"] == "logging.log_retention_days"
+        assert result["value"] == 60
         mock_db.commit.assert_called()
 
     async def test_update_setting_validation_error(self, service, mock_db, sample_setting):
@@ -138,6 +138,37 @@ class TestSettingsService:
         # Attempt to update
         with pytest.raises(ValueError, match="read-only"):
             await service.update_setting(setting_id=1, new_value="2.0.0", user_id=1)
+
+    @pytest.mark.parametrize(
+        ("key", "reason"),
+        [
+            ("cache.default_ttl", "CACHE_DEFAULT_TTL environment variable"),
+            ("pipeline.hgnc_batch_size", "nothing in the application reads it"),
+        ],
+    )
+    async def test_setting_without_a_reader_is_read_only(
+        self, service, mock_db, sample_setting, key, reason
+    ):
+        """An edit that would change nothing is refused, and the list says so."""
+        sample_setting.key = key
+        mock_db.get.return_value = sample_setting
+        with pytest.raises(ValueError, match=reason):
+            await service.update_setting(setting_id=1, new_value=60, user_id=1)
+        mock_db.commit.assert_not_called()
+
+        mock_db.query.return_value.order_by.return_value.limit.return_value.offset.return_value.all.return_value = [  # noqa: E501
+            sample_setting
+        ]
+        row = (await service.get_all_settings())[0]
+        assert row["is_readonly"] is True
+        assert row["is_applied"] is False
+
+    @pytest.mark.parametrize("value", [0, -5, 1.5, 100000])
+    async def test_out_of_range_value_is_refused(self, service, mock_db, sample_setting, value):
+        """Zero days would delete every log; zero attempts would lock every account."""
+        mock_db.get.return_value = sample_setting
+        with pytest.raises(ValueError, match="whole number from 1 to 3650"):
+            await service.update_setting(setting_id=1, new_value=value, user_id=1)
 
     async def test_sensitive_value_masking(self, service, mock_db):
         """Test that sensitive values are masked in responses"""
@@ -209,7 +240,7 @@ class TestSettingsService:
         # Update setting
         await service.update_setting(
             setting_id=1,
-            new_value=7200,
+            new_value=60,
             user_id=1,
             ip_address="192.168.1.1",
             user_agent="Mozilla/5.0",
@@ -234,12 +265,12 @@ class TestSettingsService:
 
         # Get settings filtered by category
         settings = await service.get_all_settings(
-            category=SettingCategory.CACHE, limit=100, offset=0
+            category=SettingCategory.LOGGING, limit=100, offset=0
         )
 
         # Verify filtering was applied
         assert len(settings) == 1
-        assert settings[0]["category"] == "cache"
+        assert settings[0]["category"] == "logging"
         # Verify filter was called
         mock_query.filter.assert_called_once()
 

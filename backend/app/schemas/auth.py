@@ -29,24 +29,6 @@ class Token(BaseModel):
     expires_in: int = Field(description="Token expiration time in seconds")
 
 
-class TokenData(BaseModel):
-    """JWT token payload data"""
-
-    username: str | None = None
-    sub: str
-    role: str = "viewer"
-    permissions: list[str] = []
-    exp: int
-    type: str = "access"
-
-
-class UserLogin(BaseModel):
-    """User login request"""
-
-    username: str = Field(..., min_length=3, max_length=50)
-    password: str = Field(..., min_length=8)
-
-
 class UserRegister(BaseModel):
     """User registration request (admin only)"""
 
@@ -138,9 +120,3 @@ class PasswordChange(BaseModel):
 
     current_password: str
     new_password: str = Field(..., min_length=8)
-
-
-class RefreshTokenRequest(BaseModel):
-    """Refresh token request"""
-
-    refresh_token: str

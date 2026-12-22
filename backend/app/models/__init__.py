@@ -17,7 +17,6 @@ from app.models.gene_disease_association import (
 )
 from app.models.gene_staging import GeneNormalizationLog, GeneNormalizationStaging
 from app.models.progress import DataSourceProgress, SourceStatus
-from app.models.refresh_token import RefreshToken
 from app.models.schema_version import SchemaVersion
 from app.models.static_sources import StaticEvidenceUpload, StaticSource, StaticSourceAudit
 from app.models.system_logs import SystemLog
@@ -48,7 +47,6 @@ __all__ = [
     "GeneNormalizationLog",
     "GeneNormalizationStaging",
     "PipelineRun",
-    "RefreshToken",
     "ReviewAssignment",
     "SchemaVersion",
     "SourceStatus",
