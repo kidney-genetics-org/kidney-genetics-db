@@ -203,8 +203,10 @@ class AnnotationPipeline:
 
         # Initialize progress tracking
         self.progress_tracker = ProgressTracker(self.db, self.source_name)
-
-        if checkpoint:
+        if not checkpoint:
+            # Until this run saves its own checkpoint, a restart must not find an older run's
+            self.progress_tracker.progress_record.progress_metadata = {}
+        else:
             logger.sync_info(
                 "Resuming from checkpoint", strategy=strategy.value, checkpoint=checkpoint
             )
