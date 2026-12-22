@@ -415,7 +415,9 @@ async def resume_source(
             )
 
     # Resume the update (run_source spawns its own tracked task or ARQ job)
-    await task_manager.run_source(source_name, resume=True)
+    # in the mode its checkpoint was written in: a full run must not continue as a smart one
+    mode = (progress.progress_metadata or {}).get("mode") or "smart"
+    await task_manager.run_source(source_name, resume=True, mode=mode)
 
     return ResponseBuilder.build_success_response(
         data={"status": "resumed", "message": f"{source_name} has been resumed"}

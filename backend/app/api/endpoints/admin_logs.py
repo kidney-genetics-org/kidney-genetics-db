@@ -1,7 +1,8 @@
 """
 Administrative log management API endpoints.
 
-Provides endpoints for querying, managing, and analyzing system logs.
+Provides endpoints for querying, managing, and analyzing system logs. The handlers are
+plain ``def`` so that their SQL runs in the threadpool, not on the event loop.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -19,13 +20,22 @@ from app.models.user import User
 router = APIRouter()
 
 
+def _contains_pattern(value: str) -> str:
+    """ILIKE pattern matching ``value`` literally anywhere in the text."""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 @router.get("/")
-async def query_logs(
+def query_logs(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
     level: str | None = Query(None, description="Log level filter (INFO, WARNING, ERROR)"),
     source: str | None = Query(None, description="Source module filter"),
     request_id: str | None = Query(None, description="Request ID filter"),
+    search: str | None = Query(
+        None, max_length=500, description="Case-insensitive text to find in the message"
+    ),
     start_time: datetime | None = Query(None, description="Start time filter"),
     end_time: datetime | None = Query(None, description="End time filter"),
     limit: int = Query(100, ge=1, le=1000, description="Maximum results"),
@@ -38,29 +48,42 @@ async def query_logs(
 
     Returns logs from the system_logs table with various filters.
     """
+    for name, value in (
+        ("level", level),
+        ("source", source),
+        ("request_id", request_id),
+        ("search", search),
+    ):
+        if value and "\x00" in value:  # PostgreSQL text cannot hold NUL
+            raise HTTPException(status_code=422, detail=f"'{name}' must not contain NUL")
+
     try:
-        # Build query
-        query = "SELECT * FROM system_logs WHERE 1=1"
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        # Build filters, shared by the page and the total count
+        where = "WHERE 1=1"
+        params: dict[str, Any] = {}
 
         if level:
-            query += " AND level = :level"
+            where += " AND level = :level"
             params["level"] = level.upper()
 
         if source:
-            query += " AND logger ILIKE :source"
-            params["source"] = f"%{source}%"
+            where += " AND logger ILIKE :source"
+            params["source"] = _contains_pattern(source)
 
         if request_id:
-            query += " AND request_id = :request_id"
+            where += " AND request_id = :request_id"
             params["request_id"] = request_id
 
+        if search:
+            where += " AND message ILIKE :search"
+            params["search"] = _contains_pattern(search)
+
         if start_time:
-            query += " AND timestamp >= :start_time"
+            where += " AND timestamp >= :start_time"
             params["start_time"] = start_time
 
         if end_time:
-            query += " AND timestamp <= :end_time"
+            where += " AND timestamp <= :end_time"
             params["end_time"] = end_time
 
         # Validate and apply sorting using centralized validator
@@ -94,10 +117,13 @@ async def query_logs(
             validated_column = "timestamp"
             validated_order = "DESC"
 
-        query += f" ORDER BY {validated_column} {validated_order} LIMIT :limit OFFSET :offset"
+        query = (
+            f"SELECT * FROM system_logs {where} "
+            f"ORDER BY {validated_column} {validated_order} LIMIT :limit OFFSET :offset"
+        )
 
         # Execute query
-        result = db.execute(text(query), params)
+        result = db.execute(text(query), {**params, "limit": limit, "offset": offset})
         logs = []
 
         for row in result:
@@ -130,26 +156,9 @@ async def query_logs(
             logs.append(log_entry)
 
         # Get total count
-        count_query = "SELECT COUNT(*) FROM system_logs WHERE 1=1"
-        count_params: dict[str, Any] = {}
-
-        if level:
-            count_query += " AND level = :level"
-            count_params["level"] = level.upper()
-        if source:
-            count_query += " AND logger ILIKE :source"
-            count_params["source"] = f"%{source}%"
-        if request_id:
-            count_query += " AND request_id = :request_id"
-            count_params["request_id"] = request_id
-        if start_time:
-            count_query += " AND timestamp >= :start_time"
-            count_params["start_time"] = start_time
-        if end_time:
-            count_query += " AND timestamp <= :end_time"
-            count_params["end_time"] = end_time
-
-        total_count = db.execute(text(count_query), count_params).scalar()
+        total_count = (
+            db.execute(text(f"SELECT COUNT(*) FROM system_logs {where}"), params).scalar() or 0
+        )
 
         # Logging removed to avoid circular import
         pass
@@ -170,7 +179,7 @@ async def query_logs(
 
 
 @router.get("/statistics")
-async def get_log_statistics(
+def get_log_statistics(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
     hours: int = Query(24, ge=1, le=168, description="Hours to analyze"),
@@ -265,7 +274,7 @@ async def get_log_statistics(
 
 
 @router.delete("/cleanup")
-async def cleanup_old_logs(
+def cleanup_old_logs(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
     days: int = Query(

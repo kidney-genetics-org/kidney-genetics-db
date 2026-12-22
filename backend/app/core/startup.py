@@ -5,8 +5,12 @@ This module handles dynamic initialization tasks that should run on app startup,
 including data source registration and system health checks.
 """
 
+import asyncio
+from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.datasource_config import DATA_SOURCE_CONFIG
 from app.core.logging import get_logger
@@ -34,15 +38,10 @@ def register_data_sources() -> None:
             existing = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
 
             if existing:
-                # Update metadata if configuration has changed
-                # IMPORTANT: Preserve checkpoint data (last_page, mode, query_hash)
+                # Update metadata if configuration has changed. Everything else in there is a
+                # run's checkpoint (PubTator: last_page, run_started_at, dirty, ...) and must
+                # survive the restart, or the interrupted run starts over.
                 current_metadata = existing.progress_metadata or {}
-
-                # Preserve checkpoint fields if they exist
-                checkpoint_fields = {"last_page", "mode", "query_hash", "updated_at"}
-                preserved_checkpoint = {
-                    k: v for k, v in current_metadata.items() if k in checkpoint_fields
-                }
 
                 # New configuration metadata
                 new_metadata = {
@@ -54,21 +53,17 @@ def register_data_sources() -> None:
                     "documentation_url": config.get("documentation_url"),
                 }
 
-                # Merge: config metadata + preserved checkpoint
-                merged_metadata = {**new_metadata, **preserved_checkpoint}
-
                 # Only update if config portion changed
                 config_changed = any(current_metadata.get(k) != v for k, v in new_metadata.items())
 
                 if config_changed:
-                    existing.progress_metadata = merged_metadata
+                    existing.progress_metadata = {**current_metadata, **new_metadata}
                     existing.updated_at = datetime.now(timezone.utc)
                     updated_count += 1
                     logger.sync_debug(
                         f"Updated metadata for {source_name} (preserved checkpoint)",
                         source=source_name,
                         action="metadata_update",
-                        checkpoint_preserved=bool(preserved_checkpoint),
                     )
             else:
                 # Create new progress record
@@ -111,13 +106,16 @@ def register_data_sources() -> None:
         db.close()
 
 
-def reset_stale_running_status() -> None:
+def reset_stale_running_status(running_in_worker: Collection[str] = ()) -> None:
     """
     Reset any data sources with 'running' status to 'paused' on startup.
 
     This handles the case where the server was restarted while a data source
     was actively running. Since tasks don't survive restarts, we need to
     reset the status so users know the task needs to be manually resumed.
+
+    Args:
+        running_in_worker: Sources with a live ARQ job, which a web restart does not touch
     """
     logger.sync_info("Checking for stale running statuses...")
 
@@ -126,7 +124,10 @@ def reset_stale_running_status() -> None:
         # Find all sources with 'running' status
         running_sources = (
             db.query(DataSourceProgress)
-            .filter(DataSourceProgress.status == SourceStatus.running)
+            .filter(
+                DataSourceProgress.status == SourceStatus.running,
+                DataSourceProgress.source_name.not_in(list(running_in_worker)),
+            )
             .all()
         )
 
@@ -256,18 +257,42 @@ def validate_dependencies() -> None:
         # Don't re-raise - log the issue but continue startup
 
 
+def _connect_arq() -> dict[str, str]:
+    """
+    Check that ARQ mode can work and get the worker's active jobs (source name -> job ID).
+
+    Runs its own event loop in a thread, because the caller is sync code on the app's loop.
+    """
+    from app.core.arq_client import check_arq_connection
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, check_arq_connection()).result()
+
+
+def _follow_arq_jobs(jobs: dict[str, str]) -> None:
+    """Pick up worker jobs that outlived the previous web process."""
+    from app.core.background_tasks import task_manager
+
+    for source_name, job_id in jobs.items():
+        task_manager.follow_arq_job(source_name, job_id)
+
+
 def run_startup_tasks() -> None:
     """
     Run all startup tasks for the application.
 
     This is the main entry point called from the FastAPI startup event.
+
+    Raises:
+        RuntimeError: If USE_ARQ_WORKER is set but Redis cannot be reached
     """
     logger.sync_info("Running application startup tasks...")
 
+    # Outside the try below: without its queue, ARQ mode must not start half-working
+    arq_jobs = _connect_arq() if settings.USE_ARQ_WORKER else {}
+
     try:
         # Initialize database first (views, admin user, cache cleanup)
-        import asyncio
-
         from app.core.database_init import initialize_database
 
         db = next(get_db())
@@ -305,7 +330,8 @@ def run_startup_tasks() -> None:
         register_data_sources()
 
         # Reset any stale 'running' statuses (from interrupted tasks)
-        reset_stale_running_status()
+        reset_stale_running_status(running_in_worker=arq_jobs)
+        _follow_arq_jobs(arq_jobs)
 
         # Cleanup orphaned records
         cleanup_orphaned_sources()

@@ -14,7 +14,7 @@ Usage:
 """
 
 from .context import bind_context, clear_context, get_context
-from .database_logger import DatabaseLogger
+from .database_logger import DatabaseLogger, get_database_logger
 
 # Import Phase 7 performance features (no database dependencies)
 from .performance import (
@@ -78,8 +78,4 @@ def configure_logging(
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)
     logging.getLogger("uvicorn.error").setLevel(logging.INFO)
 
-    # Initialize database logger if enabled
-    if database_enabled:
-        from .database_logger import initialize_database_logger
-
-        initialize_database_logger()
+    get_database_logger().enabled = database_enabled
