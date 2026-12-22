@@ -7,7 +7,7 @@ Tiered default limits, counted per client and endpoint function:
 - MCP service (X-KGDB-Service-Token, GET only): 1200 req/min
 
 They cover every router endpoint through ``enforce_default_limit``, an app-level dependency.
-``@limiter.limit`` replaces the default on the endpoints that carry it. The default is per
+``@limiter.limit`` adds a second, usually stricter limit on accepted requests. The default is per
 endpoint, not one bucket per client: a gene page alone needs four requests, and a hospital's
 users share one NAT address. It is keyed by endpoint function, not URL, so walking
 ``/api/genes/{symbol}`` fills one bucket.
@@ -286,16 +286,14 @@ class _TieredLimiter(Limiter):
         name = f"{endpoint.__module__}.{getattr(endpoint, '__name__', type(endpoint).__name__)}"
         if name in self._exempt_routes:
             return
-        service = _is_service_request(request)
-        if not service and name in self._route_limits and not request.path_params:
-            return  # the decorator counts it
-        # Decorated limits are counted per URL. With path parameters the default limit applies as
-        # well, or walking e.g. /api/genes/{symbol}/position-statistics would be unlimited.
+        # Decorated endpoints are counted here too, in a separate bucket. Their own limit counts per
+        # URL and only once validation and authorization passed, so on its own it leaves rejected
+        # requests, and walking e.g. /api/genes/{symbol}/position-statistics, unlimited.
         # slowapi keys by request path; hand it the endpoint name instead.
         state = request.state  # creates scope["state"], which the copy then shares
         by_endpoint = Request({**request.scope, "path": name})
         self._check_request_limit(by_endpoint, endpoint, in_middleware=True)
-        if service:
+        if _is_service_request(request):
             state._rate_limiting_complete = True  # the decorator must not apply its own limit
 
 

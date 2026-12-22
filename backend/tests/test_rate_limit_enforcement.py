@@ -91,6 +91,19 @@ def test_decorated_endpoint_counts_each_request_once(client):
 
 
 @pytest.mark.parametrize(
+    ("method", "path", "rejected"),
+    [
+        ("POST", "/api/network/build", 400),  # invalid body
+        ("POST", "/api/annotations/pipeline/update", 401),  # not signed in
+    ],
+)
+def test_requests_rejected_before_a_decorator_runs_are_limited(client, method, path, rejected):
+    limit = _amount(LIMIT_ANONYMOUS)
+    statuses = [client.request(method, path).status_code for _ in range(limit + 2)]
+    assert statuses == [rejected] * limit + [429] * 2
+
+
+@pytest.mark.parametrize(
     ("role", "limit"), [("public", LIMIT_AUTHENTICATED), ("admin", LIMIT_ADMIN)]
 )
 def test_signed_in_tiers(client, role, limit):
