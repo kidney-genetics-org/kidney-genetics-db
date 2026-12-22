@@ -180,6 +180,54 @@ describe('GeneTable', () => {
   })
 })
 
+describe('GeneTable filters set while the first load runs', () => {
+  afterEach(() => {
+    wrapper?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  async function searchDuringFirstLoad() {
+    getGenes.mockReset()
+    let release!: () => void
+    getGenes.mockImplementationOnce(async () => {
+      await new Promise<void>(r => (release = r))
+      return listResult()
+    })
+    getGenes.mockResolvedValue(listResult())
+    const { router } = await mountAt()
+    await wrapper!.find('input[aria-label^="Search genes"]').setValue('COL4A5')
+    await new Promise(r => setTimeout(r, 350)) // debounce fires while loading
+    return { router, release }
+  }
+
+  it('writes them to the URL once loading ends', async () => {
+    const { router, release } = await searchDuringFirstLoad()
+    expect(router.currentRoute.value.query.search).toBeUndefined()
+
+    release()
+    await new Promise(r => setTimeout(r, 150))
+    await flushPromises()
+    expect(router.currentRoute.value.query.search).toBe('COL4A5')
+    expect(getGenes).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'COL4A5' }))
+  })
+
+  it('leaves the URL of the next page alone', async () => {
+    const { router, release } = await searchDuringFirstLoad()
+    await router.push('/genes/PKD1')
+    release()
+    await new Promise(r => setTimeout(r, 150))
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/genes/PKD1')
+  })
+
+  it('keeps a plain URL when nothing was changed', async () => {
+    getGenes.mockReset()
+    getGenes.mockResolvedValue(listResult())
+    const { router } = await mountAt()
+    expect(router.currentRoute.value.fullPath).toBe('/genes')
+  })
+})
+
 describe('GeneTable load states (#316)', () => {
   beforeEach(() => {
     getGenes.mockReset()
@@ -234,6 +282,16 @@ describe('GeneTable footer and loading state (#323)', () => {
 
     expect(wrapper!.text()).toContain('3,245 genes')
     expect(wrapper!.text()).toContain('Page 1 of 325')
+  })
+
+  it('says how many score-0 genes are hidden', async () => {
+    getGenes.mockReset()
+    getGenes.mockResolvedValue({
+      ...(listResult([{ id: 1, approved_symbol: 'PKD1', hgnc_id: 'x' }]) as object),
+      meta: { hidden_zero_scores: 1234, filters: {} } // as sent by GET /api/genes/
+    } as never)
+    await mountAt()
+    expect(wrapper!.findAll('[data-slot="chip"]').map(c => c.text())).toContain('1,234')
   })
 
   it('never claims "No genes" while the first load is pending', async () => {
