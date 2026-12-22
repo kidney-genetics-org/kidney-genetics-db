@@ -4,13 +4,15 @@ Data source API endpoints
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db
+from app.api.deps import get_db, reject_nul_bytes
 from app.core.background_tasks import task_manager
+from app.core.cache_service import get_cache_service
+from app.core.constants import CACHE_TTL_LONG
 from app.core.datasource_config import DATA_SOURCE_CONFIG, get_auto_update_sources
 from app.core.dependencies import require_admin
 from app.core.exceptions import DataSourceError, ResourceConflictError
@@ -24,71 +26,29 @@ from app.models.gene import PipelineRun
 from app.models.user import User
 from app.schemas.datasource import DataSource, DataSourceStats
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
 logger = get_logger(__name__)
 
+AGGREGATES_CACHE_KEY = "evidence_aggregates"
+AGGREGATES_CACHE_NAMESPACE = "datasources"
 
-def _get_datasources_sync(db: Session) -> dict[str, Any]:
-    """Synchronously gather datasource stats and metadata (runs in threadpool)."""
-    sources = []
 
-    try:
-        # Get statistics for each source from the database (with score filtering)
-        join_clause, filter_clause = get_gene_evidence_filter_join()
-        result = db.execute(
-            text(
-                f"""
-                SELECT
-                    gene_evidence.source_name,
-                    COUNT(DISTINCT gene_evidence.gene_id) as gene_count,
-                    COUNT(*) as evidence_count,
-                    MAX(gene_evidence.updated_at) as last_updated
-                FROM gene_evidence
-                {join_clause}
-                WHERE {filter_clause}
-                GROUP BY gene_evidence.source_name
-                ORDER BY gene_evidence.source_name
+def _evidence_version(db: Session) -> str:
+    """Changes with every insert, update or delete in gene_evidence (each touches updated_at)."""
+    row = db.execute(
+        text(
             """
-            )
-        ).fetchall()
+            SELECT COUNT(*), COALESCE(MAX(id), 0),
+                   COALESCE(SUM(EXTRACT(EPOCH FROM updated_at)), 0)
+            FROM gene_evidence
+        """
+        )
+    ).one()
+    return ":".join(map(str, row))
 
-        # Fallback: if gene_scores view is stale (0 rows), query gene_evidence directly
-        if not result:
-            view_count = db.execute(text("SELECT COUNT(*) FROM gene_scores")).scalar()
-            if view_count == 0:
-                logger.sync_warning(
-                    "gene_scores view has 0 rows — falling back to unfiltered query"
-                )
-            result = db.execute(
-                text(
-                    """
-                    SELECT
-                        source_name,
-                        COUNT(DISTINCT gene_id) as gene_count,
-                        COUNT(*) as evidence_count,
-                        MAX(updated_at) as last_updated
-                    FROM gene_evidence
-                    GROUP BY source_name
-                    ORDER BY source_name
-                """
-                )
-            ).fetchall()
-    except Exception:
-        # Roll back aborted PostgreSQL transaction so subsequent queries succeed
-        db.rollback()
-        result = []
 
-    # Create a mapping of source stats
-    source_stats = {}
-    for row in result:
-        source_stats[row[0]] = {
-            "gene_count": row[1],
-            "evidence_count": row[2],
-            "last_updated": row[3],
-        }
-
-    # Get meaningful metadata for each source
-
+def _query_evidence_aggregates(db: Session) -> dict[str, Any]:
+    """Source-specific counts over all evidence JSONB (JSON-serializable, for the cache)."""
     # ClinGen: expert panels and classification levels
     try:
         clingen_metadata = db.execute(
@@ -210,6 +170,109 @@ def _get_datasources_sync(db: Session) -> dict[str, Any]:
         """
         )
     ).fetchone()
+
+    def as_list(row: Any) -> list[Any] | None:
+        return list(row) if row else None
+
+    return {
+        "ClinGen": as_list(clingen_metadata),
+        "GenCC": as_list(gencc_metadata),
+        "HPO": hpo_metadata,
+        "PubTator": pubtator_metadata,
+        "Literature": literature_metadata,
+        "PanelApp": as_list(panelapp_metadata),
+        "DiagnosticPanels": as_list(diagnostic_metadata),
+    }
+
+
+async def _evidence_aggregates(db: Session) -> dict[str, Any]:
+    """``_query_evidence_aggregates``, cached for as long as gene_evidence is unchanged."""
+    cache = get_cache_service(db)
+    # Read the version first: evidence written in between only costs a recomputation
+    version = await run_in_threadpool(_evidence_version, db)
+    cached = await cache.get(AGGREGATES_CACHE_KEY, namespace=AGGREGATES_CACHE_NAMESPACE)
+    if cached is not None and cached["version"] == version:
+        return dict(cached["aggregates"])
+
+    aggregates = await run_in_threadpool(_query_evidence_aggregates, db)
+    await cache.set(
+        AGGREGATES_CACHE_KEY,
+        {"version": version, "aggregates": aggregates},
+        namespace=AGGREGATES_CACHE_NAMESPACE,
+        ttl=CACHE_TTL_LONG,
+    )
+    return aggregates
+
+
+def _get_datasources_sync(db: Session, aggregates: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Synchronously gather datasource stats and metadata (runs in threadpool)."""
+    sources = []
+
+    try:
+        # Get statistics for each source from the database (with score filtering)
+        join_clause, filter_clause = get_gene_evidence_filter_join()
+        result = db.execute(
+            text(
+                f"""
+                SELECT
+                    gene_evidence.source_name,
+                    COUNT(DISTINCT gene_evidence.gene_id) as gene_count,
+                    COUNT(*) as evidence_count,
+                    MAX(gene_evidence.updated_at) as last_updated
+                FROM gene_evidence
+                {join_clause}
+                WHERE {filter_clause}
+                GROUP BY gene_evidence.source_name
+                ORDER BY gene_evidence.source_name
+            """
+            )
+        ).fetchall()
+
+        # Fallback: if gene_scores view is stale (0 rows), query gene_evidence directly
+        if not result:
+            view_count = db.execute(text("SELECT COUNT(*) FROM gene_scores")).scalar()
+            if view_count == 0:
+                logger.sync_warning(
+                    "gene_scores view has 0 rows — falling back to unfiltered query"
+                )
+            result = db.execute(
+                text(
+                    """
+                    SELECT
+                        source_name,
+                        COUNT(DISTINCT gene_id) as gene_count,
+                        COUNT(*) as evidence_count,
+                        MAX(updated_at) as last_updated
+                    FROM gene_evidence
+                    GROUP BY source_name
+                    ORDER BY source_name
+                """
+                )
+            ).fetchall()
+    except Exception:
+        # Roll back aborted PostgreSQL transaction so subsequent queries succeed
+        db.rollback()
+        result = []
+
+    # Create a mapping of source stats
+    source_stats = {}
+    for row in result:
+        source_stats[row[0]] = {
+            "gene_count": row[1],
+            "evidence_count": row[2],
+            "last_updated": row[3],
+        }
+
+    # Source-specific counts
+    if aggregates is None:
+        aggregates = _query_evidence_aggregates(db)
+    clingen_metadata = aggregates["ClinGen"]
+    gencc_metadata = aggregates["GenCC"]
+    hpo_metadata = aggregates["HPO"]
+    pubtator_metadata = aggregates["PubTator"]
+    literature_metadata = aggregates["Literature"]
+    panelapp_metadata = aggregates["PanelApp"]
+    diagnostic_metadata = aggregates["DiagnosticPanels"]
 
     # No longer need to query static sources - they've been replaced by hybrid sources
 
@@ -405,7 +468,8 @@ async def get_datasources(db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get information about all data sources and their current status
     """
-    return await run_in_threadpool(_get_datasources_sync, db)
+    aggregates = await _evidence_aggregates(db)
+    return await run_in_threadpool(_get_datasources_sync, db, aggregates)
 
 
 @router.get("/DiagnosticPanels/providers")
@@ -437,13 +501,14 @@ def _get_datasource_sync(source_name: str, db: Session) -> dict[str, Any]:
     ).fetchone()
 
     if stats and stats[0] > 0:
-        # Get top genes for this source
+        # Get top genes for this source by their score in the gene_scores materialized view (a
+        # live rescoring ranks all evidence); genes not refreshed into it yet are not listed
         top_genes = db.execute(
             text(
                 """
                 SELECT
                     g.approved_symbol,
-                    ces.normalized_score,
+                    (gs.source_scores ->> ge.source_name)::float AS normalized_score,
                     CASE
                         WHEN ge.source_name = 'PanelApp' THEN
                             jsonb_array_length(COALESCE(ge.evidence_data->'panels', '[]'::jsonb))
@@ -455,9 +520,10 @@ def _get_datasource_sync(source_name: str, db: Session) -> dict[str, Any]:
                     END as count
                 FROM gene_evidence ge
                 JOIN genes g ON ge.gene_id = g.id
-                JOIN combined_evidence_scores ces ON ge.id = ces.evidence_id
+                JOIN gene_scores gs ON gs.gene_id = ge.gene_id
                 WHERE ge.source_name = :source_name
-                ORDER BY ces.normalized_score DESC
+                  AND gs.source_scores ->> ge.source_name IS NOT NULL
+                ORDER BY normalized_score DESC, g.approved_symbol
                 LIMIT 10
             """
             ),
@@ -508,7 +574,7 @@ async def get_datasource(source_name: str, db: Session = Depends(get_db)) -> dic
     Get detailed information about a specific data source
     """
     if source_name not in DATA_SOURCE_CONFIG:
-        raise DataSourceError(source_name, "configuration", "Unknown data source")
+        raise HTTPException(status_code=404, detail=f"Unknown data source '{source_name}'")
     return await run_in_threadpool(_get_datasource_sync, source_name, db)
 
 
@@ -529,7 +595,7 @@ async def update_datasource(
     - full: Complete refresh, deletes existing entries first
     """
     if source_name not in DATA_SOURCE_CONFIG:
-        raise DataSourceError(source_name, "update", "Unknown data source")
+        raise HTTPException(status_code=404, detail=f"Unknown data source '{source_name}'")
 
     try:
         await task_manager.run_source(source_name, mode=mode)
