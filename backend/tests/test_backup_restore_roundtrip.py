@@ -260,6 +260,35 @@ async def test_failing_restore_changes_nothing(scratch, monkeypatch):
     assert _schema(scratch.url) == schema
 
 
+@pytest.mark.parametrize("committed", [True, False])
+async def test_interrupted_restore_does_not_claim_a_rollback(
+    scratch, monkeypatch, tmp_path, committed
+):
+    """psql dies around COMMIT: only the server knows whether it took effect."""
+    backup_id = await _backup()
+    _change_after_backup(scratch)
+    run = "" if not committed else f'"{shutil.which("psql")}" "$@"\n'
+    fake = tmp_path / "psql"
+    fake.write_text(f"#!/bin/sh\n{run}kill -9 $$\n")
+    fake.chmod(0o755)
+    real = BackupService._require_tool
+    monkeypatch.setattr(
+        BackupService,
+        "_require_tool",
+        staticmethod(lambda tool: str(fake) if tool == "psql" else real(tool)),
+    )
+    cache = get_cache_service()
+    cache.memory_cache["stale"] = CacheEntry("stale", "test", None)
+
+    with pytest.raises(RuntimeError, match="probably rolled back.*please check") as error:
+        await _restore(backup_id, create_safety_backup=False)
+
+    assert "database unchanged" not in str(error.value)
+    assert not cache.memory_cache
+    with scratch.connect() as conn:
+        assert _state(conn) == (BACKED_UP if committed else CHANGED)
+
+
 async def test_restore_gives_up_when_a_table_stays_locked(scratch, monkeypatch):
     backup_id = await _backup()
     _change_after_backup(scratch)
@@ -299,6 +328,7 @@ async def test_cleanup_removes_expired_and_unrecorded_files_only(scratch, tmp_pa
         return BackupJob(
             filename=path.name,
             file_path=str(path),
+            file_size=1,
             status=status,
             expires_at=now + timedelta(days=-1 if expired else 1),
             **kwargs,
@@ -356,6 +386,9 @@ async def test_cleanup_keeps_the_newest_usable_backup_and_files_of_a_rebuilt_dat
         os.utime(path, (old, old))
     older, newest, lost, unrecorded = paths
     lost.unlink()
+    truncated = tmp_path / "backup_20250101_000009.dump"
+    truncated.write_text("")
+    os.utime(truncated, (old, old))
 
     async def cleanup() -> set[str]:
         with SessionLocal() as db:
@@ -363,14 +396,15 @@ async def test_cleanup_keeps_the_newest_usable_backup_and_files_of_a_rebuilt_dat
         return {p.name for p in tmp_path.iterdir()}
 
     # No records at all: the files are all there is
-    assert await cleanup() == {p.name for p in (older, newest, unrecorded)}
+    assert await cleanup() == {p.name for p in (older, newest, unrecorded, truncated)}
 
     with SessionLocal() as db:
-        for days, path in ((50, older), (40, newest), (30, lost)):
+        for days, path in ((50, older), (40, newest), (30, lost), (20, truncated)):
             db.add(
                 BackupJob(
                     filename=path.name,
                     file_path=str(path),
+                    file_size=1,
                     status=BackupStatus.COMPLETED,
                     created_at=now - timedelta(days=days),
                     expires_at=now - timedelta(days=days - 7),
@@ -471,6 +505,8 @@ async def test_list_pages_filters_and_searches(scratch, admin_api):
     assert await listed(search="100%") == (["0"], 1)
     assert await listed(search="_", limit=1) == (["4"], 5)
     assert await listed(search="b%p") == ([], 0)
+    nul = await admin_api.get("/api/admin/backups?search=%00")
+    assert nul.status_code == 422
     for bad in ({"offset": -1}, {"limit": 201}, {"trigger_source": "x"}, {"search": "x" * 201}):
         response = await admin_api.get("/api/admin/backups", params=bad)
         assert response.status_code == 400

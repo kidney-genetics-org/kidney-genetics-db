@@ -45,6 +45,10 @@ BACKUP_FILE_PATTERN = re.compile(r"^backup_\d{8}_\d{6}(_\d{6})?\.dump$")
 # Longer than the 30 s idle_in_transaction_session_timeout of the app's own connections
 RESTORE_LOCK_TIMEOUT = "60s"
 
+# psql's exit status when a statement failed, so that --single-transaction rolled back. After any
+# other failure (killed, timed out, connection lost), the server may have committed.
+PSQL_SCRIPT_ERROR = 3
+
 # Holds the SQL of a dump during a restore. A restore takes far less than a day, so an older
 # directory was left behind by a killed process.
 RESTORE_DIR_PREFIX = ".restore_"
@@ -179,6 +183,22 @@ def _dump_has_log_rows(dump_listing: str) -> bool:
     return f" TABLE DATA public {LOG_TABLE} " in dump_listing
 
 
+class PgToolError(RuntimeError):
+    """A PostgreSQL client tool failed; without a return code, it was stopped after its timeout."""
+
+    def __init__(self, message: str, returncode: int | None = None):
+        super().__init__(message)
+        self.returncode = returncode
+
+
+def _is_intact(backup: BackupJob) -> bool:
+    """Whether the backup's file is there with the size it was recorded with."""
+    try:
+        return Path(backup.file_path).stat().st_size == backup.file_size
+    except OSError:
+        return False
+
+
 class BackupService:
     """Production-grade PostgreSQL backup service"""
 
@@ -234,9 +254,10 @@ class BackupService:
                 cmd, env=self._pg_env(), capture_output=True, text=True, timeout=timeout
             )
         except subprocess.TimeoutExpired as e:
-            raise RuntimeError(f"{name} did not finish within {timeout} s") from e
+            raise PgToolError(f"{name} did not finish within {timeout} s") from e
         if result.returncode != 0:
-            raise RuntimeError(f"{name} failed: {result.stderr.strip()[-2000:]}")
+            reason = result.stderr.strip()[-2000:] or f"exit status {result.returncode}"
+            raise PgToolError(f"{name} failed: {reason}", result.returncode)
         return result.stdout
 
     async def create_backup(
@@ -507,10 +528,6 @@ class BackupService:
                 backup_id,
                 dump_listing,
             )
-            # Values cached from the replaced database are stale
-            cache = get_cache_service()
-            with cache._memory_lock:
-                cache.memory_cache.clear()
 
             # Run ANALYZE for query optimizer (BEST PRACTICE); the restore itself is done
             analyzed = run_analyze
@@ -601,8 +618,19 @@ class BackupService:
                     ],
                     BACKUP_TIMEOUT_EXTENDED,
                 )
-            except RuntimeError as e:
-                raise RuntimeError(f"Restore rolled back, database unchanged: {e}") from e
+            except PgToolError as e:
+                if e.returncode == PSQL_SCRIPT_ERROR:
+                    raise RuntimeError(f"Restore rolled back, database unchanged: {e}") from e
+                raise RuntimeError(
+                    "Restore interrupted. It was probably rolled back, but may have been "
+                    f"completed: please check the data and restart the backend. {e}"
+                ) from e
+            finally:
+                # Values cached from a replaced database are stale; it may be replaced even
+                # after an error
+                cache = get_cache_service()
+                with cache._memory_lock:
+                    cache.memory_cache.clear()
 
     def _schema_revision(self) -> str | None:
         """Alembic revision of the database (sync, runs in thread pool)"""
@@ -665,7 +693,7 @@ class BackupService:
                 .filter(BackupJob.status.in_([BackupStatus.COMPLETED, BackupStatus.RESTORED]))
                 .order_by(BackupJob.created_at.desc(), BackupJob.id.desc())
             )
-            newest_id = next((b.id for b in usable if Path(b.file_path).is_file()), None)
+            newest_id = next((b.id for b in usable if _is_intact(b)), None)
             old_backups = (
                 db.query(BackupJob)
                 .filter(
