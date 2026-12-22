@@ -545,6 +545,8 @@ class TestZenodoAndRetryFixes:
             version="2026.5",
             status="draft",
             release_notes="",
+            doi=None,
+            zenodo_deposition_id=None,
         )
         db.get.return_value = release
         svc = ReleaseService(db)
@@ -578,6 +580,8 @@ class TestZenodoAndRetryFixes:
             version="2026.6",
             status="draft",
             release_notes="",
+            doi=None,
+            zenodo_deposition_id=None,
         )
         db2.get.return_value = release2
         svc2 = ReleaseService(db2)

@@ -12,7 +12,7 @@ import re
 import tempfile
 import threading
 from collections.abc import Iterable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -23,13 +23,14 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.database import SessionLocal, get_thread_pool_executor
+from app.core.exceptions import ResourceConflictError
 from app.core.logging import get_logger
 from app.db.safe_sql import refresh_score_views
 from app.models.data_release import DataRelease
 from app.models.gene_disease_association import GeneNoAssociationAssessment as Assessment
 from app.schemas.gene_disease_association import AssociationResponse, NoAssociationResponse
 from app.services import gene_disease_association_service as gda_service
-from app.services.zenodo_service import ZenodoService
+from app.services.zenodo_service import MintOutcomeUnknownError, ZenodoService
 
 logger = get_logger(__name__)
 
@@ -41,6 +42,33 @@ _failed_snapshots: set[tuple[str, str | None]] = set()
 
 class ReleaseSnapshotError(Exception):
     """A published release's export snapshot is missing or does not match its checksum."""
+
+
+class ReleasePublishError(Exception):
+    """Publishing stopped, and the release is a draft again; the message is for the admin."""
+
+
+# A publish attempt is cut off after the timeout, so one older than the lease has crashed and
+# another may take its place.
+PUBLISH_TIMEOUT = timedelta(minutes=25)
+PUBLISH_LEASE = timedelta(minutes=30)
+
+
+def _export_file_name(version: str) -> str:
+    return f"kidney-genetics-db_{version}.json"
+
+
+def resolve_export_path(version: str, stored_path: str | None) -> Path | None:
+    """Where a release's export file is now.
+
+    Older releases stored a path relative to the working directory, or their file may have moved
+    to another EXPORT_DIR. Only a file with the name this release's export has is ever returned.
+    """
+    if not stored_path or Path(stored_path).name != _export_file_name(version):
+        return None
+    moved = Path(settings.EXPORT_DIR) / _export_file_name(version)
+    stored = Path(stored_path)
+    return moved if not stored.is_file() and moved.is_file() else stored
 
 
 def _sidecar_path(export_path: str | Path) -> Path:
@@ -146,7 +174,7 @@ class ReleaseService:
     def __init__(self, db_session: Session):
         self.db: Session = db_session
         self._executor = get_thread_pool_executor()
-        self.export_dir = Path("exports")
+        self.export_dir = Path(settings.EXPORT_DIR)
 
     def _get_zenodo_service(self) -> ZenodoService | None:
         """Create ZenodoService if configured, else return None."""
@@ -199,15 +227,38 @@ class ReleaseService:
 
         return release
 
-    async def publish_release(self, release_id: int, user_id: int) -> DataRelease:
+    def _locked(self, release_id: int) -> DataRelease:
+        """The release, locked until commit or rollback, so its status cannot change meanwhile."""
+        release = self.db.get(DataRelease, release_id, with_for_update=True, populate_existing=True)
+        if release is None:
+            raise ValueError(f"Release {release_id} not found")
+        return cast(DataRelease, release)
+
+    def _update_claimed(self, release_id: int, claim: datetime, **values: Any) -> DataRelease:
+        """Commit values to a release that this publish attempt still holds."""
+        release = self._locked(release_id)
+        if release.status != "publishing" or release.publish_started_at != claim:
+            self.db.rollback()
+            raise ReleasePublishError("Another publish attempt has taken over this release")
+        for name, value in values.items():
+            setattr(release, name, value)
+        self.db.commit()
+        return release
+
+    async def publish_release(self, release_id: int, user_id: int | None) -> DataRelease:
         """
         Publish a release by exporting an immutable snapshot of the current genes.
 
         This performs the following steps:
-        1. Validates release is in draft status
-        2. Exports current genes to a JSON file (the release's immutable snapshot)
-        3. Calculates SHA256 checksum
+        1. Claims the draft by setting its status to "publishing", so that only one attempt runs
+        2. Exports current genes to a JSON file (the release's immutable snapshot) and
+           calculates its SHA256 checksum
+        3. Mints a DOI via Zenodo, if configured; its deposition and DOI are stored at once
         4. Updates release record with metadata
+
+        After a failure the release is a draft again. After a crash it stays in "publishing"
+        and can be published again once PUBLISH_LEASE has passed. A new attempt keeps the DOI
+        and the snapshot of an earlier one that minted a DOI.
 
         Live gene rows are not modified: publishing must not retire current genes
         (#288). Release contents are served from the export file.
@@ -221,135 +272,226 @@ class ReleaseService:
 
         Raises:
             ValueError: If release not found or already published
+            ResourceConflictError: If the release is being published
+            ReleasePublishError: If publishing had to stop
         """
-        release_result = self.db.get(DataRelease, release_id)
-        if not release_result:
-            raise ValueError(f"Release {release_id} not found")
-        release = cast(DataRelease, release_result)
-
-        if release.status == "published":
-            raise ValueError(f"Release {release.version} already published")
-
-        version = release.version
-        release_notes = release.release_notes or ""
-
-        await logger.info(
-            "Publishing release", version=version, release_id=release_id, user_id=user_id
-        )
-
-        # Use timezone-aware timestamp
         publish_time = datetime.now(timezone.utc)
+        release = self._locked(release_id)
+        version = release.version
+        if release.status == "published":
+            self.db.rollback()
+            raise ValueError(f"Release {version} already published")
+        if release.status == "publishing" and release.publish_started_at:
+            free_at = release.publish_started_at + PUBLISH_LEASE
+            if publish_time < free_at:
+                self.db.rollback()
+                raise ResourceConflictError(
+                    "Release",
+                    f"{version} is being published. If that attempt was cut off, "
+                    f"publish again after {free_at:%Y-%m-%d %H:%M} UTC",
+                )
+        release.status = "publishing"
+        release.publish_started_at = publish_time
+        self.db.commit()
 
         try:
-            # Step 1: Refresh score views and read export payload off the event loop
-            # (keep inline on self.db only inside a test savepoint so uncommitted rows stay visible)
-            loop = asyncio.get_running_loop()
-            logger.sync_info(
-                "Exporting current genes",
-                version=version,
-                publish_time=publish_time.isoformat(),
-            )
-            if self._in_savepoint():
-                (
-                    export_data,
-                    gene_count,
-                    association_count,
-                    no_association_count,
-                ) = self._fetch_export_payload(self.db, version, publish_time)
-            else:
-                self.db.commit()
-
-                def _fetch_in_session() -> tuple[dict[str, Any], int, int, int]:
-                    with SessionLocal() as db:
-                        return self._fetch_export_payload(db, version, publish_time)
-
-                (
-                    export_data,
-                    gene_count,
-                    association_count,
-                    no_association_count,
-                ) = await loop.run_in_executor(self._executor, _fetch_in_session)
-
-            # Step 2: Write export JSON, sidecar, and calculate checksum in thread pool
-            export_path, checksum = await loop.run_in_executor(
-                self._executor, self._write_export_files, version, export_data
-            )
-
-            # Step 2b: Mint DOI via Zenodo (if configured)
-            minted_doi: str | None = None
-            minted_citation: str | None = None
-            zenodo = self._get_zenodo_service()
-            if zenodo:
-                try:
-                    doi_result = await zenodo.mint_doi_for_release(
-                        version=version,
-                        export_file_path=export_path,
-                        gene_count=gene_count,
-                        release_notes=release_notes,
-                    )
-                    minted_doi = doi_result["doi"]
-                    minted_citation = ZenodoService.generate_citation_text(
-                        version=version,
-                        gene_count=gene_count,
-                        doi=minted_doi,
-                        published_at=publish_time.isoformat(),
-                    )
-                    await logger.info(
-                        "DOI minted for release",
-                        version=version,
-                        doi=minted_doi,
-                    )
-                except Exception as e:
-                    # DOI minting failure should NOT block release publish
-                    await logger.warning(
-                        "Zenodo DOI minting failed, continuing without DOI",
-                        error=str(e),
-                        version=version,
-                    )
-                finally:
-                    await zenodo.close()
-            else:
-                logger.sync_debug(
-                    "Zenodo not configured, skipping DOI minting",
-                    version=version,
-                )
-
-            # Step 3: Re-fetch and update release record in a fresh commit
-            release = cast(DataRelease, self.db.get(DataRelease, release_id))
-            if minted_doi is not None:
-                release.doi = minted_doi
-                release.citation_text = minted_citation
-            release.status = "published"
-            release.published_at = publish_time
-            release.published_by_id = user_id
-            release.export_file_path = str(export_path)
-            release.export_checksum = checksum
-            release.gene_count = gene_count
-            release.association_count = association_count
-            release.no_association_count = no_association_count
-
-            self.db.commit()
-            self.db.refresh(release)
-
             await logger.info(
-                "Release published successfully",
-                version=release.version,
-                gene_count=gene_count,
-                checksum=checksum[:16] + "...",
+                "Publishing release", version=version, release_id=release_id, user_id=user_id
             )
-
-            return release
-
-        except Exception as e:
-            # Rollback on any failure to maintain database consistency
+            async with asyncio.timeout(PUBLISH_TIMEOUT.total_seconds()):
+                metadata = await self._export_and_mint(release_id, publish_time)
+            release = self._update_claimed(
+                release_id,
+                publish_time,
+                status="published",
+                publish_started_at=None,
+                published_by_id=user_id,
+                **metadata,
+            )
+            self.db.refresh(release)
+        except BaseException as e:  # a cancelled attempt must also give the release back
             self.db.rollback()
-            await logger.error(
+            logger.sync_error(
                 "Release publish failed",
-                error=e,
+                error=repr(e),
                 version=version,
                 release_id=release_id,
             )
+            try:
+                self._update_claimed(
+                    release_id, publish_time, status="draft", publish_started_at=None
+                )
+            except Exception as reset_error:
+                logger.sync_error(
+                    "Release could not be returned to draft; it can be published again "
+                    "after the publish lease",
+                    error=reset_error,
+                    release_id=release_id,
+                )
+                self.db.rollback()
+            if isinstance(e, TimeoutError):
+                raise ReleasePublishError("Publishing took too long and was stopped") from e
             raise
+
+        await logger.info(
+            "Release published successfully",
+            version=release.version,
+            gene_count=release.gene_count,
+            doi=release.doi,
+            checksum=str(release.export_checksum)[:16] + "...",
+        )
+        return release
+
+    async def _export_and_mint(self, release_id: int, publish_time: datetime) -> dict[str, Any]:
+        """Export the claimed release and mint its DOI; returns the metadata still to be stored."""
+        release = cast(DataRelease, self.db.get(DataRelease, release_id))
+        version = release.version
+        release_notes = release.release_notes or ""
+        doi = release.doi
+        deposition_id = release.zenodo_deposition_id
+        self.db.commit()
+
+        loop = asyncio.get_running_loop()
+        zenodo = self._get_zenodo_service()
+        try:
+            deposition: dict[str, Any] | None = None
+            if deposition_id and not doi:
+                # An earlier attempt got this far; the DOI may exist already
+                if zenodo is None:
+                    raise ReleasePublishError(
+                        f"An earlier attempt created Zenodo deposition {deposition_id}. Set "
+                        "ZENODO_API_TOKEN so that its state can be checked"
+                    )
+                try:
+                    deposition = await zenodo.get_deposition(deposition_id)
+                except Exception as e:
+                    raise ReleasePublishError(
+                        f"Could not check whether Zenodo deposition {deposition_id} of an "
+                        "earlier attempt has a DOI. Publish again later"
+                    ) from e
+                if deposition and deposition["submitted"]:
+                    doi = deposition["doi"]
+
+            if doi:
+                await self._resume_minted(release_id, publish_time, doi)
+                return {}
+
+            # Read off the event loop (inline on self.db only inside a test savepoint, so
+            # that uncommitted rows stay visible)
+            if self._in_savepoint():
+                snapshot = self._export_snapshot(self.db, version, publish_time)
+            else:
+                snapshot = await loop.run_in_executor(
+                    self._executor, self._export_snapshot, None, version, publish_time
+                )
+
+            if zenodo is None:
+                logger.sync_debug("Zenodo not configured, skipping DOI minting", version=version)
+                return snapshot
+
+            def store_deposition(new_id: int) -> None:
+                self._update_claimed(
+                    release_id, publish_time, zenodo_deposition_id=new_id, **snapshot
+                )
+
+            try:
+                minted = await zenodo.mint_doi_for_release(
+                    version=version,
+                    export_file_path=Path(snapshot["export_file_path"]),
+                    gene_count=snapshot["gene_count"],
+                    release_notes=release_notes,
+                    deposition=deposition,
+                    on_deposition=store_deposition,
+                )
+            except MintOutcomeUnknownError as e:
+                raise ReleasePublishError(
+                    "Zenodo did not confirm whether the DOI was minted. Publish again later "
+                    "to find out; no second DOI will be minted"
+                ) from e
+            except Exception as e:
+                # DOI minting failure should NOT block release publish
+                await logger.warning(
+                    "Zenodo DOI minting failed, continuing without DOI",
+                    error=str(e),
+                    version=version,
+                )
+                return snapshot
+
+            # A DOI cannot be withdrawn: store it before anything else can fail
+            self._update_claimed(
+                release_id,
+                publish_time,
+                doi=minted["doi"],
+                citation_text=self._citation(version, snapshot, minted["doi"]),
+                **snapshot,
+            )
+            await logger.info("DOI minted for release", version=version, doi=minted["doi"])
+            return {}
+        finally:
+            if zenodo:
+                await zenodo.close()
+
+    async def _resume_minted(self, release_id: int, publish_time: datetime, doi: str) -> None:
+        """Keep the DOI of an earlier attempt, together with the snapshot it was minted for."""
+        release = cast(DataRelease, self.db.get(DataRelease, release_id))
+        version = release.version
+        checksum = release.export_checksum
+        path = resolve_export_path(version, release.export_file_path)
+        snapshot = {"gene_count": release.gene_count, "published_at": release.published_at}
+        self.db.commit()
+
+        loop = asyncio.get_running_loop()
+        intact = (
+            path is not None
+            and path.is_file()
+            and await loop.run_in_executor(self._executor, self._calculate_checksum, path)
+            == checksum
+        )
+        if not intact:
+            raise ReleasePublishError(
+                f"DOI {doi} was minted for an export file that is missing or changed. Restore "
+                f"{_export_file_name(version)} (SHA-256 {checksum}) from the Zenodo record, "
+                "then publish again"
+            )
+        self._update_claimed(
+            release_id,
+            publish_time,
+            doi=doi,
+            citation_text=self._citation(version, snapshot, doi),
+        )
+        await logger.info("Keeping DOI of an earlier attempt", version=version, doi=doi)
+
+    @staticmethod
+    def _citation(version: str, snapshot: dict[str, Any], doi: str) -> str:
+        return ZenodoService.generate_citation_text(
+            version=version,
+            gene_count=snapshot["gene_count"],
+            doi=doi,
+            published_at=snapshot["published_at"].isoformat(),
+        )
+
+    def _export_snapshot(
+        self, db: Session | None, version: str, publish_time: datetime
+    ) -> dict[str, Any]:
+        """Write the export files; returns the release columns that describe them.
+
+        Without a session, opens one of its own for the time of reading.
+        """
+        if db is not None:
+            payload = self._fetch_export_payload(db, version, publish_time)
+        else:
+            with SessionLocal() as own:
+                payload = self._fetch_export_payload(own, version, publish_time)
+        export_data, gene_count, association_count, no_association_count = payload
+        export_path, checksum = self._write_export_files(version, export_data)
+        return {
+            "published_at": publish_time,
+            "export_file_path": str(export_path),
+            "export_checksum": checksum,
+            "gene_count": gene_count,
+            "association_count": association_count,
+            "no_association_count": no_association_count,
+        }
 
     def _in_savepoint(self) -> bool:
         """True when self.db runs inside a session or external connection savepoint (test harness)."""
@@ -406,7 +548,6 @@ class ReleaseService:
                     g.hgnc_id,
                     g.aliases,
                     g.valid_from,
-                    g.valid_to,
                     -- Gene scores from materialized view
                     gs.raw_score,
                     gs.percentage_score,
@@ -423,6 +564,8 @@ class ReleaseService:
                                 'evidence_date', ge.evidence_date,
                                 'created_at', ge.created_at
                             )
+                            -- a fixed order keeps the checksum reproducible
+                            ORDER BY ge.source_name, ge.source_detail, ge.id
                         )
                         FROM gene_evidence ge
                         WHERE ge.gene_id = g.id
@@ -435,6 +578,7 @@ class ReleaseService:
                                 'annotations', ga.annotations,
                                 'created_at', ga.created_at
                             )
+                            ORDER BY ga.source, ga.id
                         )
                         FROM gene_annotations ga
                         WHERE ga.gene_id = g.id
@@ -442,7 +586,7 @@ class ReleaseService:
                 FROM genes g
                 LEFT JOIN gene_scores gs ON g.id = gs.gene_id
                 WHERE g.valid_to = 'infinity'::timestamptz
-                ORDER BY g.approved_symbol
+                ORDER BY g.approved_symbol, g.id
             """)
         )
         genes = result.fetchall()
@@ -485,9 +629,7 @@ class ReleaseService:
                     "no_association": no_association.get(row.id),
                     "temporal": {
                         "valid_from": row.valid_from.isoformat() if row.valid_from else None,
-                        "valid_to": row.valid_to.isoformat()
-                        if (row.valid_to and str(row.valid_to) != "infinity")
-                        else "infinity",
+                        "valid_to": "infinity",  # as selected; psycopg2 returns year 9999
                     },
                 }
                 for row in genes
@@ -498,7 +640,7 @@ class ReleaseService:
     def _write_export_files(self, version: str, export_data: dict[str, Any]) -> tuple[Path, str]:
         """Write export JSON + sidecar and compute SHA256 checksum (pure file I/O, thread-safe)."""
         self.export_dir.mkdir(exist_ok=True, parents=True)
-        export_file = self.export_dir / f"kidney-genetics-db_{version}.json"
+        export_file = self.export_dir / _export_file_name(version)
 
         logger.sync_info("Exporting release to JSON", version=version, file_path=str(export_file))
 
@@ -566,15 +708,19 @@ class ReleaseService:
             DataRelease: Updated release
 
         Raises:
-            ValueError: If release not found, already published, or version exists
+            ValueError: If release not found, not an editable draft, or version exists
         """
-        release_result = self.db.query(DataRelease).get(release_id)
-        if not release_result:
-            raise ValueError(f"Release {release_id} not found")
-        release = cast(DataRelease, release_result)
+        release = self._locked(release_id)
 
         if release.status == "published":
             raise ValueError("Cannot update published release")
+        if release.status != "draft":
+            raise ValueError("Cannot update a release while it is being published")
+        if release.doi or release.zenodo_deposition_id:
+            raise ValueError(
+                "Cannot update a release that an earlier publish attempt sent to Zenodo; "
+                "publish it again"
+            )
 
         await logger.info("Updating draft release", version=release.version, release_id=release_id)
 
@@ -610,16 +756,18 @@ class ReleaseService:
             release_id: ID of release to delete
 
         Raises:
-            ValueError: If release not found or already published
+            ValueError: If release not found or not a draft without a DOI
         """
-        release = self.db.query(DataRelease).get(release_id)
-        if not release:
-            raise ValueError(f"Release {release_id} not found")
+        release = self._locked(release_id)
 
         if release.status == "published":
             raise ValueError(
                 "Cannot delete published release - they are immutable for data integrity"
             )
+        if release.status != "draft":
+            raise ValueError("Cannot delete a release while it is being published")
+        if release.doi:
+            raise ValueError(f"Cannot delete a release with a DOI ({release.doi}); publish it")
 
         await logger.info("Deleting draft release", version=release.version, release_id=release_id)
 
@@ -653,7 +801,8 @@ class ReleaseService:
         if release.status != "published":
             raise ValueError(f"Release {version} not published yet")
 
-        if not release.export_file_path:
+        export_path = resolve_export_path(version, release.export_file_path)
+        if export_path is None:
             raise ReleaseSnapshotError(f"release {version} has no export path")
 
         # Serve the snapshot written at publish time, not live rows (#288)
@@ -661,7 +810,7 @@ class ReleaseService:
         genes = await loop.run_in_executor(
             self._executor,
             _load_release_genes,
-            release.export_file_path,
+            str(export_path),
             release.export_checksum,
         )
 

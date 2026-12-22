@@ -8,7 +8,7 @@ Integrates with the Zenodo REST API to:
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,10 @@ ZENODO_RETRY_CONFIG = RetryConfig(
     max_delay=30.0,
     retry_on_status_codes=(429, 500, 502, 503, 504),
 )
+
+
+class MintOutcomeUnknownError(Exception):
+    """Publishing a deposition was requested, but whether Zenodo did it could not be found out."""
 
 
 async def _iter_file(file_path: Path, chunk_size: int = 65536) -> AsyncIterator[bytes]:
@@ -98,6 +102,20 @@ class ZenodoService:
         except httpx.HTTPStatusError as e:
             return e.response
 
+    async def _get(self, url: str) -> httpx.Response:
+        """GET request with auth headers and retry."""
+        try:
+            return await self._client.get(url, headers=self._auth_headers())
+        except httpx.HTTPStatusError as e:
+            return e.response
+
+    async def _put_json(self, url: str, body: dict[str, Any]) -> httpx.Response:
+        """PUT request with a JSON body, auth headers and retry."""
+        try:
+            return await self._client.put(url, headers=self._auth_headers(), json=body)
+        except httpx.HTTPStatusError as e:
+            return e.response
+
     async def _put_file(self, url: str, file_path: Path) -> httpx.Response:
         """PUT file upload with auth headers, retry, and streaming."""
         headers = {
@@ -109,6 +127,63 @@ class ZenodoService:
             return await self._client.put(url, headers=headers, content=_AsyncFileStream(file_path))
         except httpx.HTTPStatusError as e:
             return e.response
+
+    def _metadata(
+        self,
+        title: str,
+        description: str,
+        version: str,
+        creators: list[dict[str, str]],
+        keywords: list[str],
+    ) -> dict[str, Any]:
+        """Deposition metadata of a release"""
+        metadata: dict[str, Any] = {
+            "title": title,
+            "upload_type": "dataset",
+            "description": description,
+            "version": version,
+            "creators": creators,
+            "keywords": keywords,
+            "access_right": "open",
+            "license": "MIT",
+        }
+        if self.community:
+            metadata["communities"] = [{"identifier": self.community}]
+        return metadata
+
+    async def get_deposition(self, deposition_id: int) -> dict[str, Any] | None:
+        """
+        Current state of a deposition.
+
+        Args:
+            deposition_id: ID from create_deposition
+
+        Returns:
+            None if it no longer exists, else a dict with "id", "submitted" (its DOI is
+            minted), "doi" (None unless submitted), "doi_url", "record_url" and "bucket_url"
+
+        Raises:
+            ValueError: On API error
+        """
+        response = await self._get(f"{self.base_url}/deposit/depositions/{deposition_id}")
+        if response.status_code in (404, 410):
+            return None
+        if response.status_code != 200:
+            raise ValueError(
+                f"Zenodo API error {response.status_code}: {self._error_detail(response)}"
+            )
+        data = response.json()
+        submitted = bool(data["submitted"])
+        doi = data["doi"] if submitted else None
+        links = data.get("links", {})
+        return {
+            "id": data["id"],
+            "submitted": submitted,
+            "doi": doi,
+            "doi_url": data.get("doi_url") or f"https://doi.org/{doi}" if submitted else None,
+            "record_url": links.get("record_html") or links.get("html"),
+            "bucket_url": links.get("bucket"),
+        }
 
     async def create_deposition(
         self,
@@ -134,19 +209,7 @@ class ZenodoService:
         Raises:
             ValueError: On API error
         """
-        metadata: dict[str, Any] = {
-            "title": title,
-            "upload_type": "dataset",
-            "description": description,
-            "version": version,
-            "creators": creators,
-            "keywords": keywords,
-            "access_right": "open",
-            "license": "MIT",
-        }
-
-        if self.community:
-            metadata["communities"] = [{"identifier": self.community}]
+        metadata = self._metadata(title, description, version, creators, keywords)
 
         logger.sync_info(
             "Creating Zenodo deposition",
@@ -264,6 +327,8 @@ class ZenodoService:
         export_file_path: Path,
         gene_count: int,
         release_notes: str = "",
+        deposition: dict[str, Any] | None = None,
+        on_deposition: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
         """
         Full workflow: create deposition -> upload export -> publish -> return DOI.
@@ -275,9 +340,17 @@ class ZenodoService:
             export_file_path: Path to the JSON export file
             gene_count: Number of genes in the release
             release_notes: Optional release notes
+            deposition: Unpublished deposition of an earlier attempt to use again, as
+                returned by get_deposition
+            on_deposition: Called with the deposition's ID before anything is published, to
+                store it
 
         Returns:
             dict with "doi", "doi_url", "record_url"
+
+        Raises:
+            MintOutcomeUnknownError: If the DOI may or may not have been minted
+            Exception: On any other failure; no DOI was minted
         """
         title = f"Kidney-Genetics Database - Version {version}"
         description = (
@@ -302,14 +375,26 @@ class ZenodoService:
             "genomics",
         ]
 
-        # Step 1: Create deposition
-        deposition = await self.create_deposition(
-            title=title,
-            description=description,
-            version=version,
-            creators=creators,
-            keywords=keywords,
-        )
+        # Step 1: Create deposition, or bring an earlier one up to date
+        if deposition:
+            metadata = self._metadata(title, description, version, creators, keywords)
+            response = await self._put_json(
+                f"{self.base_url}/deposit/depositions/{deposition['id']}", {"metadata": metadata}
+            )
+            if response.status_code != 200:
+                raise ValueError(
+                    f"Zenodo API error {response.status_code}: {self._error_detail(response)}"
+                )
+        else:
+            deposition = await self.create_deposition(
+                title=title,
+                description=description,
+                version=version,
+                creators=creators,
+                keywords=keywords,
+            )
+        if on_deposition:
+            on_deposition(deposition["id"])
 
         # Step 2: Upload export file
         await self.upload_file(
@@ -317,8 +402,18 @@ class ZenodoService:
             file_path=export_file_path,
         )
 
-        # Step 3: Publish to mint DOI
-        result = await self.publish_deposition(deposition_id=deposition["id"])
+        # Step 3: Publish to mint DOI. A lost answer or a retry of a request that did succeed
+        # looks like a failure, so ask for the deposition's state.
+        try:
+            result = await self.publish_deposition(deposition_id=deposition["id"])
+        except Exception as publish_error:
+            try:
+                current = await self.get_deposition(deposition["id"])
+            except Exception as e:
+                raise MintOutcomeUnknownError(str(publish_error)) from e
+            if not current or not current["submitted"]:
+                raise
+            result = {key: current[key] for key in ("doi", "doi_url", "record_url")}
 
         await logger.info(
             "DOI minted for release",

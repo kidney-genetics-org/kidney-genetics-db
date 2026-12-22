@@ -129,14 +129,17 @@ class Settings(BaseSettings):
     )
     GENE_CURATOR_OAUTH_SCOPES: str = "openid profile email"
 
+    # Data release exports (JSON snapshots); must be on persistent storage
+    EXPORT_DIR: str = "exports"
+
     # Backup Configuration
     BACKUP_DIR: str = "backups"  # Directory for backup files
     BACKUP_RETENTION_DAYS: int = 7  # How long to keep backups
     BACKUP_COMPRESSION_LEVEL: int = 6  # 0-9 for gzip compression
-    BACKUP_PARALLEL_JOBS: int = 2  # Number of parallel dump/restore jobs
+    BACKUP_PARALLEL_JOBS: int = 2  # Unused, accepted for existing .env files
     BACKUP_MAX_SIZE_GB: int = 100  # Alert if backup exceeds this size
 
-    # PostgreSQL connection for backups (extracted from DATABASE_URL by default)
+    # Unused except POSTGRES_PASSWORD: backups connect to the database in DATABASE_URL
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_USER: str = "kidney_user"
