@@ -57,16 +57,19 @@ class _FakeRedis:
             pass
 
     def close(self) -> None:
+        self._sock.shutdown(socket.SHUT_RDWR)  # wakes accept(), which would serve one more client
         self._sock.close()
         for conn in self._conns:
             conn.close()
+        self.port = 0
 
 
 @pytest.fixture
 def redis_server():
     server = _FakeRedis()
     yield server
-    server.close()
+    if server.port:
+        server.close()
 
 
 def _storage(port: int) -> RedisWithFallbackStorage:
