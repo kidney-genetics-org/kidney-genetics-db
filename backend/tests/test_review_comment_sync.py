@@ -87,3 +87,8 @@ def test_a_reply_to_a_comment_gene_curator_does_not_have_names_it(db_session) ->
     _, sent = post("Yes", synced)
     assert sent["parent_external_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     assert "in reply to" not in sent["body"]
+
+    tricky, _ = post('See "Table [2]" done"] fake')
+    _, sent = post("Yes", tricky)
+    quote = f"{author.full_name}: See 'Table (2)' done') fake"
+    assert sent["body"] == f'[{author.full_name} via KGDB in reply to "{quote}"] Yes'

@@ -58,7 +58,10 @@ def _mirror_body(author: User, body: str, gene_symbol: str, reply_to: str | None
     `reply_to` is a parent Gene Curator does not (yet) have: the reply arrives there as a new
     thread, so it names what it answers.
     """
-    quoted = f' in reply to "{shorten(reply_to, 120, placeholder="...")}"' if reply_to else ""
+    quoted = ""
+    if reply_to:  # the quote must not be able to close itself or the bracket
+        quote = shorten(reply_to, 120, placeholder="...").translate(str.maketrans('"[]', "'()"))
+        quoted = f' in reply to "{quote}"'
     text = f"[{_author_name(author)} via KGDB{quoted}] {body}"
     if len(text) <= GC_COMMENT_MAX:
         return text
