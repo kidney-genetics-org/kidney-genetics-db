@@ -171,7 +171,7 @@
     <SettingEditDialog
       v-model="dialogs.edit"
       :setting="selectedSetting"
-      :loading="apiLoading"
+      :loading="saving"
       @save="handleSaveSetting"
     />
 
@@ -223,7 +223,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 
 // Composables
 const {
-  loading: apiLoading,
   loadSettings: apiLoadSettings,
   loadStats: apiLoadStats,
   updateSetting: apiUpdateSetting
@@ -321,25 +320,29 @@ const showHistoryDialog = setting => {
   dialogs.value.history = true
 }
 
+const saving = ref(false)
 const handleSaveSetting = async ({ value, reason }) => {
+  const setting = selectedSetting.value // another one may be open when the answer arrives
+  saving.value = true
   try {
-    const result = await apiUpdateSetting(selectedSetting.value.id, value, reason)
-
+    const result = await apiUpdateSetting(setting.id, value, reason)
     if (result.setting?.requires_restart) {
-      toast.warning(`${selectedSetting.value.key} saved. Restart the server to apply it.`, {
+      toast.warning(`${setting.key} saved. Restart the server to apply it.`, {
         duration: Infinity
       })
     } else {
-      toast.success(`${selectedSetting.value.key} saved`, { duration: 5000 })
+      toast.success(`${setting.key} saved`, { duration: 5000 })
     }
 
-    dialogs.value.edit = false
+    if (selectedSetting.value === setting) dialogs.value.edit = false
     await Promise.all([loadSettings(), loadStats()])
   } catch (error) {
     window.logService.error('Failed to update setting:', error)
-    toast.error(`Failed to save ${selectedSetting.value.key}: ${getApiErrorMessage(error)}`, {
+    toast.error(`Failed to save ${setting.key}: ${getApiErrorMessage(error)}`, {
       duration: Infinity
     })
+  } finally {
+    saving.value = false
   }
 }
 

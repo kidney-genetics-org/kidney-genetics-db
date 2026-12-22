@@ -396,6 +396,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import { toast } from 'vue-sonner'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { isUnanswered } from '@/api/admin/unanswered'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -564,6 +565,7 @@ const formatDate = dateString => formatDateTime(dateString) || 'Never'
 const createRelease = async () => {
   if (!isFormValid.value) return
 
+  const form = releaseFormData.value // replaced whenever the dialog closes or opens again
   creating.value = true
   try {
     const newRelease = (
@@ -576,7 +578,7 @@ const createRelease = async () => {
     updateStats()
 
     toast.success(`Release ${newRelease.version} created successfully`, { duration: 5000 })
-    closeCreateDialog()
+    if (releaseFormData.value === form) closeCreateDialog()
   } catch (error) {
     window.logService.error('Failed to create release:', error)
     toast.error(`Failed to create release: ${getApiErrorMessage(error)}`, { duration: Infinity })
@@ -615,6 +617,7 @@ const editRelease = release => {
 const updateRelease = async () => {
   if (!isFormValid.value || !editingRelease.value) return
 
+  const form = releaseFormData.value
   creating.value = true
   try {
     const updated = (
@@ -632,7 +635,7 @@ const updateRelease = async () => {
     updateStats()
 
     toast.success(`Release ${updated.version} updated successfully`, { duration: 5000 })
-    closeCreateDialog()
+    if (releaseFormData.value === form) closeCreateDialog()
   } catch (error) {
     window.logService.error('Failed to update release:', error)
     toast.error(`Failed to update release: ${getApiErrorMessage(error)}`, { duration: Infinity })
@@ -647,21 +650,19 @@ const confirmDelete = release => {
 }
 
 const deleteRelease = async () => {
-  if (!deletingRelease.value) return
+  const release = deletingRelease.value
+  if (!release) return
 
   deleting.value = true
   try {
-    await releasesApi.deleteRelease(deletingRelease.value.id)
+    await releasesApi.deleteRelease(release.id)
 
     // Remove from local state
-    releases.value = releases.value.filter(r => r.id !== deletingRelease.value.id)
+    releases.value = releases.value.filter(r => r.id !== release.id)
     updateStats()
 
-    toast.success(`Release ${deletingRelease.value.version} deleted successfully`, {
-      duration: 5000
-    })
-    showDeleteDialog.value = false
-    deletingRelease.value = null
+    toast.success(`Release ${release.version} deleted successfully`, { duration: 5000 })
+    if (deletingRelease.value === release) showDeleteDialog.value = false
   } catch (error) {
     window.logService.error('Failed to delete release:', error)
     toast.error(`Failed to delete release: ${getApiErrorMessage(error)}`, { duration: Infinity })
@@ -676,11 +677,12 @@ const confirmPublish = release => {
 }
 
 const publishRelease = async () => {
-  if (!publishingRelease.value) return
+  const release = publishingRelease.value
+  if (!release) return
 
   publishing.value = true
   try {
-    const published = (await releasesApi.publishRelease(publishingRelease.value.id)).data
+    const published = (await releasesApi.publishRelease(release.id)).data
 
     // Update local state
     const index = releases.value.findIndex(r => r.id === published.id)
@@ -690,12 +692,20 @@ const publishRelease = async () => {
     updateStats()
 
     toast.success(`Release ${published.version} published successfully`, { duration: 5000 })
-    showPublishDialog.value = false
-    publishingRelease.value = null
+    if (publishingRelease.value === release) showPublishDialog.value = false
   } catch (error) {
     window.logService.error('Failed to publish release:', error)
-    toast.error(`Failed to publish release: ${getApiErrorMessage(error)}`, { duration: Infinity })
-    // It is a draft again, or still being published when the answer timed out
+    if (isUnanswered(error)) {
+      toast.warning(
+        `No answer from the server: release ${release.version} may still be being published. Refresh this page in a few minutes before you try again.`,
+        { duration: Infinity }
+      )
+    } else {
+      toast.error(`Failed to publish release: ${getApiErrorMessage(error)}`, {
+        duration: Infinity
+      })
+    }
+    // A draft again, or still being published
     await loadReleases()
   } finally {
     publishing.value = false

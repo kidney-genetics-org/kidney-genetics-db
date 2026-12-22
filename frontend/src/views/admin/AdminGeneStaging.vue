@@ -686,18 +686,19 @@ const showItemDetails = item => {
 }
 
 const confirmApprove = async () => {
-  if (!selectedItem.value || !approveForm.approved_symbol || !approveForm.hgnc_id) return
+  const item = selectedItem.value
+  if (!item || !approveForm.approved_symbol || !approveForm.hgnc_id) return
 
   actionLoading.value = true
   try {
-    await stagingApi.approveStaging(selectedItem.value.id, {
+    await stagingApi.approveStaging(item.id, {
       approved_symbol: approveForm.approved_symbol.trim(),
       hgnc_id: approveForm.hgnc_id.trim(),
       notes: approveForm.notes || null
     })
 
     toast.success('Gene staging approved successfully', { duration: 5000 })
-    approveDialog.value = false
+    if (selectedItem.value === item) approveDialog.value = false
     await loadData()
   } catch (error) {
     window.logService.error('Failed to approve staging:', error)
@@ -709,16 +710,17 @@ const confirmApprove = async () => {
 }
 
 const confirmReject = async () => {
-  if (!selectedItem.value || !rejectForm.notes) return
+  const item = selectedItem.value
+  if (!item || !rejectForm.notes) return
 
   actionLoading.value = true
   try {
-    await stagingApi.rejectStaging(selectedItem.value.id, {
+    await stagingApi.rejectStaging(item.id, {
       notes: rejectForm.notes
     })
 
     toast.success('Gene staging rejected', { duration: 5000 })
-    rejectDialog.value = false
+    if (selectedItem.value === item) rejectDialog.value = false
     await loadData()
   } catch (error) {
     window.logService.error('Failed to reject staging:', error)

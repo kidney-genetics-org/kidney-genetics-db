@@ -652,21 +652,24 @@ const requestUpload = () => {
 }
 
 const uploadFile = async () => {
-  if (!selectedFile.value) return
+  const file = selectedFile.value
+  if (!file) return
 
   uploading.value = true
 
   try {
     const response = await ingestionApi.uploadSourceFile(
       selectedSource.value,
-      selectedFile.value,
+      file,
       providerName.value || null,
       uploadMode.value
     )
 
     uploadResult.value = response.data?.data || response.data
-    selectedFile.value = null
-    providerName.value = ''
+    if (selectedFile.value === file) {
+      selectedFile.value = null
+      providerName.value = ''
+    }
 
     // Reload statistics
     await loadStatistics()
@@ -690,12 +693,13 @@ const confirmDelete = item => {
 }
 
 const executeDelete = async () => {
-  if (!deleteTarget.value) return
+  const target = deleteTarget.value
+  if (!target) return
 
   try {
-    await ingestionApi.deleteByIdentifier(selectedSource.value, deleteTarget.value.identifier)
-    toast.success('Successfully deleted', { duration: 5000 })
-    deleteDialog.value = false
+    await ingestionApi.deleteByIdentifier(selectedSource.value, target.identifier)
+    toast.success(`${target.identifier} deleted`, { duration: 5000 })
+    if (deleteTarget.value === target) deleteDialog.value = false
     await loadIdentifiers()
     await loadStatistics()
   } catch (error) {
@@ -710,12 +714,13 @@ const confirmSoftDelete = item => {
 }
 
 const executeSoftDelete = async () => {
-  if (!softDeleteTarget.value) return
+  const target = softDeleteTarget.value
+  if (!target) return
 
   try {
-    await ingestionApi.softDeleteUpload(selectedSource.value, softDeleteTarget.value.id)
+    await ingestionApi.softDeleteUpload(selectedSource.value, target.id)
     toast.success('Upload marked as deleted', { duration: 5000 })
-    softDeleteDialog.value = false
+    if (softDeleteTarget.value === target) softDeleteDialog.value = false
     await loadUploads()
   } catch (error) {
     window.logService.error('Soft delete failed:', error)

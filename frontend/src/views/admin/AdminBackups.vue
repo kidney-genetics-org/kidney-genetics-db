@@ -6,13 +6,13 @@
         <Button
           variant="outline"
           class="text-danger hover:text-danger"
-          :disabled="cleanupLoading || stats.retentionDays == null"
+          :disabled="busy || stats.retentionDays == null"
           @click="dialogs.cleanup = true"
         >
           <Trash class="size-4" aria-hidden="true" />
           Cleanup Old
         </Button>
-        <Button :disabled="apiLoading" @click="dialogs.create = true">
+        <Button :disabled="busy" @click="dialogs.create = true">
           <DatabaseBackup class="size-4" aria-hidden="true" />
           Create Backup
         </Button>
@@ -52,7 +52,7 @@
     <BackupFilters
       v-model:filters="filters"
       v-model:search-query="searchQuery"
-      :loading="apiLoading"
+      :loading="listLoading"
       @apply="applyFilters"
       @clear="clearFilters"
     />
@@ -191,16 +191,12 @@
     </Card>
 
     <!-- Dialogs -->
-    <BackupCreateDialog
-      v-model="dialogs.create"
-      :loading="apiLoading"
-      @create="handleCreateBackup"
-    />
+    <BackupCreateDialog v-model="dialogs.create" :loading="busy" @create="handleCreateBackup" />
 
     <BackupRestoreDialog
       v-model="dialogs.restore"
       :backup="selectedBackup"
-      :loading="apiLoading"
+      :loading="busy"
       @restore="handleRestoreBackup"
     />
 
@@ -209,7 +205,7 @@
     <BackupDeleteDialog
       v-model="dialogs.delete"
       :backup="selectedBackup"
-      :loading="apiLoading"
+      :loading="busy"
       @delete="handleDeleteBackup"
     />
 
@@ -227,7 +223,7 @@
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
             :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="cleanupLoading"
+            :disabled="busy"
             @click="handleCleanupOldBackups"
           >
             Delete Expired Backups
@@ -265,6 +261,7 @@ import {
 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { isUnanswered } from '@/api/admin/unanswered'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
@@ -308,7 +305,7 @@ import {
 
 // Composables
 const {
-  loading: apiLoading,
+  busy,
   loadStats: apiLoadStats,
   loadBackups: apiLoadBackups,
   createBackup: apiCreateBackup,
@@ -331,7 +328,6 @@ const stats = ref({
 const backups = ref([])
 const selectedBackup = ref(null)
 const statsLoading = ref(true)
-const cleanupLoading = ref(false)
 
 // Dialogs
 const dialogs = ref({
@@ -374,7 +370,8 @@ const rowActions = item => [
     label: 'Restore backup',
     icon: DatabaseBackup,
     run: showRestoreDialog,
-    disabled: item.status !== 'completed'
+    // A backup stays usable after it was restored once
+    disabled: !['completed', 'restored'].includes(item.status)
   },
   { label: 'Backup details', icon: Info, run: showDetailsDialog },
   { label: 'Delete backup', icon: Trash2, run: showDeleteDialog, danger: true }
@@ -429,8 +426,7 @@ const reportFailure = (action, error) => {
 
 // Backups and restores can outlast the proxy's timeout and then finish without an answer
 const reportLongFailure = (action, error) => {
-  const { cause } = error
-  if (cause?.isAxiosError && (!cause.response || cause.response.status === 504)) {
+  if (isUnanswered(error)) {
     window.logService.error(`No answer to ${action}:`, error)
     toast.warning(
       `No answer from the server: it may still ${action}. Check the backup list and the system logs before you try again.`,
@@ -457,10 +453,16 @@ const showRestoreDialog = backup => {
   dialogs.value.restore = true
 }
 
+// Another backup may be selected by the time an answer arrives: leave its dialog alone
+const closeDialog = (name, backup) => {
+  if (selectedBackup.value === backup) dialogs.value[name] = false
+}
+
 const handleRestoreBackup = async options => {
+  const backup = selectedBackup.value
   try {
-    const result = await apiRestoreBackup(selectedBackup.value.id, options)
-    const restored = `Database restored from ${selectedBackup.value.filename}`
+    const result = await apiRestoreBackup(backup.id, options)
+    const restored = `Database restored from ${backup.filename}`
     if (result.migration_required) {
       toast.warning(
         `${restored}. Its schema is older than the application: restart the backend to upgrade it.`,
@@ -469,7 +471,7 @@ const handleRestoreBackup = async options => {
     } else {
       toast.success(restored, { duration: 5000 })
     }
-    dialogs.value.restore = false
+    closeDialog('restore', backup)
   } catch (error) {
     reportLongFailure('restore the backup', error)
   }
@@ -497,10 +499,11 @@ const showDeleteDialog = backup => {
 }
 
 const handleDeleteBackup = async () => {
+  const backup = selectedBackup.value
   try {
-    await apiDeleteBackup(selectedBackup.value.id)
-    toast.success(`Backup ${selectedBackup.value.filename} deleted`, { duration: 5000 })
-    dialogs.value.delete = false
+    await apiDeleteBackup(backup.id)
+    toast.success(`Backup ${backup.filename} deleted`, { duration: 5000 })
+    closeDialog('delete', backup)
     await refresh()
   } catch (error) {
     reportFailure('delete the backup', error)
@@ -508,15 +511,12 @@ const handleDeleteBackup = async () => {
 }
 
 const handleCleanupOldBackups = async () => {
-  cleanupLoading.value = true
   try {
     const result = await apiCleanupOldBackups()
     toast.success(`Deleted ${result.deleted_count || 0} expired backup(s)`, { duration: 5000 })
     await refresh()
   } catch (error) {
     reportFailure('delete expired backups', error)
-  } finally {
-    cleanupLoading.value = false
   }
 }
 

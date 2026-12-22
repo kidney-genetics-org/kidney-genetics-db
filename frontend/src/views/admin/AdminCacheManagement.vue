@@ -236,15 +236,15 @@ const confirmClearNamespace = namespace => {
 }
 
 const executeClear = async () => {
+  const namespace = clearingNamespace.value
   clearing.value = true
   try {
-    const { data } = clearingNamespace.value
-      ? await cacheApi.clearNamespace(clearingNamespace.value.namespace)
+    const { data } = namespace
+      ? await cacheApi.clearNamespace(namespace.namespace)
       : await cacheApi.clearAllCache()
     toast.success(data.message, { duration: 5000 })
 
-    showClearDialog.value = false
-    clearingNamespace.value = null
+    // Confirming closed the dialog; by now it may ask about another namespace
 
     // Reload data
     await loadData()

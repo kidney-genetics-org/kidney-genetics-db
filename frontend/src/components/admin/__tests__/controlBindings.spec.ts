@@ -3,11 +3,15 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import BackupCreateDialog from '@/components/admin/backups/BackupCreateDialog.vue'
+import BackupDetailsDialog from '@/components/admin/backups/BackupDetailsDialog.vue'
+import BackupFilters from '@/components/admin/backups/BackupFilters.vue'
 import BackupRestoreDialog from '@/components/admin/backups/BackupRestoreDialog.vue'
 import SettingEditDialog from '@/components/admin/settings/SettingEditDialog.vue'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 vi.stubGlobal(
   'ResizeObserver',
@@ -91,5 +95,32 @@ describe('admin form switches', () => {
     expect(
       document.getElementById('setting-features.auto_update')!.getAttribute('aria-checked')
     ).toBe('true')
+  })
+})
+
+describe('backup list filters and details', () => {
+  it('can filter for restored backups', async () => {
+    wrapper = mount(BackupFilters, {
+      props: { filters: { status: null, triggerSource: null } },
+      attachTo: document.body,
+      global: {
+        stubs: {
+          SelectContent: { template: '<div><slot /></div>' },
+          SelectItem: { props: ['value'], template: '<i :data-value="value"><slot /></i>' }
+        }
+      }
+    })
+    expect(wrapper.find('[data-value="restored"]').text()).toBe('Restored')
+  })
+
+  it('does not mention parallel jobs, which no backup uses', async () => {
+    const backup = { id: 1, filename: 'b.dump', status: 'completed', parallel_jobs: 4 }
+    const dialog = () => h(BackupDetailsDialog, { modelValue: true, backup })
+    wrapper = mount(() => h(TooltipProvider, dialog), {
+      attachTo: document.body
+    })
+    await flushPromises()
+    expect(document.body.textContent).toContain('b.dump')
+    expect(document.body.textContent).not.toContain('Parallel Jobs')
   })
 })

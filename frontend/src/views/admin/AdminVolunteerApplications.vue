@@ -148,13 +148,14 @@
         <p v-if="decideError" role="alert" class="text-sm text-destructive">{{ decideError }}</p>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="decision === 'rejected' ? buttonVariants({ variant: 'destructive' }) : ''"
+          <!-- Not an AlertDialogAction: that closes the dialog, and the error in it -->
+          <Button
+            :variant="decision === 'rejected' ? 'destructive' : 'default'"
             :disabled="deciding"
-            @click.prevent="confirm"
+            @click="confirm"
           >
             {{ decision === 'approved' ? 'Approve' : 'Reject' }}
-          </AlertDialogAction>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -165,6 +166,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { RouterLink } from 'vue-router'
+import { toast } from 'vue-sonner'
 import {
   volunteerApplicationsApi,
   type Application,
@@ -174,7 +176,6 @@ import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { DataState, PAGE_CONTAINER } from '@/components/shared'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -182,7 +183,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -259,16 +260,17 @@ function ask(application: Application, value: 'approved' | 'rejected') {
 }
 
 async function confirm() {
-  if (!target.value) return
+  const application = target.value
+  if (!application) return
   deciding.value = true
   decideError.value = ''
   try {
-    const result = await volunteerApplicationsApi.decide(target.value.id, {
+    const result = await volunteerApplicationsApi.decide(application.id, {
       decision: decision.value,
       note: note.value.trim() || undefined,
       role: decision.value === 'approved' ? role.value : undefined
     })
-    showDialog.value = false
+    if (target.value === application) showDialog.value = false
     if (result.invite_url) {
       inviteUrl.value = result.invite_url
       copied.value = false
@@ -276,7 +278,9 @@ async function confirm() {
     }
     await load()
   } catch (err) {
-    decideError.value = getApiErrorMessage(err, 'Could not save the decision.')
+    const reason = getApiErrorMessage(err, 'Could not save the decision.')
+    if (showDialog.value && target.value === application) decideError.value = reason
+    else toast.error(`${application.name}: ${reason}`, { duration: Infinity })
   } finally {
     deciding.value = false
   }

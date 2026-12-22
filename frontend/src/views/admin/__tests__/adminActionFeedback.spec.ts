@@ -42,11 +42,17 @@ vi.stubGlobal(
 
 type Answer = { status?: number; data: unknown }
 /** "METHOD path" -> answer; the middleware wraps errors as {error: {detail}} */
-let routes: Record<string, Answer | (() => Answer)>
+let routes: Record<string, Answer | (() => Answer | Promise<Answer>)>
 const failure = (status: number, detail: string): Answer => ({
   status,
   data: { error: { type: 'http_error', message: 'Request failed', detail } }
 })
+/** A route that answers only when told to */
+const pending = () => {
+  let answer!: (_a: Answer) => void
+  const promise = new Promise<Answer>(resolve => (answer = resolve))
+  return { route: () => promise, answer }
+}
 const sent: { key: string; body: unknown }[] = []
 
 apiClient.defaults.adapter = async config => {
@@ -54,7 +60,7 @@ apiClient.defaults.adapter = async config => {
   sent.push({ key, body: config.data ? JSON.parse(config.data) : undefined })
   const route = routes[key]
   if (!route) throw new AxiosError('Network Error', 'ERR_NETWORK', config)
-  const { status = 200, data } = typeof route === 'function' ? route() : route
+  const { status = 200, data } = typeof route === 'function' ? await route() : route
   const response = {
     status,
     statusText: String(status),
@@ -170,6 +176,68 @@ describe('database backups', () => {
     expect(messages('warning')[0]).toContain('may still restore the backup')
   })
 
+  it('names the restored backup and leaves the dialog of another one open', async () => {
+    routes['GET /api/admin/backups'] = {
+      data: { backups: [backup, { ...backup, id: 9, filename: 'other.dump' }], total: 2 }
+    }
+    const restore = pending()
+    routes['POST /api/admin/backups/restore/7'] = restore.route
+    await show(AdminBackups)
+    await click('Restore backup b.dump')
+    await click('Restore Database')
+    await click('Cancel')
+    await click('Restore backup other.dump')
+    restore.answer({ data: { success: true } })
+    await settle()
+    expect(messages('success')).toEqual(['Database restored from b.dump'])
+    expect(isOpen('other.dump')).toBe(true)
+  })
+
+  it('names the deleted backup and leaves the dialog of another one open', async () => {
+    routes['GET /api/admin/backups'] = {
+      data: { backups: [backup, { ...backup, id: 9, filename: 'other.dump' }], total: 2 }
+    }
+    const removal = pending()
+    routes['DELETE /api/admin/backups/7'] = removal.route
+    await show(AdminBackups)
+    await click('Delete backup b.dump')
+    await click('Delete')
+    await click('Delete backup other.dump')
+    removal.answer({ data: { success: true } })
+    await settle()
+    expect(messages('success')).toEqual(['Backup b.dump deleted'])
+    expect(isOpen('other.dump')).toBe(true)
+  })
+
+  it('allows no second restore while one runs, also after another request finished', async () => {
+    const restore = pending()
+    routes['POST /api/admin/backups/restore/7'] = restore.route
+    routes['GET /api/admin/backups/7/download'] = { data: 'dump' }
+    await show(AdminBackups)
+    await click('Restore backup b.dump')
+    await click('Restore Database')
+    await click('Cancel')
+    await click('Download backup b.dump')
+    expect(sent.at(-1)!.key).toBe('GET /api/admin/backups/7/download')
+    await click('Restore backup b.dump')
+    expect(button('Restore Database').hasAttribute('disabled')).toBe(true)
+    await click('Restore Database')
+    expect(sent.filter(r => r.key.startsWith('POST'))).toHaveLength(1)
+
+    restore.answer({ data: { success: true } })
+    await settle()
+    await click('Restore backup b.dump')
+    expect(button('Restore Database').hasAttribute('disabled')).toBe(false)
+  })
+
+  it('offers to restore a backup that was restored before', async () => {
+    routes['GET /api/admin/backups'] = {
+      data: { backups: [{ ...backup, status: 'restored' }], total: 1 }
+    }
+    await show(AdminBackups)
+    expect(button('Restore backup b.dump').hasAttribute('disabled')).toBe(false)
+  })
+
   it('confirms a created backup, and gives the reason when it fails', async () => {
     routes['POST /api/admin/backups/create'] = { data: { id: 8, filename: 'new.dump' } }
     await show(AdminBackups)
@@ -259,6 +327,46 @@ describe('settings', () => {
     expect(messages('success')).toEqual(['security.max_login_attempts saved'])
   })
 
+  it('leaves the dialog of another setting open when an earlier save arrives', async () => {
+    list(setting({}), setting({ id: 2, key: 'security.jwt_expire_minutes', value: 30 }))
+    const save = pending()
+    routes['PUT /api/admin/settings/1'] = save.route
+    await show(AdminSettings)
+    await click('Edit security.max_login_attempts')
+    const field = document.getElementById('setting-security.max_login_attempts') as HTMLElement & {
+      value: string
+    }
+    field.value = '20'
+    field.dispatchEvent(new Event('input'))
+    await settle()
+    await click('Save Changes')
+    await click('Cancel')
+    await click('Edit security.jwt_expire_minutes')
+    save.answer({ data: { setting: { requires_restart: false } } })
+    await settle()
+    expect(messages('success')).toEqual(['security.max_login_attempts saved'])
+    expect(document.getElementById('setting-security.jwt_expire_minutes')).not.toBeNull()
+  })
+
+  it('never shows the history of another setting, and says why one cannot load', async () => {
+    list(setting({}), setting({ id: 2, key: 'security.jwt_expire_minutes' }))
+    const history = pending()
+    routes['GET /api/admin/settings/1/history'] = history.route
+    routes['GET /api/admin/settings/2/history'] = failure(500, 'History is unavailable')
+    await show(AdminSettings)
+    await click('History of security.max_login_attempts')
+    await click('Close')
+    await click('History of security.jwt_expire_minutes')
+    history.answer({
+      data: { history: [{ id: 1, changed_at: '2026-11-01T10:00:00Z', change_reason: 'first' }] }
+    })
+    await settle()
+    const dialog = document.querySelector('[role="dialog"]')!.textContent
+    expect(dialog).not.toContain('first')
+    expect(dialog).not.toContain('No change history')
+    expect(dialog).toContain('History is unavailable')
+  })
+
   it('shows which settings the server environment decides and which nothing reads', async () => {
     list(
       setting({ value: 5, effective_value: 8, is_applied: true, env_var: 'MAX_LOGIN_ATTEMPTS' }),
@@ -325,6 +433,48 @@ describe('data releases', () => {
     await click('Publish Release')
     expect(messages('error')).toEqual(['Failed to publish release: 2026.11 is being published'])
     expect(document.querySelector('tbody')!.textContent).toContain('Publishing')
+  })
+
+  it('does not call publishing failed when only the answer timed out', async () => {
+    routes = {
+      'GET /api/releases/': { data: { data: [draft] } },
+      'POST /api/releases/1/publish': { status: 504, data: '<html>Gateway</html>' }
+    }
+    await show(AdminReleases)
+    await click('Publish 2026.11')
+    await click('Publish Release')
+    expect(messages('error')).toEqual([])
+    expect(messages('warning')[0]).toContain('2026.11 may still be being published')
+  })
+
+  it('shows what the server says about an unknown DOI outcome', async () => {
+    const reason = 'Zenodo did not confirm whether the DOI was minted. Publish again later'
+    routes = {
+      'GET /api/releases/': { data: { data: [draft] } },
+      'POST /api/releases/1/publish': failure(503, reason)
+    }
+    await show(AdminReleases)
+    await click('Publish 2026.11')
+    await click('Publish Release')
+    expect(messages('error')).toEqual([`Failed to publish release: ${reason}`])
+  })
+
+  it('leaves the question about another release open when an earlier answer arrives', async () => {
+    const publish = pending()
+    routes = {
+      'GET /api/releases/': {
+        data: { data: [draft, { ...draft, id: 2, version: '2026.12' }] }
+      },
+      'POST /api/releases/1/publish': publish.route
+    }
+    await show(AdminReleases)
+    await click('Publish 2026.11')
+    await click('Publish Release')
+    await click('Publish 2026.12')
+    publish.answer({ data: { ...draft, status: 'published' } })
+    await settle()
+    expect(isOpen('Publish Release 2026.12')).toBe(true)
+    expect(messages('success')).toEqual(['Release 2026.11 published successfully'])
   })
 
   it('offers only a new publish attempt while a release is being published', async () => {
