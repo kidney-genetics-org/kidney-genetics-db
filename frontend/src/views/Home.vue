@@ -394,8 +394,8 @@ async function loadStats() {
       sourceResponse.last_data_update ??
       sourceResponse.last_pipeline_run ??
       sourceResponse.sources
-        .map((s: { stats?: { last_updated?: string } }) => s.stats?.last_updated)
-        .filter((d: string | undefined): d is string => !!d)
+        .map(s => s.stats?.last_updated)
+        .filter(d => !!d)
         .sort()
         .at(-1)
     lastUpdate.value = latest ? formatDate(latest) : 'not yet'

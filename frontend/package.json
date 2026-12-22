@@ -21,7 +21,7 @@
     "test:e2e": "npx playwright test",
     "test:e2e:ui": "npx playwright test --ui",
     "check:prerender": "node scripts/check-prerender.mjs",
-    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json"
+    "typecheck": "vue-tsc -p tsconfig.app.json && vue-tsc -p tsconfig.node.json"
   },
   "dependencies": {
     "@radix-icons/vue": "^1.0.0",
