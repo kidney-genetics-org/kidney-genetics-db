@@ -37,7 +37,6 @@ class HPOAPIBase:
         # Default TTLs for different data types
         self.ttl_stable = 86400 * 30  # 30 days for stable ontology data
         self.ttl_annotations = 86400 * 7  # 7 days for annotations
-        self.ttl_search = 86400  # 1 day for search results
 
     async def _get(
         self,
@@ -146,18 +145,3 @@ class HPOAPIBase:
 
         key_string = ":".join(key_parts)
         return hashlib.sha256(key_string.encode()).hexdigest()
-
-    async def test_connection(self) -> bool:
-        """
-        Test connection to HPO API.
-
-        Returns:
-            True if API is accessible
-        """
-        try:
-            # Try a simple endpoint
-            await self._get("hp/terms/HP:0000001", ttl=self.ttl_stable)
-            return True
-        except Exception as e:
-            logger.sync_error("HPO API connection test failed", error=str(e))
-            return False

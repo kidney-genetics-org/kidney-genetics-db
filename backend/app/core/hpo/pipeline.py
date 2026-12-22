@@ -161,30 +161,3 @@ class HPOPipeline:
             )
 
         return gene_evidence
-
-    async def get_statistics(self) -> dict[str, Any]:
-        """
-        Get statistics about the HPO data processing.
-
-        Returns:
-            Dictionary with statistics
-        """
-        # Get basic stats about the root term
-        descendants = await self.terms.get_descendants(self.root_term, max_depth=self.max_depth)
-
-        # Sample annotations for statistics
-        sample_annotations = await self.annotations.get_term_annotations(self.root_term)
-
-        stats = {
-            "root_term": self.root_term,
-            "total_descendant_terms": len(descendants),
-            "max_depth": self.max_depth,
-            "sample_genes": 0,
-            "sample_diseases": 0,
-        }
-
-        if sample_annotations:
-            stats["sample_genes"] = len(sample_annotations.genes)
-            stats["sample_diseases"] = len(sample_annotations.diseases)
-
-        return stats
