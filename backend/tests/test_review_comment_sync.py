@@ -66,3 +66,24 @@ def test_a_long_comment_says_that_it_was_shortened(db_session) -> None:
     long = sent("x" * 4000)
     assert len(long) == 2000
     assert long.endswith(f"full comment in KGDB: {settings.SITE_URL}/curation/associations/RCS2]")
+
+
+def test_a_reply_to_a_comment_gene_curator_does_not_have_names_it(db_session) -> None:
+    record = _seed_ai_record(db_session, symbol="RCS3", hgnc_id="HGNC:999403")[1]
+    author = _make_reviewer(db_session, "rcs_rev", ["cyst_cilio"])
+
+    def post(body: str, parent_id: int | None = None, mirror_id: str | None = None):
+        payload = ReviewCommentCreateRequest(body=body, parent_id=parent_id)
+        with patch(PUSH, return_value=mirror_id) as push:
+            created = comments.create_association_comment(db_session, record.id, payload, author)
+        return created.id, push.call_args.kwargs
+
+    unsynced, _ = post("Is the PMID right? " + "x" * 300)
+    _, sent = post("Yes", unsynced)
+    assert sent["parent_external_id"] is None
+    assert f'via KGDB in reply to "{author.full_name}: Is the PMID right?' in sent["body"]
+    assert sent["body"].endswith("] Yes") and len(sent["body"]) < 250
+    synced, _ = post("Root", mirror_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    _, sent = post("Yes", synced)
+    assert sent["parent_external_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    assert "in reply to" not in sent["body"]

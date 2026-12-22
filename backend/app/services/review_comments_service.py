@@ -1,5 +1,7 @@
 """Threaded, evidence-row-anchored internal review comments for curated associations."""
 
+from textwrap import shorten
+
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
@@ -50,9 +52,14 @@ def _to_response(comment: GdaReviewComment, viewer: User) -> ReviewCommentRespon
     )
 
 
-def _mirror_body(author: User, body: str, gene_symbol: str) -> str:
-    """The comment as sent to Gene Curator, saying so when it is too long to send whole."""
-    text = f"[{_author_name(author)} via KGDB] {body}"
+def _mirror_body(author: User, body: str, gene_symbol: str, reply_to: str | None) -> str:
+    """The comment as sent to Gene Curator, saying so when it is too long to send whole.
+
+    `reply_to` is a parent Gene Curator does not (yet) have: the reply arrives there as a new
+    thread, so it names what it answers.
+    """
+    quoted = f' in reply to "{shorten(reply_to, 120, placeholder="...")}"' if reply_to else ""
+    text = f"[{_author_name(author)} via KGDB{quoted}] {body}"
     if len(text) <= GC_COMMENT_MAX:
         return text
     note = (
@@ -94,6 +101,7 @@ def create_association_comment(
     assoc = _get_association_or_404(db, association_id)
 
     parent_external_id: str | None = None
+    unmirrored_parent: str | None = None
     anchor_path = payload.anchor_path
     if payload.parent_id is not None:
         parent = db.query(GdaReviewComment).filter(GdaReviewComment.id == payload.parent_id).first()
@@ -103,11 +111,13 @@ def create_association_comment(
                 reason="Parent comment does not belong to this association",
             )
         parent_external_id = parent.external_comment_id
+        if parent_external_id is None:  # its sync failed or is still running
+            unmirrored_parent = f"{_author_name(parent.author)}: {parent.body}"
         if anchor_path is None:
             anchor_path = parent.anchor_path
 
     external_id = assoc.external_id
-    mirror = _mirror_body(author, payload.body, assoc.gene.approved_symbol)
+    mirror = _mirror_body(author, payload.body, assoc.gene.approved_symbol, unmirrored_parent)
     comment = GdaReviewComment(
         association_id=association_id,
         parent_id=payload.parent_id,
