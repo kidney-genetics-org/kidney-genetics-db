@@ -420,7 +420,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to fetch genes:', error)
-      toast.error(`Could not load genes: ${getApiErrorMessage(error, 'request failed')}`)
+      toast.error(`Could not load genes: ${getApiErrorMessage(error)}`)
     } finally {
       finish('genes', controller)
     }
@@ -513,7 +513,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to build network:', error)
-      networkError.value = getApiErrorMessage(error, 'Failed to build network')
+      networkError.value = getApiErrorMessage(error)
     } finally {
       finish('build', controller)
     }
@@ -565,7 +565,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to cluster network:', error)
-      networkError.value = getApiErrorMessage(error, 'Failed to cluster network')
+      networkError.value = getApiErrorMessage(error)
     } finally {
       finish('cluster', controller)
     }
@@ -621,7 +621,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to run enrichment:', error)
-      enrichmentError.value = getApiErrorMessage(error, 'Failed to run enrichment analysis')
+      enrichmentError.value = getApiErrorMessage(error)
     } finally {
       finish('enrich', controller)
     }
