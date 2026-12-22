@@ -36,14 +36,18 @@ FROM python:3.14-slim@sha256:fb83750094b46fd6b8adaa80f66e2302ecbe45d513f6cece637
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PATH="/opt/venv/bin:$PATH" \
+    PATH="/opt/venv/bin:/usr/lib/postgresql/17/bin:$PATH" \
     PYTHONPATH=/app
 
 # SECURITY: Apply OS security patches to the shipped image. The base image's
 # openssl/libssl3/libcurl/libxml2 etc. carry CVEs (e.g. CVE-2026-45447 OpenSSL
 # PKCS7_verify UAF) until upgraded against the Debian security suite. This is
 # the layer that clears the Trivy code-scanning alerts on the backend image.
+# postgresql-client: pg_dump, pg_restore and psql for in-app backup and restore. pg_dump
+# refuses a newer server, so keep the major version in step with postgres/Dockerfile (17 is
+# also what Debian trixie, this image's base, ships).
 RUN apt-get update && apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends postgresql-client-17 && \
     rm -rf /var/lib/apt/lists/*
 
 # SECURITY: Remove unnecessary binaries from base image that carry CVEs
@@ -75,7 +79,8 @@ COPY --chown=kidney-api:kidney-api . .
 # Create writable directories for caching and bulk data downloads.
 # In production, these are overridden by named Docker volumes (backend_cache
 # and backend_data) defined in docker-compose.prod.yml to persist bulk
-# downloads (~600 MB) and HTTP cache across container recreations.
+# downloads (~600 MB), HTTP cache, release exports and backups across container
+# recreations.
 # Volumes must be owned by uid=1000 (kidney-api).
 RUN mkdir -p /app/.cache /app/data && chown kidney-api:kidney-api /app/.cache /app/data
 
