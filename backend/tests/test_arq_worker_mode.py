@@ -21,7 +21,7 @@ from app.core.cache_service import get_cache_service
 from app.core.config import settings
 from app.core.exceptions import ResourceConflictError
 from app.core.pipeline_orchestrator import PipelineOrchestrator, PipelineStage
-from app.core.task_decorator import managed_task
+from app.core.task_decorator import is_paused, managed_task
 from app.models.progress import DataSourceProgress, SourceStatus
 
 
@@ -173,7 +173,7 @@ async def test_transient_error_is_retried_before_it_counts(arq_mode, monkeypatch
     attempts = []
 
     async def flaky(resume, mode):
-        attempts.append(1)
+        attempts.append(resume)
         if len(attempts) == 1:
             raise RuntimeError("HTTP 429 from upstream")
         return {}
@@ -186,7 +186,7 @@ async def test_transient_error_is_retried_before_it_counts(arq_mode, monkeypatch
     await run_worker()
     await until(lambda: manager.orchestrator.on_source_completed.await_count)
 
-    assert len(attempts) == 2
+    assert attempts == [False, True]  # the retry continues at the checkpoint
     assert row(test_engine, "HPO")["status"] == "completed"
     manager.orchestrator.on_source_completed.assert_awaited_once_with("HPO", success=True)
     await manager.shutdown()
@@ -197,7 +197,7 @@ async def test_stopped_worker_leaves_the_job_for_the_next_one(arq_mode, monkeypa
     runs = []
 
     async def work(resume, mode):
-        runs.append(1)
+        runs.append(resume)
         started.set()
         if len(runs) == 1:
             await asyncio.sleep(60)
@@ -222,7 +222,34 @@ async def test_stopped_worker_leaves_the_job_for_the_next_one(arq_mode, monkeypa
     assert row(test_engine, "HPO")["completed_at"] is not None
 
     await run_worker()
-    assert len(runs) == 2
+    assert runs == [False, True]
+    assert row(test_engine, "HPO")["status"] == "completed"
+    await manager.shutdown()
+
+
+async def test_paused_source_is_not_reported_as_completed(arq_mode, monkeypatch, test_engine):
+    results = [{"status": "paused"}, {"genes_found": 1}]
+
+    @managed_task("HPO")
+    async def task(self, db, tracker, resume=False, mode="smart"):
+        tracker.start("Working")
+        result = results.pop(0)
+        tracker.pause() if is_paused(result) else tracker.complete()
+        return result
+
+    monkeypatch.setattr(arq_tasks._WorkerTasks, "_run_hpo", task)
+    manager = BackgroundTaskManager()
+    manager.orchestrator = MagicMock(on_source_completed=AsyncMock(), shutdown=AsyncMock())
+    await manager.run_source("HPO")
+    await run_worker()
+    await until(lambda: not manager._followed_jobs and not manager._background)
+    manager.orchestrator.on_source_completed.assert_not_awaited()
+    assert row(test_engine, "HPO")["status"] == "paused"
+
+    await manager.run_source("HPO", resume=True)
+    await run_worker()
+    await until(lambda: manager.orchestrator.on_source_completed.await_count)
+    manager.orchestrator.on_source_completed.assert_awaited_once_with("HPO", success=True)
     assert row(test_engine, "HPO")["status"] == "completed"
     await manager.shutdown()
 

@@ -18,6 +18,17 @@ from app.db.safe_sql import refresh_score_views
 logger = get_logger(__name__)
 
 
+def is_paused(result: Any) -> bool:
+    """True for the result of a run that an admin paused before it was finished."""
+    return isinstance(result, dict) and result.get("status") == "paused"
+
+
+def _refresh_scores() -> None:
+    """Refresh in a session of this thread: a cancelled task closes its own at once."""
+    with get_db_context() as db:
+        refresh_score_views(db)
+
+
 def managed_task(
     source_name: str, refresh_scores: bool = True
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -54,8 +65,11 @@ def managed_task(
                         result = await func(self, db, tracker, resume)
 
                     db.commit()  # Explicit commit on success
+                    if is_paused(result):
+                        logger.sync_info("Source update paused", source_name=source_name)
+                        return result
                     if refresh_scores:
-                        await asyncio.to_thread(refresh_score_views, db)
+                        await asyncio.to_thread(_refresh_scores)
                     logger.sync_info(
                         "Source update completed", source_name=source_name, result=result
                     )

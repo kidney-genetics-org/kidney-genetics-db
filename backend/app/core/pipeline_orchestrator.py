@@ -154,11 +154,11 @@ class PipelineOrchestrator:
         """Run seeding + annotations in the background; kept referenced for shutdown()."""
         self._annotation_task = asyncio.create_task(self._seed_and_annotate())
 
-    async def shutdown(self) -> None:
-        """Cancel the background annotation stage and wait for it to end."""
+    async def shutdown(self, timeout: float) -> None:
+        """Cancel the background annotation stage and wait up to ``timeout`` seconds for its end."""
         if self._annotation_task and not self._annotation_task.done():
             self._annotation_task.cancel()
-            await asyncio.wait([self._annotation_task], timeout=10)
+            await asyncio.wait([self._annotation_task], timeout=timeout)
 
     def on_source_started(self, source_name: str) -> None:
         """Forget an earlier result of a source that runs again (e.g. an admin's retry)."""

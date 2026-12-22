@@ -16,6 +16,7 @@ from redis.exceptions import RedisError
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.task_decorator import is_paused
 
 logger = get_logger(__name__)
 
@@ -29,6 +30,7 @@ class JobOutcome(NamedTuple):
 
     success: bool
     error: str | None = None
+    paused: bool = False
 
 
 async def get_arq_pool() -> ArqRedis:
@@ -137,7 +139,9 @@ async def get_job_outcome(job_id: str) -> JobOutcome | None:
     job = Job(job_id, await get_arq_pool(), _queue_name=settings.ARQ_QUEUE_NAME)
 
     def outcome(result: JobResult) -> JobOutcome:
-        return JobOutcome(result.success, None if result.success else str(result.result))
+        if not result.success:
+            return JobOutcome(False, str(result.result))
+        return JobOutcome(True, paused=is_paused(result.result))
 
     if result := await job.result_info():
         return outcome(result)

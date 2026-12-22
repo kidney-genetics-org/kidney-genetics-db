@@ -91,6 +91,9 @@ async def _run(
     if task is None:
         raise ValueError(f"No background task for source {source_name!r}")
 
+    # A rerun continues the interrupted try instead of repeating it
+    resume = resume or ctx.get("job_try", 1) > 1
+
     keep_alive = asyncio.create_task(_keep_in_progress(ctx))
     limit = asyncio.timeout(timeout)
     try:

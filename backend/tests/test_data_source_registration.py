@@ -10,6 +10,9 @@ from app.models.progress import DataSourceProgress, SourceStatus
 CHECKPOINT = {
     "last_page": 1200,
     "mode": "full",
+    "sort": "date desc",
+    "count": 54321,
+    "retry_pages": [{"sort": "score desc", "count": 54000, "pages": [3, 9]}],
     "query_hash": "abc",
     "updated_at": "2026-01-02T03:04:05+00:00",
     "run_started_at": "2026-01-01T00:00:00+00:00",

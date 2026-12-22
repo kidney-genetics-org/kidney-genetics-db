@@ -20,7 +20,7 @@ from app.core.events import event_bus
 from app.core.exceptions import ResourceConflictError
 from app.core.logging import get_database_logger, get_logger
 from app.core.progress_tracker import progress_event_type
-from app.core.task_decorator import TaskMixin, task_method_name
+from app.core.task_decorator import TaskMixin, is_paused, task_method_name
 from app.models.progress import DataSourceProgress, SourceStatus
 
 if TYPE_CHECKING:
@@ -29,7 +29,10 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 ARQ_POLL_SECONDS = 2.0
-SHUTDOWN_TIMEOUT_SECONDS = 10.0
+# For the whole of shutdown(): with uvicorn's 30 s drain it has to fit the 40 s that
+# docker-compose allows before SIGKILL. The last part is kept for writing queued logs.
+SHUTDOWN_TIMEOUT_SECONDS = 8.0
+LOG_FLUSH_SECONDS = 2.0
 
 
 def _progress_snapshot(source_name: str) -> dict[str, Any] | None:
@@ -265,7 +268,8 @@ class BackgroundTaskManager(TaskMixin):
         try:
             await asyncio.to_thread(_drop_in_process_caches)
         finally:
-            self._notify_orchestrator(source_name, success=outcome.success)
+            if not outcome.paused:  # a paused source is neither done nor failed
+                self._notify_orchestrator(source_name, success=outcome.success)
 
     async def _run_source_in_process(
         self, source_name: str, resume: bool = False, mode: str = "smart"
@@ -340,6 +344,11 @@ class BackgroundTaskManager(TaskMixin):
                     return
 
                 exc = t.exception()
+                if exc is None and is_paused(t.result()):
+                    # Neither done nor failed: the pipeline waits until it has been resumed
+                    logger.sync_info("Task paused", source_name=_source)
+                    return
+
                 success = exc is None
                 logger.sync_info(
                     "Task completed",
@@ -366,19 +375,23 @@ class BackgroundTaskManager(TaskMixin):
             raise
 
     async def shutdown(self) -> None:
-        """Gracefully shutdown all running tasks without blocking the event loop"""
+        """Stop all tasks within SHUTDOWN_TIMEOUT_SECONDS, without blocking the event loop"""
         logger.sync_info("Shutting down background tasks...")
         self._shutdown = True
+        loop = asyncio.get_running_loop()
+        end = loop.time() + SHUTDOWN_TIMEOUT_SECONDS
 
-        if self.orchestrator is not None:
-            await self.orchestrator.shutdown()
+        def time_left() -> float:
+            return max(end - LOG_FLUSH_SECONDS - loop.time(), 0.0)
 
-        # Cancel all running tasks
+        # Cancel everything first, so that all of it stops during the same wait
         tasks = {*self.running_tasks.values(), *self._background}
         for task in tasks:
             task.cancel()
+        if self.orchestrator is not None:
+            await self.orchestrator.shutdown(timeout=time_left())
         if tasks:
-            _, pending = await asyncio.wait(tasks, timeout=SHUTDOWN_TIMEOUT_SECONDS)
+            _, pending = await asyncio.wait(tasks, timeout=time_left())
             if pending:
                 logger.sync_warning("Tasks did not stop in time", count=len(pending))
 
@@ -387,7 +400,7 @@ class BackgroundTaskManager(TaskMixin):
         try:
             await asyncio.wait_for(
                 asyncio.to_thread(self.executor.shutdown, cancel_futures=True),
-                timeout=SHUTDOWN_TIMEOUT_SECONDS,
+                timeout=max(time_left(), 0.1),
             )
         except TimeoutError:
             logger.sync_warning("Executor work still running at shutdown")
@@ -399,7 +412,7 @@ class BackgroundTaskManager(TaskMixin):
 
         logger.sync_info("Background tasks shutdown complete")
         # uvicorn re-raises SIGTERM after this, which skips the atexit flush
-        await asyncio.to_thread(get_database_logger().flush)
+        await asyncio.to_thread(get_database_logger().flush, max(end - loop.time(), 0.1))
 
 
 # Global task manager instance
