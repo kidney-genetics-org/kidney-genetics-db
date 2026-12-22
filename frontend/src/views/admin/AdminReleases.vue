@@ -99,7 +99,7 @@
                   <code class="text-xs">{{ item.version }}</code>
                 </TableCell>
                 <TableCell>
-                  <StatusBadge :status="item.status" />
+                  <StatusBadge v-bind="statusBadge(item)" />
                 </TableCell>
                 <TableCell class="text-right tabular-nums">
                   <span v-if="item.gene_count">{{ item.gene_count.toLocaleString() }}</span>
@@ -221,10 +221,10 @@
               <AlertDescription>
                 <p class="font-medium text-foreground">This action will:</p>
                 <ul class="list-disc list-inside">
-                  <li>Close all current gene temporal ranges</li>
-                  <li>Export genes to JSON file</li>
-                  <li>Calculate SHA256 checksum</li>
-                  <li>Mark release as published</li>
+                  <li>Freeze the current genes in a JSON export; the live genes do not change</li>
+                  <li>Calculate its SHA256 checksum</li>
+                  <li>Mint a DOI, if Zenodo is configured</li>
+                  <li>Mark the release as published</li>
                 </ul>
               </AlertDescription>
             </Alert>
@@ -248,7 +248,7 @@
         <DialogHeader>
           <DialogTitle class="flex items-center gap-2">
             Release {{ selectedRelease?.version }}
-            <StatusBadge v-if="selectedRelease" :status="selectedRelease.status" />
+            <StatusBadge v-if="selectedRelease" v-bind="statusBadge(selectedRelease)" />
           </DialogTitle>
         </DialogHeader>
 
@@ -395,6 +395,7 @@ import { DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -502,11 +503,23 @@ const filteredReleases = computed(() => {
   )
 })
 
-// Row actions by lifecycle: drafts are edited, published or deleted; published ones exported
+const statusBadge = release =>
+  release.status === 'publishing'
+    ? {
+        status: 'in_progress',
+        label: 'Publishing',
+        tooltip:
+          'The export is being created. If this was interrupted, publish again after 30 minutes.'
+      }
+    : { status: release.status }
+
+// Row actions by lifecycle: drafts are edited, published or deleted; published ones exported.
+// An interrupted publish can be repeated; the backend refuses it while one still runs.
 const rowActions = item =>
   [
     item.status === 'draft' && { label: 'Edit', icon: Pencil, run: editRelease },
     item.status === 'draft' && { label: 'Publish', icon: Send, run: confirmPublish },
+    item.status === 'publishing' && { label: 'Publish again', icon: Send, run: confirmPublish },
     item.status === 'draft' && { label: 'Delete', icon: Trash2, run: confirmDelete, danger: true },
     item.status === 'published' && {
       label: 'Download export',
@@ -526,7 +539,7 @@ const loadReleases = async () => {
     updateStats()
   } catch (error) {
     window.logService.error('Failed to load releases:', error)
-    loadError.value = error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
   } finally {
     loading.value = false
   }
@@ -566,9 +579,7 @@ const createRelease = async () => {
     closeCreateDialog()
   } catch (error) {
     window.logService.error('Failed to create release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to create release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to create release: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     creating.value = false
   }
@@ -624,9 +635,7 @@ const updateRelease = async () => {
     closeCreateDialog()
   } catch (error) {
     window.logService.error('Failed to update release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to update release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to update release: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     creating.value = false
   }
@@ -655,9 +664,7 @@ const deleteRelease = async () => {
     deletingRelease.value = null
   } catch (error) {
     window.logService.error('Failed to delete release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to delete release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to delete release: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     deleting.value = false
   }
@@ -687,9 +694,9 @@ const publishRelease = async () => {
     publishingRelease.value = null
   } catch (error) {
     window.logService.error('Failed to publish release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to publish release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to publish release: ${getApiErrorMessage(error)}`, { duration: Infinity })
+    // It is a draft again, or still being published when the answer timed out
+    await loadReleases()
   } finally {
     publishing.value = false
   }
@@ -713,7 +720,7 @@ const downloadExport = async release => {
     toast.success(`Export downloaded: ${release.version}`, { duration: 5000 })
   } catch (error) {
     window.logService.error('Failed to download export:', error)
-    toast.error('Failed to download export', { duration: Infinity })
+    toast.error(`Failed to download export: ${getApiErrorMessage(error)}`, { duration: Infinity })
   }
 }
 

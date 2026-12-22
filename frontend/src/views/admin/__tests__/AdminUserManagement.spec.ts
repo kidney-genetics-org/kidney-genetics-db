@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
+import { toast } from 'vue-sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import AdminUserManagement from '@/views/admin/AdminUserManagement.vue'
 
@@ -127,6 +128,21 @@ describe('AdminUserManagement status toggle (#317)', () => {
     await flushPromises()
     expect(store.updateUser).toHaveBeenCalledTimes(1)
     expect(store.updateUser).toHaveBeenCalledWith(3, { is_active: false })
+  })
+
+  it('says why the server refused the change', async () => {
+    store.updateUser.mockRejectedValueOnce({
+      response: { status: 409, data: { error: { detail: 'The last admin must stay active' } } },
+      message: 'Request failed with status code 409'
+    })
+    await mountView()
+    rowButtons('curator1')[1].click()
+    await flushPromises()
+    button('Deactivate').click()
+    await flushPromises()
+    expect(vi.mocked(toast.error).mock.calls[0]![0]).toBe(
+      'Failed to update user status: The last admin must stay active'
+    )
   })
 })
 

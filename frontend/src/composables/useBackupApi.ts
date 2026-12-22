@@ -7,6 +7,8 @@ import { ref } from 'vue'
 import type { Ref } from 'vue'
 import type { AxiosRequestConfig } from 'axios'
 import apiClient from '@/api/client'
+import { downloadBlob } from '@/api/admin/download'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 /** Backup creation options */
 interface BackupCreateOptions {
@@ -14,13 +16,20 @@ interface BackupCreateOptions {
   includeLogs?: boolean
   includeCache?: boolean
   compressionLevel?: number
-  parallelJobs?: number
 }
 
 /** Restore options */
 interface RestoreOptions {
   createSafetyBackup?: boolean
   runAnalyze?: boolean
+}
+
+/** Result of a restore; the later fields are absent in answers of an older backend */
+interface RestoreResult {
+  success: boolean
+  safety_backup_id?: number | null
+  /** The backup has an older schema: restart the backend to upgrade it */
+  migration_required?: boolean
 }
 
 /** Backup list filter params */
@@ -46,7 +55,7 @@ export interface BackupApiReturn {
   loadStats: () => Promise<unknown>
   loadBackups: (_params?: BackupListParams) => Promise<unknown>
   createBackup: (_backupData: BackupCreateOptions) => Promise<unknown>
-  restoreBackup: (_backupId: number, _restoreOptions: RestoreOptions) => Promise<unknown>
+  restoreBackup: (_backupId: number, _restoreOptions: RestoreOptions) => Promise<RestoreResult>
   downloadBackup: (_backup: BackupRecord) => Promise<boolean>
   deleteBackup: (_backupId: number) => Promise<unknown>
   cleanupOldBackups: () => Promise<unknown>
@@ -59,14 +68,16 @@ export function useBackupApi(): BackupApiReturn {
   /**
    * Generic API request handler with auth
    */
-  const apiRequest = async (url: string, options: AxiosRequestConfig = {}): Promise<unknown> => {
+  const apiRequest = async <T = unknown>(
+    url: string,
+    options: AxiosRequestConfig = {}
+  ): Promise<T> => {
     try {
       // Shared client: configured base URL, current token, refresh-and-retry on 401
-      const response = await apiClient.request({ url, ...options })
+      const response = await apiClient.request<T>({ url, ...options })
       return response.data
     } catch (err: unknown) {
-      const detail = (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
-      const msg = detail ?? (err instanceof Error ? err.message : String(err))
+      const msg = getApiErrorMessage(err)
       error.value = msg
       throw new Error(msg, { cause: err })
     }
@@ -119,8 +130,7 @@ export function useBackupApi(): BackupApiReturn {
           description: backupData.description ?? '',
           include_logs: backupData.includeLogs ?? false,
           include_cache: backupData.includeCache ?? false,
-          compression_level: backupData.compressionLevel ?? 6,
-          parallel_jobs: backupData.parallelJobs ?? 2
+          compression_level: backupData.compressionLevel ?? 6
         }
       })
     } finally {
@@ -134,11 +144,11 @@ export function useBackupApi(): BackupApiReturn {
   const restoreBackup = async (
     backupId: number,
     restoreOptions: RestoreOptions
-  ): Promise<unknown> => {
+  ): Promise<RestoreResult> => {
     loading.value = true
     error.value = null
     try {
-      return await apiRequest(`/api/admin/backups/restore/${backupId}`, {
+      return await apiRequest<RestoreResult>(`/api/admin/backups/restore/${backupId}`, {
         method: 'POST',
         data: {
           create_safety_backup: restoreOptions.createSafetyBackup ?? true,
@@ -157,11 +167,7 @@ export function useBackupApi(): BackupApiReturn {
     loading.value = true
     error.value = null
     try {
-      const response = await apiClient
-        .get<Blob>(`/api/admin/backups/${backup.id}/download`, { responseType: 'blob' })
-        .catch(() => {
-          throw new Error('Failed to download backup')
-        })
+      const response = await downloadBlob(`/api/admin/backups/${backup.id}/download`)
 
       const url = URL.createObjectURL(response.data)
       const a = document.createElement('a')

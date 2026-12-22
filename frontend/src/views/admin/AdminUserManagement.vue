@@ -8,10 +8,11 @@ import { formatDateTime } from '@/utils/formatDate'
 import { ref, computed, onMounted, h } from 'vue'
 import { useTable } from '@tanstack/vue-table'
 import { useAuthStore } from '@/stores/auth'
-import { extractReviewApiError, reviewsApi } from '@/api/reviews'
+import { reviewsApi } from '@/api/reviews'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import {
   Check,
   CircleCheck,
@@ -269,7 +270,7 @@ const loadUsers = async () => {
     users.value = data
   } catch (error) {
     window.logService.error('Failed to load users:', error)
-    loadError.value = error.response?.data?.detail || error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
 
     // Check if it's an authentication error
     if (error.response?.status === 401) {
@@ -323,7 +324,9 @@ const toggleUserStatus = async user => {
     })
   } catch (error) {
     window.logService.error('Failed to toggle user status:', error)
-    toast.error('Failed to update user status', { duration: Infinity })
+    toast.error(`Failed to update user status: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   }
 }
 
@@ -347,7 +350,7 @@ const deleteUser = async () => {
     deletingUser.value = null
   } catch (error) {
     window.logService.error('Failed to delete user:', error)
-    toast.error('Failed to delete user', { duration: Infinity })
+    toast.error(`Failed to delete user: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     deleting.value = false
   }
@@ -396,7 +399,7 @@ const saveUser = async () => {
     closeDialog()
   } catch (error) {
     window.logService.error('Failed to save user:', error)
-    toast.error(error.response?.data?.detail || 'Failed to save user', { duration: Infinity })
+    toast.error(`Failed to save user: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     saving.value = false
   }
@@ -476,7 +479,7 @@ const submitProvisionGeneCurator = async () => {
   try {
     gcResult.value = await reviewsApi.provisionGeneCurator(gcUser.value.id, gcRole.value, true)
   } catch (error) {
-    gcError.value = extractReviewApiError(error, 'Could not assign Gene Curator account.')
+    gcError.value = getApiErrorMessage(error, 'Could not assign Gene Curator account.')
   } finally {
     gcProvisioning.value = false
   }

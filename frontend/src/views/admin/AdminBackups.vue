@@ -264,6 +264,7 @@ import {
   Trash2
 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
@@ -413,21 +414,42 @@ const loadBackups = async () => {
     totalBackups.value = data.total || 0
   } catch (error) {
     window.logService.error('Failed to load backups:', error)
-    listError.value = error.message || 'Request failed'
+    listError.value = getApiErrorMessage(error)
   } finally {
     listLoading.value = false
   }
 }
 
+const refresh = () => Promise.all([loadBackups(), loadStats()])
+
+const reportFailure = (action, error) => {
+  window.logService.error(`Failed to ${action}:`, error)
+  toast.error(`Failed to ${action}: ${getApiErrorMessage(error)}`, { duration: Infinity })
+}
+
+// Backups and restores can outlast the proxy's timeout and then finish without an answer
+const reportLongFailure = (action, error) => {
+  const { cause } = error
+  if (cause?.isAxiosError && (!cause.response || cause.response.status === 504)) {
+    window.logService.error(`No answer to ${action}:`, error)
+    toast.warning(
+      `No answer from the server: it may still ${action}. Check the backup list and the system logs before you try again.`,
+      { duration: Infinity }
+    )
+  } else {
+    reportFailure(action, error)
+  }
+}
+
 const handleCreateBackup = async formData => {
   try {
-    await apiCreateBackup(formData)
-    window.logService.info('Backup created successfully')
+    const result = await apiCreateBackup(formData)
+    toast.success(`Backup ${result.filename} created`, { duration: 5000 })
     dialogs.value.create = false
-    await Promise.all([loadBackups(), loadStats()])
   } catch (error) {
-    window.logService.error('Failed to create backup:', error)
+    reportLongFailure('create the backup', error)
   }
+  await refresh()
 }
 
 const showRestoreDialog = backup => {
@@ -437,21 +459,30 @@ const showRestoreDialog = backup => {
 
 const handleRestoreBackup = async options => {
   try {
-    await apiRestoreBackup(selectedBackup.value.id, options)
-    window.logService.info('Database restored successfully')
+    const result = await apiRestoreBackup(selectedBackup.value.id, options)
+    const restored = `Database restored from ${selectedBackup.value.filename}`
+    if (result.migration_required) {
+      toast.warning(
+        `${restored}. Its schema is older than the application: restart the backend to upgrade it.`,
+        { duration: Infinity }
+      )
+    } else {
+      toast.success(restored, { duration: 5000 })
+    }
     dialogs.value.restore = false
-    await Promise.all([loadBackups(), loadStats()])
   } catch (error) {
-    window.logService.error('Failed to restore backup:', error)
+    reportLongFailure('restore the backup', error)
   }
+  // Also after a failure: the safety backup is listed by then
+  await refresh()
 }
 
 const handleDownloadBackup = async backup => {
   try {
     await apiDownloadBackup(backup)
-    window.logService.info('Backup downloaded successfully')
+    toast.success(`Downloaded ${backup.filename}`, { duration: 5000 })
   } catch (error) {
-    window.logService.error('Failed to download backup:', error)
+    reportFailure('download the backup', error)
   }
 }
 
@@ -468,11 +499,11 @@ const showDeleteDialog = backup => {
 const handleDeleteBackup = async () => {
   try {
     await apiDeleteBackup(selectedBackup.value.id)
-    window.logService.info('Backup deleted successfully')
+    toast.success(`Backup ${selectedBackup.value.filename} deleted`, { duration: 5000 })
     dialogs.value.delete = false
-    await Promise.all([loadBackups(), loadStats()])
+    await refresh()
   } catch (error) {
-    window.logService.error('Failed to delete backup:', error)
+    reportFailure('delete the backup', error)
   }
 }
 
@@ -481,10 +512,9 @@ const handleCleanupOldBackups = async () => {
   try {
     const result = await apiCleanupOldBackups()
     toast.success(`Deleted ${result.deleted_count || 0} expired backup(s)`, { duration: 5000 })
-    await Promise.all([loadBackups(), loadStats()])
+    await refresh()
   } catch (error) {
-    window.logService.error('Failed to cleanup old backups:', error)
-    toast.error('Failed to delete expired backups', { duration: Infinity })
+    reportFailure('delete expired backups', error)
   } finally {
     cleanupLoading.value = false
   }

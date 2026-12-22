@@ -163,6 +163,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { RouterLink } from 'vue-router'
 import {
   volunteerApplicationsApi,
@@ -241,8 +242,8 @@ async function load() {
     const res = await volunteerApplicationsApi.list({ status: filter.value })
     applications.value = res.data
     pendingCount.value = res.meta.pending_count
-  } catch {
-    error.value = 'Could not load the applications.'
+  } catch (err) {
+    error.value = getApiErrorMessage(err)
   } finally {
     loading.value = false
   }
@@ -274,8 +275,8 @@ async function confirm() {
       showInvite.value = true
     }
     await load()
-  } catch {
-    decideError.value = 'Could not save the decision (it may already be decided).'
+  } catch (err) {
+    decideError.value = getApiErrorMessage(err, 'Could not save the decision.')
   } finally {
     deciding.value = false
   }
