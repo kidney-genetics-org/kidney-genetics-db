@@ -391,13 +391,20 @@ class CacheMonitoringService:
             memory_entries = overall_stats.get("memory_entries", 0)
             max_memory_size = settings.CACHE_MAX_MEMORY_SIZE
 
-            utilization_percent = (
-                (memory_entries / max_memory_size * 100) if max_memory_size > 0 else 0
+            memory_mb = overall_stats.get("memory_size", 0) / (1024 * 1024)
+            max_memory_mb = settings.CACHE_MAX_MEMORY_MB
+
+            # Whichever limit is closer evicts first
+            utilization_percent = 100 * max(
+                memory_entries / max_memory_size if max_memory_size > 0 else 0,
+                memory_mb / max_memory_mb if max_memory_mb > 0 else 0,
             )
 
             return {
                 "current_entries": memory_entries,
                 "max_entries": max_memory_size,
+                "current_mb": round(memory_mb, 2),
+                "max_mb": max_memory_mb,
                 "utilization_percent": round(utilization_percent, 2),
                 "status": (
                     "high"
@@ -490,52 +497,16 @@ class CacheMonitoringService:
         return results
 
     async def clear_all_caches(self) -> dict[str, Any]:
-        """
-        Clear all data source caches.
-
-        Returns:
-            Dictionary with clearing results for each source
-        """
-        logger.sync_info("Starting cache clearing for all data sources...")
-
-        results: dict[str, Any] = {
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "sources": {},
-            "total_entries_cleared": 0,
-            "errors": [],
+        """Clear every cache namespace in memory and database. Raises if the database fails."""
+        started_at = datetime.now(timezone.utc).isoformat()
+        cleared = await self.cache_service.clear()
+        return {
+            "started_at": started_at,
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+            **cleared,
+            # Nearly every memory entry is a copy of a database entry
+            "total_entries_cleared": max(cleared.values()),
         }
-
-        # Clear caches for all sources
-        for source_name, client in self.data_source_clients.items():
-            try:
-                if hasattr(client, "clear_cache"):
-                    entries_cleared = await client.clear_cache()
-                    results["sources"][source_name] = {
-                        "status": "success",
-                        "entries_cleared": entries_cleared,
-                    }
-                    results["total_entries_cleared"] += entries_cleared
-                else:
-                    results["sources"][source_name] = {
-                        "status": "skipped",
-                        "reason": "No clear_cache method available",
-                    }
-            except Exception as e:
-                logger.sync_error("Error clearing cache", source_name=source_name, error=str(e))
-                results["sources"][source_name] = {
-                    "status": "error",
-                    "error": str(e),
-                    "entries_cleared": 0,
-                }
-                results["errors"].append(f"{source_name}: {e}")
-
-        results["completed_at"] = datetime.now(timezone.utc).isoformat()
-
-        logger.sync_info(
-            "Cache clearing completed", total_entries_cleared=results["total_entries_cleared"]
-        )
-
-        return results
 
 
 def get_monitoring_service(
