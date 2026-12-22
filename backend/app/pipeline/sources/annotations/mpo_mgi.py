@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.models.gene import Gene
+from app.models.gene_annotation import GeneAnnotation
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
 
 logger = get_logger(__name__)
@@ -30,7 +31,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
 
     source_name = "mpo_mgi"
     display_name = "MPO/MGI Mouse Phenotypes"
-    version = "1.0"  # Our implementation version
+    version = "1.1"  # Our implementation version
 
     # Cache configuration
     cache_ttl_days = 90
@@ -195,7 +196,9 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
     ) -> dict[str, Any] | None:
         """
         Query MouseMine for mouse orthologs with zygosity-specific kidney phenotypes.
-        Uses the _Genotype_Phenotype template to get real zygosity data.
+
+        Same exact mouse-symbol query as the bulk path; the _Genotype_Phenotype template only
+        offers CONTAINS, which gives Pkd1 the genotypes of Pkd1l1.
 
         Args:
             human_gene_symbol: Human gene symbol to search
@@ -218,119 +221,49 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
             if not mouse_symbols:
                 return self._create_empty_zygosity_result(human_gene_symbol, mpo_terms)
 
-            # Use the first mouse ortholog symbol to query genotype/phenotype data
-            mouse_symbol = mouse_symbols[0]
-
-            await self.apply_rate_limit()
-            client = await self.get_http_client()
-
-            # Query the _Genotype_Phenotype template for zygosity-specific phenotypes
-            logger.sync_debug(f"Querying MouseMine for zygosity phenotypes of {mouse_symbol}")
-            url = f"{self.mousemine_url}/template/results"
-            params = {
-                "name": "_Genotype_Phenotype",
-                "constraint1": "OntologyAnnotation.subject.symbol",
-                "op1": "CONTAINS",
-                "value1": mouse_symbol,
-                "format": "json",
-                "size": "10000",  # Get all genotype phenotypes
-            }
-
-            response = await client.get(url, params=params, timeout=30.0)
-
-            if response.status_code != 200:
-                logger.sync_warning(
-                    f"Genotype phenotype query failed for {mouse_symbol}: {response.status_code}"
-                )
-                return None
-
-            data = response.json()
-            results = data.get("results", [])
-
-            if not results:
-                return self._create_empty_zygosity_result(human_gene_symbol, mpo_terms)
-
-            # Process results by zygosity
-            # Column indices: 0=primaryId, 1=symbol, 2=background, 3=zygosity, 4=mpo_id, 5=mpo_name
-            zygosity_data: dict[str, list[dict[str, Any]]] = {
-                "hm": [],  # homozygous
-                "ht": [],  # heterozygous
-                "cn": [],  # conditional
-                "other": [],  # other zygosity types
-            }
-
-            for row in results:
-                if len(row) >= 6:
-                    zygosity = row[3]  # Zygosity column
-                    mpo_id = row[4]  # MPO term ID
-                    mpo_name = row[5]  # MPO term name
-
-                    if mpo_id and mpo_name:
-                        phenotype_entry = {"term": mpo_id, "name": mpo_name}
-
-                        if zygosity == "hm":
-                            zygosity_data["hm"].append(phenotype_entry)
-                        elif zygosity == "ht":
-                            zygosity_data["ht"].append(phenotype_entry)
-                        elif zygosity == "cn":
-                            zygosity_data["cn"].append(phenotype_entry)
-                        else:
-                            zygosity_data["other"].append(phenotype_entry)
-
-            # Filter by kidney-related MPO terms and create analysis
-            hm_kidney_phenotypes = [p for p in zygosity_data["hm"] if p["term"] in mpo_terms]
-            ht_kidney_phenotypes = [p for p in zygosity_data["ht"] if p["term"] in mpo_terms]
-            cn_kidney_phenotypes = [p for p in zygosity_data["cn"] if p["term"] in mpo_terms]
-
-            # Remove duplicates while preserving order
-            hm_kidney_phenotypes = list({p["term"]: p for p in hm_kidney_phenotypes}.values())
-            ht_kidney_phenotypes = list({p["term"]: p for p in ht_kidney_phenotypes}.values())
-            cn_kidney_phenotypes = list({p["term"]: p for p in cn_kidney_phenotypes}.values())
-
-            # Create summary in R-compatible format (matching original R implementation)
-            hm_result = "true" if hm_kidney_phenotypes else "false"
-            ht_result = "true" if ht_kidney_phenotypes else "false"
-            summary = f"hm ({hm_result}); ht ({ht_result})"
-
-            # Build complete result - include all zygosity types in total
-            all_kidney_phenotypes = (
-                hm_kidney_phenotypes + ht_kidney_phenotypes + cn_kidney_phenotypes
+            zygosity = await self._bulk_query_zygosity(
+                {human_gene_symbol: mouse_symbols}, mpo_terms
             )
-            # Remove duplicates from combined list
-            all_kidney_phenotypes = list({p["term"]: p for p in all_kidney_phenotypes}.values())
+            if human_gene_symbol not in zygosity:
+                return None  # query failed
 
-            return {
-                "gene_symbol": human_gene_symbol,
-                "has_kidney_phenotype": len(all_kidney_phenotypes) > 0,
-                "mouse_orthologs": mouse_symbols,
-                "phenotypes": all_kidney_phenotypes,
-                "phenotype_count": len(all_kidney_phenotypes),
-                "mpo_terms_searched": len(mpo_terms),
-                "zygosity_analysis": {
-                    "homozygous": {
-                        "has_kidney_phenotype": len(hm_kidney_phenotypes) > 0,
-                        "phenotype_count": len(hm_kidney_phenotypes),
-                        "phenotypes": hm_kidney_phenotypes,
-                    },
-                    "heterozygous": {
-                        "has_kidney_phenotype": len(ht_kidney_phenotypes) > 0,
-                        "phenotype_count": len(ht_kidney_phenotypes),
-                        "phenotypes": ht_kidney_phenotypes,
-                    },
-                    "conditional": {
-                        "has_kidney_phenotype": len(cn_kidney_phenotypes) > 0,
-                        "phenotype_count": len(cn_kidney_phenotypes),
-                        "phenotypes": cn_kidney_phenotypes,
-                    },
-                    "summary": summary,
-                },
-            }
+            return self._build_annotation(
+                human_gene_symbol, base_result, zygosity[human_gene_symbol], mpo_terms
+            )
 
         except Exception as e:
             logger.sync_error(
                 f"Error querying MouseMine zygosity phenotypes for {human_gene_symbol}: {str(e)}"
             )
             return None
+
+    @staticmethod
+    def _build_annotation(
+        human_gene_symbol: str,
+        gene_pheno: dict[str, Any],
+        zyg: dict[str, Any],
+        mpo_terms: set[str],
+    ) -> dict[str, Any]:
+        """Combine a gene's phenotype and zygosity results into the stored payload."""
+        # Use zygosity phenotypes for has_kidney_phenotype and counts
+        # when zygosity data is available (more detailed)
+        kidney_phenotypes = list(
+            {
+                p["term"]: p
+                for cat in ["homozygous", "heterozygous", "conditional"]
+                for p in zyg[cat]["phenotypes"]
+            }.values()
+        ) or gene_pheno.get("phenotypes", [])
+
+        return {
+            "gene_symbol": human_gene_symbol,
+            "has_kidney_phenotype": len(kidney_phenotypes) > 0,
+            "mouse_orthologs": gene_pheno.get("mouse_orthologs", []),
+            "phenotypes": kidney_phenotypes,
+            "phenotype_count": len(kidney_phenotypes),
+            "mpo_terms_searched": len(mpo_terms),
+            "zygosity_analysis": zyg,
+        }
 
     def _create_empty_zygosity_result(
         self, human_gene_symbol: str, mpo_terms: set[str]
@@ -363,6 +296,40 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
             },
         }
 
+    # ── Attribution of LOOKUP rows ──────────────────────────────────────
+
+    def _known_identifiers(self, symbols: list[str]) -> dict[str, set[str]]:
+        """Each symbol's HGNC ID plus, from its HGNC annotation, NCBI ID and previous symbols."""
+        rows = (
+            self.session.query(Gene.approved_symbol, Gene.hgnc_id, GeneAnnotation.annotations)
+            .outerjoin(
+                GeneAnnotation,
+                (GeneAnnotation.gene_id == Gene.id) & (GeneAnnotation.source == "hgnc"),
+            )
+            .filter(Gene.approved_symbol.in_(symbols))
+            .all()
+        )
+        self._release_transaction()  # a network await follows
+        known: dict[str, set[str]] = {symbol: {symbol} for symbol in symbols}
+        for symbol, hgnc_id, hgnc in rows:
+            hgnc = hgnc or {}
+            ids = [hgnc_id, hgnc.get("ncbi_gene_id"), *(hgnc.get("prev_symbol") or [])]
+            known[symbol].update(str(i) for i in ids if i)
+        return known
+
+    @staticmethod
+    def _row_belongs_to(row_id: Any, row_symbol: Any, known: set[str]) -> bool | None:
+        """Whether a LOOKUP row is this gene; None when the identifiers cannot tell.
+
+        LOOKUP also matches synonyms, so "PKD1" returns PRKD1's rows, while a gene MouseMine
+        lists under an older name comes back only under that name.
+        """
+        row_id = str(row_id or "")
+        for is_kind in (lambda i: i.startswith("HGNC:"), str.isdigit):  # HGNC or NCBI gene ID
+            if is_kind(row_id) and any(is_kind(i) for i in known):
+                return row_id in known
+        return True if row_symbol in known else None
+
     # ── Bulk query methods ──────────────────────────────────────────────
 
     # Maximum genes per bulk LOOKUP query (keeps URL under safe limits)
@@ -389,8 +356,9 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
         gene_mouse_symbols: dict[str, set[str]] = {}
         gene_all_pheno: dict[str, dict[str, str]] = {}
         gene_kidney_pheno: dict[str, dict[str, str]] = {}
-        failed: set[str] = set()  # symbols of failed chunks: unknown, not "no phenotype"
+        failed: set[str] = set()  # failed chunk or unclear match: unknown, not "no phenotype"
 
+        all_symbols = set(gene_symbols)
         for chunk_start in range(0, len(gene_symbols), self.BULK_CHUNK_SIZE):
             chunk = gene_symbols[chunk_start : chunk_start + self.BULK_CHUNK_SIZE]
             csv_value = ",".join(chunk)
@@ -424,25 +392,40 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
 
                 # Columns: [human_id, human_symbol, human_organism,
                 #            mouse_id, mouse_symbol, mouse_organism, mpo_id, mpo_name]
+                by_human: dict[tuple[Any, str], list[list[Any]]] = {}
                 for row in results:
-                    if len(row) < 8:
+                    if len(row) >= 8:
+                        by_human.setdefault((row[0], row[1]), []).append(row)
+
+                # Rows under another requested symbol are that gene's, returned by its own chunk
+                requested = set(chunk)
+                rowless = requested - {symbol for _, symbol in by_human}
+                foreign = [human for human in by_human if human[1] not in all_symbols]
+                owner = {human: human[1] for human in by_human if human[1] in requested}
+                if rowless and foreign:
+                    known = self._known_identifiers(sorted(rowless))
+                    for sym in rowless:
+                        verdicts = {h: self._row_belongs_to(*h, known[sym]) for h in foreign}
+                        own = [human for human, verdict in verdicts.items() if verdict]
+                        owner.update(dict.fromkeys(own, sym))
+                        if not own and None in verdicts.values():
+                            failed.add(sym)  # maybe its rows: unknown, not "no phenotype"
+
+                for human, rows in by_human.items():
+                    if human not in owner:
                         continue
-                    human_sym = row[1]  # human gene symbol from result
-                    mouse_sym = row[4]
-                    mpo_id = row[6]
-                    mpo_name = row[7]
-
-                    if human_sym not in gene_mouse_symbols:
-                        gene_mouse_symbols[human_sym] = set()
-                        gene_all_pheno[human_sym] = {}
-                        gene_kidney_pheno[human_sym] = {}
-
-                    if mouse_sym:
-                        gene_mouse_symbols[human_sym].add(mouse_sym)
-                    if mpo_id and mpo_name:
-                        gene_all_pheno[human_sym][mpo_id] = mpo_name
-                        if mpo_id in mpo_terms:
-                            gene_kidney_pheno[human_sym][mpo_id] = mpo_name
+                    human_sym = owner[human]
+                    mouse_syms = gene_mouse_symbols.setdefault(human_sym, set())
+                    all_pheno = gene_all_pheno.setdefault(human_sym, {})
+                    kidney_pheno = gene_kidney_pheno.setdefault(human_sym, {})
+                    for row in rows:
+                        mouse_sym, mpo_id, mpo_name = row[4], row[6], row[7]
+                        if mouse_sym:
+                            mouse_syms.add(mouse_sym)
+                        if mpo_id and mpo_name:
+                            all_pheno[mpo_id] = mpo_name
+                            if mpo_id in mpo_terms:
+                                kidney_pheno[mpo_id] = mpo_name
 
             except Exception as e:
                 logger.sync_error(f"Bulk HGene_MPhenotype error (chunk {chunk_start}): {e}")
@@ -638,6 +621,19 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
             data = response.json()
             results = data.get("results", [])
 
+            exact = [row for row in results if len(row) >= 8 and row[1] == human_gene_symbol]
+            if results and not exact:
+                known = self._known_identifiers([human_gene_symbol])[human_gene_symbol]
+                verdicts = [self._row_belongs_to(row[0], row[1], known) for row in results]
+                exact = [row for row, own in zip(results, verdicts, strict=True) if own]
+                if not exact and None in verdicts:
+                    logger.sync_warning(
+                        f"MouseMine returned only other symbols for {human_gene_symbol}",
+                        symbols=sorted({str(row[1]) for row in results}),
+                    )
+                    return None  # cannot tell whose rows these are: store nothing
+            results = exact
+
             if not results:
                 # No mouse ortholog or no phenotypes
                 return {
@@ -679,7 +675,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
 
             return {
                 "has_kidney_phenotype": len(kidney_phenotypes) > 0,
-                "mouse_orthologs": list(mouse_symbols),
+                "mouse_orthologs": sorted(mouse_symbols),
                 "phenotypes": kidney_phenotype_list,
                 "phenotype_count": len(kidney_phenotypes),
                 "total_phenotypes": len(all_phenotypes),
@@ -713,6 +709,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
             result = await self.query_mousemine_zygosity_phenotypes(gene.approved_symbol, mpo_terms)
 
             if result is None:
+                self._mark_failed(gene)
                 return None  # query failed: never store it as "no kidney phenotype"
 
             # Add metadata to result
@@ -726,6 +723,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
             logger.sync_error(
                 f"Error fetching MPO/MGI annotation for {gene.approved_symbol}: {str(e)}"
             )
+            self._mark_failed(gene)
             return None
 
     async def fetch_batch(self, genes: list[Gene]) -> dict[int, dict[str, Any]]:
@@ -801,34 +799,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
                     "summary": "hm (false); ht (false)",
                 }
 
-            # Combine into the full result structure
-            # Use zygosity phenotypes for has_kidney_phenotype and counts
-            # when zygosity data is available (more detailed)
-            all_kidney = list(
-                {
-                    p["term"]: p
-                    for cat in ["homozygous", "heterozygous", "conditional"]
-                    for p in zyg[cat]["phenotypes"]
-                }.values()
-            )
-
-            # Prefer zygosity-derived phenotypes if available, else use pheno_map
-            if all_kidney or not gene_pheno.get("has_kidney_phenotype"):
-                kidney_phenotypes = all_kidney
-                has_kidney = len(all_kidney) > 0
-            else:
-                kidney_phenotypes = gene_pheno.get("phenotypes", [])
-                has_kidney = gene_pheno.get("has_kidney_phenotype", False)
-
-            results[gene.id] = {
-                "gene_symbol": sym,
-                "has_kidney_phenotype": has_kidney,
-                "mouse_orthologs": gene_pheno.get("mouse_orthologs", []),
-                "phenotypes": kidney_phenotypes,
-                "phenotype_count": len(kidney_phenotypes),
-                "mpo_terms_searched": len(mpo_terms),
-                "zygosity_analysis": zyg,
-            }
+            results[gene.id] = self._build_annotation(sym, gene_pheno, zyg, mpo_terms)
 
         # Step 4: Fallback — per-gene query for any genes not in bulk results
         missing_genes = [g for g in genes if g.id not in results]
@@ -854,6 +825,7 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
         Returns:
             True if successful, False otherwise
         """
+        self.failed_gene_ids = self.failed_gene_ids - {gene.id}
         try:
             self._release_transaction()
             annotation_data = await self.fetch_annotation(gene)
@@ -873,25 +845,5 @@ class MPOMGIAnnotationSource(BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Failed to update MPO/MGI for {gene.approved_symbol}: {str(e)}")
+            self._mark_failed(gene)
             return False
-
-    def validate_annotation(self, annotation_data: dict[str, Any]) -> bool:
-        """Validate that annotation data has required fields"""
-        required_fields = [
-            "has_kidney_phenotype",
-            "mouse_orthologs",
-            "phenotypes",
-            "phenotype_count",
-        ]
-        return all(field in annotation_data for field in required_fields)
-
-    def get_summary_fields(self) -> dict[str, str]:
-        """
-        Get fields to include in materialized view.
-        Returns mapping of JSONB paths to column names.
-        """
-        return {
-            "has_mouse_kidney_phenotype": "(annotations->>'has_kidney_phenotype')::BOOLEAN",
-            "mouse_phenotype_count": "(annotations->>'phenotype_count')::INTEGER",
-            "mouse_orthologs": "annotations->'mouse_orthologs'",
-        }

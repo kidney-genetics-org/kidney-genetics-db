@@ -339,11 +339,16 @@ async def test_fetch_batch_fallback_for_missing_genes(source):
     with patch.object(
         source, "_bulk_query_phenotypes", new_callable=AsyncMock, return_value=pheno_map
     ):
-        with patch.object(source, "_bulk_query_zygosity", new_callable=AsyncMock, return_value={}):
+        with (
+            patch.object(source, "_bulk_query_zygosity", new_callable=AsyncMock, return_value={}),
+            patch.object(
+                source, "fetch_annotation", new_callable=AsyncMock, return_value={"per": "gene"}
+            ),
+        ):
             results = await source.fetch_batch(genes)
 
     # Both genes should be in results
-    assert 1 in results
+    assert results[1] == {"per": "gene"}
     assert 2 in results
 
 
