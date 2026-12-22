@@ -366,10 +366,6 @@ export function diseaseUrl(diseaseId: string): string {
     : `https://monarchinitiative.org/${diseaseId}`
 }
 
-export function pubmedUrl(pmid: string): string {
-  return `https://pubmed.ncbi.nlm.nih.gov/${pmid.replace(/^PMID:/, '')}/`
-}
-
 /** Only http(s) links are rendered as anchors (the API enforces the same) */
 export const isHttpUrl = (url: string | null | undefined): url is string =>
   !!url && /^https?:\/\/\S+$/.test(url)

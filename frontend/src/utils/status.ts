@@ -46,6 +46,7 @@ export const STATUS: Record<string, StatusConfig> = {
   success: s('success', 'Success', CircleCheck),
   ok: s('success', 'OK', CircleCheck),
   healthy: s('success', 'Healthy', CircleCheck),
+  restored: s('success', 'Restored', CircleCheck),
   published: s('success', 'Published', Globe),
   approved: s('success', 'Approved', CircleCheck),
   active: s('success', 'Active', CircleCheck),

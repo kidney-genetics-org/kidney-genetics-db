@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
-import { useForm, type TypedSchema } from 'vee-validate'
+import { useForm } from 'vee-validate'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
@@ -78,17 +78,8 @@ const ratio = z.preprocess(
     .refine(v => !v?.trim() || Number(v) > 0, 'Must be greater than 0')
 ) as NumberField
 
-/**
- * @vee-validate/zod 4.15 runs Zod 3 schemas, but its typings import from `zod`, which is Zod 4
- * here. Bridge the types at this one call; the form is then typed from the schema itself.
- */
-const typedSchema = <S extends z.ZodTypeAny>(zodSchema: S) =>
-  toTypedSchema(
-    zodSchema as unknown as Parameters<typeof toTypedSchema>[0]
-  ) as unknown as TypedSchema<Partial<z.input<S>>, z.output<S>>
-
 // Mirrors backend validation; the API stays authoritative
-const schema = typedSchema(
+const schema = toTypedSchema(
   z
     .object({
       gene_symbol: z.string().trim().min(1, 'Gene symbol is required'),
