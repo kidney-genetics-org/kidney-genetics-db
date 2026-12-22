@@ -152,6 +152,36 @@ describe('refresh on page load', () => {
     expect(store.accessToken).toBe('from-login')
   })
 
+  it('keeps a user who signs in while the page-load refresh is failing', async () => {
+    refreshResults = [502, 429, 429]
+    const store = useAuthStore()
+    const init = store.initialize()
+    await vi.advanceTimersByTimeAsync(500)
+    store.accessToken = 'fresh'
+    store.user = reviewer as never
+    await vi.advanceTimersByTimeAsync(0) // no more waiting: a guarded route opens at once
+    await init
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(refreshCalls).toBe(1)
+    expect(store.isAuthenticated).toBe(true)
+  })
+
+  it('keeps a user who signs in while the last refresh is in flight', async () => {
+    refreshResults = [502, 429, 429]
+    const store = useAuthStore()
+    apiClient.defaults.adapter = axios.defaults.adapter = async config => {
+      if (refreshCalls === 2) {
+        store.accessToken = 'from-login'
+        store.user = reviewer as never
+      }
+      return adapter(config)
+    }
+    void store.initialize()
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(refreshCalls).toBe(3)
+    expect(store.user).toEqual(reviewer)
+  })
+
   it.each([401, 403])('forgets the stored user on %s without retrying', async status => {
     refreshResults = [status]
     const store = useAuthStore()
@@ -160,5 +190,71 @@ describe('refresh on page load', () => {
     expect(refreshCalls).toBe(1)
     expect(store.user).toBeNull()
     expect(localStorage.getItem('user')).toBeNull()
+  })
+})
+
+describe('announcing a sign-out', () => {
+  const signedOut = vi.fn()
+
+  beforeEach(() => {
+    signedOut.mockReset()
+    window.addEventListener('auth:signed-out', signedOut)
+    window.sessionStorage.setItem('kgdb-review-drafts', '{}')
+  })
+  afterEach(() => {
+    window.removeEventListener('auth:signed-out', signedOut)
+    window.sessionStorage.clear()
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['logout', (store: ReturnType<typeof signedInStore>) => store.logout()],
+    ['password change', (store: ReturnType<typeof signedInStore>) => store.changePassword('a', 'b')]
+  ])('drops review drafts and tells other tabs on %s', async (_, signOut) => {
+    refreshResults = [200]
+    const before = Date.now()
+    await signOut(signedInStore())
+    expect(window.sessionStorage.getItem('kgdb-review-drafts')).toBeNull()
+    expect(Number(localStorage.getItem('kgdb-signed-out'))).toBeGreaterThanOrEqual(before)
+    expect(signedOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('still signs out when browser storage is blocked', async () => {
+    refreshResults = [200]
+    const store = signedInStore()
+    const blocked = () => {
+      throw new Error('storage blocked')
+    }
+    const proto = Object.getPrototypeOf(localStorage)
+    vi.spyOn(proto, 'removeItem').mockImplementation(blocked)
+    vi.spyOn(proto, 'setItem').mockImplementation(blocked)
+    await store.logout('/bye')
+    expect(store.isAuthenticated).toBe(false)
+    expect(signedOut).toHaveBeenCalledTimes(1)
+    expect(location.href).toBe('/bye')
+  })
+
+  it.each([
+    ['a rejected refresh', 401, () => apiClient.post('/api/reviews', {}).catch(() => {})],
+    ['an outage', 502, () => apiClient.post('/api/reviews', {}).catch(() => {})],
+    ['a rejected profile request', 401, () => useAuthStore().fetchCurrentUser()]
+  ])('keeps review drafts after %s', async (_, status, act) => {
+    refreshResults = [status]
+    signedInStore()
+    await act()
+    if (status === 401) await vi.waitFor(() => expect(location.href).toBe('/'))
+    expect(window.sessionStorage.getItem('kgdb-review-drafts')).toBe('{}')
+    expect(localStorage.getItem('kgdb-signed-out')).toBeNull()
+    expect(signedOut).not.toHaveBeenCalled()
+  })
+
+  it('keeps review drafts when a fresh token is refused', async () => {
+    refreshResults = [200]
+    const store = signedInStore()
+    apiClient.defaults.adapter = async config =>
+      adapter(config.url === '/api/auth/me' ? { ...config, headers: {} as never } : config)
+    await store.fetchCurrentUser()
+    expect(store.user).toBeNull()
+    expect(signedOut).not.toHaveBeenCalled()
   })
 })

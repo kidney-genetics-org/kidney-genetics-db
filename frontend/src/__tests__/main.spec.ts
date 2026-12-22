@@ -32,6 +32,11 @@ vi.mock('@/router', async importOriginal => {
         component: page('admin'),
         meta: { requiresAuth: true, requiresAdmin: true }
       },
+      {
+        path: '/reviews',
+        component: page('reviews'),
+        meta: { requiresAuth: true, requiresReviewer: true }
+      },
       ...Object.entries(staleChunkErrors).map(([kind, message]) => ({
         path: `/stale/${kind}`,
         component: () => Promise.reject(new Error(message))
@@ -86,6 +91,16 @@ describe('client bootstrap auth guard', { timeout: 30000 }, () => {
     const result = await bootAt('/admin')
     expect(result).toEqual({ text: 'admin', path: '/admin' })
     expect(authApi.refreshToken).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['curator', '/reviews'],
+    ['viewer', '/']
+  ])('opens My reviews for a %s at %s', async (role, path) => {
+    localStorage.setItem('user', JSON.stringify({ ...admin, role }))
+    vi.mocked(authApi.refreshToken).mockResolvedValue({ access_token: 'fresh' } as never)
+    vi.mocked(authApi.getCurrentUser).mockResolvedValue({ ...admin, role } as never)
+    expect((await bootAt('/reviews')).path).toBe(path)
   })
 
   it('redirects to login when the stored session can no longer be refreshed', async () => {

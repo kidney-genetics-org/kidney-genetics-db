@@ -17,7 +17,31 @@ import { isSessionRejected } from '@/utils/sessionErrors'
 const INITIAL_RETRY_DELAYS_MS = [1_000, 3_000]
 const BACKGROUND_RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000]
 
-const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+// Roles that can be assigned expert reviews (backend: REVIEWER_ROLES in app/models/user.py)
+const REVIEWER_ROLES: UserRole[] = ['reviewer', 'curator', 'admin']
+
+/** Remove a browser storage entry; blocked storage has nothing to remove */
+function forget(storage: 'localStorage' | 'sessionStorage', key: string): void {
+  try {
+    window[storage].removeItem(key)
+  } catch {
+    // Storage unavailable
+  }
+}
+
+/**
+ * Tell the app that the user signed out on purpose. Unsent review drafts are confidential and
+ * go now, in every tab (stores/reviewDrafts.ts); an expired session keeps them.
+ */
+function announceSignOut(): void {
+  forget('sessionStorage', 'kgdb-review-drafts')
+  try {
+    localStorage.setItem('kgdb-signed-out', String(Date.now()))
+  } catch {
+    // Storage unavailable: other tabs keep their drafts until they are closed
+  }
+  window.dispatchEvent(new CustomEvent('auth:signed-out'))
+}
 
 // Module-level references to deduplicate window listeners across Pinia instances / HMR
 let _activeLogoutHandler: (() => void) | null = null
@@ -56,10 +80,10 @@ export const useAuthStore = defineStore('auth', () => {
   const displayIsReviewer = computed<boolean>(
     () => hasDisplaySession.value && user.value?.role === 'reviewer'
   )
-  const displayCanReview = computed<boolean>(
-    () =>
-      hasDisplaySession.value && (user.value?.role === 'reviewer' || user.value?.role === 'admin')
+  const hasReviewerRole = computed<boolean>(
+    () => !!user.value && REVIEWER_ROLES.includes(user.value.role)
   )
+  const displayCanReview = computed<boolean>(() => hasDisplaySession.value && hasReviewerRole.value)
   const isAdmin = computed<boolean>(() => isAuthenticated.value && user.value?.role === 'admin')
   const isCurator = computed<boolean>(
     () => isAuthenticated.value && (user.value?.role === 'curator' || user.value?.role === 'admin')
@@ -67,9 +91,7 @@ export const useAuthStore = defineStore('auth', () => {
   const isReviewer = computed<boolean>(
     () => isAuthenticated.value && user.value?.role === 'reviewer'
   )
-  const canReview = computed<boolean>(
-    () => isAuthenticated.value && (user.value?.role === 'reviewer' || user.value?.role === 'admin')
-  )
+  const canReview = computed<boolean>(() => isAuthenticated.value && hasReviewerRole.value)
   const userRole = computed<UserRole | 'anonymous'>(() => user.value?.role ?? 'anonymous')
   const userPermissions = computed<string[]>(() => [])
 
@@ -130,8 +152,9 @@ export const useAuthStore = defineStore('auth', () => {
   /**
    * Logout current user
    * @param redirectTo - Page to load after local state is cleared
+   * @param expired - The session ended by itself; the user did not ask to sign out
    */
-  async function logout(redirectTo = '/'): Promise<void> {
+  async function logout(redirectTo = '/', expired = false): Promise<void> {
     if (_loggingOut) return
     _loggingOut = true
     try {
@@ -148,12 +171,9 @@ export const useAuthStore = defineStore('auth', () => {
       accessToken.value = null
       refreshToken.value = null
       isInitializing.value = false
-      localStorage.removeItem('user')
-      try {
-        window.sessionStorage.removeItem('kgdb-reviews-cache')
-      } catch {
-        // Ignore storage errors
-      }
+      forget('localStorage', 'user')
+      forget('sessionStorage', 'kgdb-reviews-cache')
+      if (!expired) announceSignOut()
       setSessionHtmlClass(false)
       _loggingOut = false
 
@@ -177,7 +197,7 @@ export const useAuthStore = defineStore('auth', () => {
       // If fetch fails, token might be invalid
       const apiErr = err as { response?: { status?: number } }
       if (apiErr.response?.status === 401) {
-        await logout()
+        await logout('/', true)
       }
     }
   }
@@ -209,23 +229,32 @@ export const useAuthStore = defineStore('auth', () => {
       void fetchCurrentUser()
       return 'restored'
     } catch (err: unknown) {
-      if (!isSessionRejected(err)) return 'unavailable'
       if (accessToken.value) return 'restored'
+      if (!isSessionRejected(err)) return 'unavailable'
       user.value = null
-      localStorage.removeItem('user')
-      try {
-        window.sessionStorage.removeItem('kgdb-reviews-cache')
-      } catch {
-        // Ignore storage errors
-      }
+      forget('localStorage', 'user')
+      forget('sessionStorage', 'kgdb-reviews-cache')
       setSessionHtmlClass(false)
       return 'rejected'
     }
   }
 
+  let _endRetryWait = () => {}
+
+  /** Wait before the next try; a sign-in ends the wait, because nothing is left to restore */
+  function waitForRetry(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms)
+      _endRetryWait = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+  }
+
   async function restoreSessionInBackground(): Promise<void> {
     for (const delay of BACKGROUND_RETRY_DELAYS_MS) {
-      await wait(delay)
+      await waitForRetry(delay)
       if (accessToken.value || !localStorage.getItem('user')) return
       if ((await restoreSession()) !== 'unavailable') return
     }
@@ -255,10 +284,11 @@ export const useAuthStore = defineStore('auth', () => {
       let outcome = await restoreSession()
       for (const delay of INITIAL_RETRY_DELAYS_MS) {
         if (outcome !== 'unavailable') break
-        await wait(delay)
+        await waitForRetry(delay)
+        if (accessToken.value) break
         outcome = await restoreSession()
       }
-      if (outcome === 'unavailable') {
+      if (outcome === 'unavailable' && !accessToken.value) {
         // The cookie may still be valid: keep the stored user for the next try, but show
         // the signed-out UI meanwhile
         user.value = null
@@ -406,6 +436,7 @@ export const useAuthStore = defineStore('auth', () => {
     accessToken,
     newToken => {
       setClientAccessToken(newToken)
+      if (newToken) _endRetryWait()
     },
     { flush: 'sync' }
   )
@@ -420,7 +451,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     _activeLogoutHandler = () => {
       accessToken.value = null
-      void logout()
+      void logout('/', true)
     }
     _activeRefreshHandler = (event: Event) => {
       const token = (event as CustomEvent<string>).detail

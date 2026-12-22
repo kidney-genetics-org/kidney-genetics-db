@@ -294,6 +294,20 @@ describe('useAuthStore', () => {
     })
   })
 
+  // Same roles as the backend's REVIEWER_ROLES
+  it.each([
+    ['viewer', false],
+    ['reviewer', true],
+    ['curator', true],
+    ['admin', true]
+  ] as const)('canReview for a %s is %s', (role, expected) => {
+    const store = useAuthStore()
+    store.user = { ...mockCuratorUser, role }
+    store.accessToken = 'tok'
+    expect(store.canReview).toBe(expected)
+    expect(store.displayCanReview).toBe(expected)
+  })
+
   describe('changePassword', () => {
     it('signs the user out and sends them to login after a successful change (#290)', async () => {
       const realLocation = window.location
