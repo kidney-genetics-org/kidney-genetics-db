@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import get_cache_service
 from app.core.config import settings
+from app.core.database import SessionLocal
 from app.core.logging import get_logger
 from app.models.gene import Gene
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
@@ -451,9 +452,11 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
         Percentiles rank all genes against each other, so they can only be right once the
         scores are written, and one new score can move other genes. Genes without a score keep
         null. Scale and rounding: PERCENT_RANK 0-1 with 3 decimals, a lone gene gets 0.5.
+
+        Runs in a worker thread on its own session: the pipeline's heartbeat may commit the
+        caller's session meanwhile. Scores must be committed before the call.
         """
-        result = self.session.execute(
-            text("""
+        statement = text("""
                 WITH ranked AS (
                     SELECT gene_id,
                            CASE WHEN COUNT(*) OVER () = 1 THEN 0.5 ELSE percentile_rank END AS rank
@@ -474,10 +477,10 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
                 FROM target
                 WHERE ga.id = target.id
                   AND ga.annotations->'ppi_percentile' IS DISTINCT FROM target.percentile
-            """),
-            {"source": self.source_name},
-        )
-        self.session.commit()
+            """)
+        with SessionLocal() as db:
+            result = db.execute(statement, {"source": self.source_name})
+            db.commit()
         changed = int(result.rowcount)  # type: ignore[attr-defined]
         logger.sync_info("STRING PPI percentiles synchronised with scores", rows_changed=changed)
         return changed
@@ -502,11 +505,12 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
         from app.core.percentile_service import PercentileService
 
         await asyncio.to_thread(self.sync_percentiles)
-        percentiles = await PercentileService(self.session).calculate_global_percentiles(
-            "string_ppi",
-            "ppi_score",
-            force=True,  # Force recalculation after batch
-        )
+        with SessionLocal() as db:  # this query runs in a worker thread too
+            percentiles = await PercentileService(db).calculate_global_percentiles(
+                "string_ppi",
+                "ppi_score",
+                force=True,  # Force recalculation after batch
+            )
         if not percentiles:
             logger.sync_warning("No percentiles calculated - may need to check view")
         return len(percentiles)

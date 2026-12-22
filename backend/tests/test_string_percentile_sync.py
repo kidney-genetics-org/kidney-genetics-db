@@ -1,6 +1,7 @@
 """Stored STRING percentiles always rank the scores that are stored next to them."""
 
 import uuid
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +24,16 @@ def genes(db_session):
     db_session.add_all(rows)
     db_session.flush()
     return rows
+
+
+@pytest.fixture(autouse=True)
+def own_session(db_session):
+    """The ranking opens its own session; let it see this test's uncommitted rows."""
+    with patch(
+        "app.pipeline.sources.annotations.string_ppi.SessionLocal",
+        side_effect=lambda: nullcontext(db_session),
+    ) as session_local:
+        yield session_local
 
 
 def _store(db_session, gene, score, percentile):
@@ -119,10 +130,20 @@ async def test_percentile_refresh_updates_the_stored_values(db_session, genes):
 
 
 @pytest.mark.asyncio
-async def test_percentile_refresh_reports_a_failed_update():
+async def test_percentile_refresh_reports_a_failed_update(own_session):
     db = MagicMock()
     db.execute.side_effect = RuntimeError("db down")
+    own_session.side_effect = lambda: nullcontext(db)
     assert (await update_percentiles_for_source(db, "string_ppi"))["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_ranking_never_uses_the_callers_session(genes):
+    """It runs in a thread while the pipeline's heartbeat commits the caller's session."""
+    callers = MagicMock()
+    with patch("app.core.percentile_service.get_cache_service", return_value=AsyncMock()):
+        await update_percentiles_for_source(callers, "string_ppi")
+    callers.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
