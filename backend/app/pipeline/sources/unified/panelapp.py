@@ -112,20 +112,23 @@ class PanelAppUnifiedSource(UnifiedDataSource):
                 continue
 
             # Fetch panels for this region
-            panels = await self._fetch_region_panels(base_url, region)
+            panels = await self._fetch_region_panels(base_url, region, tracker)
             all_data[region] = panels
 
             logger.sync_info("Fetched panels", panel_count=len(panels), region=region)
 
         return all_data
 
-    async def _fetch_region_panels(self, base_url: str, region: str) -> list[dict[str, Any]]:
+    async def _fetch_region_panels(
+        self, base_url: str, region: str, tracker: "ProgressTracker | None" = None
+    ) -> list[dict[str, Any]]:
         """
         Fetch all kidney-related panels from a specific region.
 
         Args:
             base_url: API base URL for the region
             region: Region name for caching
+            tracker: Progress tracker, checked for a pause before every request
 
         Returns:
             List of panel data with genes
@@ -145,6 +148,7 @@ class PanelAppUnifiedSource(UnifiedDataSource):
                 params: dict[str, Any] | None = {"name": keyword, "format": "json"}
 
                 while url:
+                    self._raise_if_paused(tracker)
                     response = await self.http_client.get(url, params=params, timeout=30)
                     response.raise_for_status()
                     data = response.json()
@@ -165,6 +169,7 @@ class PanelAppUnifiedSource(UnifiedDataSource):
                 panel_id = panel.get("id")
                 if panel_id and panel_id not in seen_ids:
                     seen_ids.add(panel_id)
+                    self._raise_if_paused(tracker)
 
                     # Fetch detailed panel data with genes
                     unique_panels.append(await self._fetch_panel_details(base_url, panel_id))

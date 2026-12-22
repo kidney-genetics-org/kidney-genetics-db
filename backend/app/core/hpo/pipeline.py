@@ -3,6 +3,7 @@ Main HPO data processing pipeline for kidney phenotypes.
 """
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from app.core.cache_service import CacheService
@@ -42,7 +43,9 @@ class HPOPipeline:
         self.batch_size = getattr(settings, "HPO_BATCH_SIZE", 10)
 
     async def process_kidney_phenotypes(
-        self, tracker: ProgressTracker | None = None
+        self,
+        tracker: ProgressTracker | None = None,
+        check_paused: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """
         Main pipeline for processing kidney/urinary phenotypes.
@@ -54,6 +57,7 @@ class HPOPipeline:
 
         Args:
             tracker: Progress tracker for status updates
+            check_paused: Called before each annotation batch; raises to stop a paused run
 
         Returns:
             Dictionary of gene evidence with structure:
@@ -92,6 +96,7 @@ class HPOPipeline:
             list(descendants),
             batch_size=self.batch_size,
             delay=get_source_parameter("HPO", "request_delay", 0.2),
+            check_paused=check_paused,
         )
 
         logger.sync_info("Fetched annotations for terms", annotation_count=len(annotations_map))

@@ -3,6 +3,7 @@ HPO phenotype annotation operations for genes and diseases.
 """
 
 import asyncio
+from collections.abc import Callable
 
 import httpx
 
@@ -49,7 +50,11 @@ class HPOAnnotations(HPOAPIBase):
             raise
 
     async def batch_get_annotations(
-        self, hpo_ids: list[str], batch_size: int = 3, delay: float = 1.0
+        self,
+        hpo_ids: list[str],
+        batch_size: int = 3,
+        delay: float = 1.0,
+        check_paused: Callable[[], None] | None = None,
     ) -> dict[str, TermAnnotations]:
         """
         Efficiently fetch annotations for multiple HPO terms.
@@ -60,6 +65,7 @@ class HPOAnnotations(HPOAPIBase):
             hpo_ids: List of HPO term IDs
             batch_size: Number of concurrent requests per batch
             delay: Delay between batches in seconds
+            check_paused: Called before each batch; raises to stop a paused run
 
         Returns:
             Dictionary mapping HPO IDs to their annotations
@@ -69,6 +75,8 @@ class HPOAnnotations(HPOAPIBase):
         total = len(hpo_ids)
 
         for i in range(0, total, batch_size):
+            if check_paused:
+                check_paused()
             batch = hpo_ids[i : i + batch_size]
             batch_num = i // batch_size + 1
             total_batches = (total + batch_size - 1) // batch_size

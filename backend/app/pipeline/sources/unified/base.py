@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import CacheService
 from app.core.cached_http_client import CachedHttpClient
-from app.core.data_source_base import DataSourceClient
+from app.core.data_source_base import DataSourceClient, SourcePausedError
 from app.core.logging import get_logger
 from app.core.retry_utils import RetryStrategy
 
@@ -152,6 +152,9 @@ class UnifiedDataSource(DataSourceClient, ABC):
                     # Continue anyway - caching failure shouldn't break the fetch
 
             return data
+
+        except SourcePausedError:
+            raise  # an admin's pause, not a failed fetch
 
         except Exception as e:
             self.stats["errors"] += 1
