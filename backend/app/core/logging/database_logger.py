@@ -34,6 +34,13 @@ MAX_RETRY_DELAY_SECONDS = 30.0
 REPORT_INTERVAL_SECONDS = 60.0
 FLUSH_TIMEOUT_SECONDS = 5.0
 
+# A row holds text of any size (request headers alone can be 64 KB), times MAX_QUEUED_ROWS
+MAX_TEXT_CHARS = 4_000
+MAX_CONTEXT_CHARS = 8_000
+MAX_CONTEXT_KEYS = 50
+MAX_STACK_TRACE_CHARS = 8_000
+_TRUNCATED = "... [truncated]"
+
 _PRIORITY_LEVELS = frozenset({"ERROR", "CRITICAL"})
 # SQLSTATE classes that say "try again later" rather than "this row is bad": connection,
 # transaction rollback, insufficient resources, lock not available, operator intervention
@@ -68,6 +75,28 @@ def _is_transient(error: Exception) -> bool:
         return False
     sqlstate = getattr(error.orig, "pgcode", None)
     return sqlstate is None or sqlstate[:2] in _TRANSIENT_SQLSTATES
+
+
+def _clip(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > MAX_TEXT_CHARS:
+        return value[:MAX_TEXT_CHARS] + _TRUNCATED
+    return value
+
+
+def _context_json(extra: dict[str, Any]) -> str:
+    """The context as JSON; an oversized one keeps its short values and clips the long ones."""
+    text = json.dumps(extra, default=str)
+    if len(text) <= MAX_CONTEXT_CHARS:
+        return text
+    kept = list(extra.items())[:MAX_CONTEXT_KEYS]
+    share = MAX_CONTEXT_CHARS // len(kept)
+    clipped: dict[str, Any] = {"context_truncated": True}
+    for key, value in kept:
+        value_text = value if isinstance(value, str) else json.dumps(value, default=str)
+        clipped[str(key)[:100]] = (
+            value if len(value_text) <= share else value_text[:share] + _TRUNCATED
+        )
+    return json.dumps(clipped, default=str)
 
 
 def _error_summary(error: Exception) -> str:
@@ -216,28 +245,32 @@ class DatabaseLogger:
             ):
                 processing_time_ms = extra["processing_time_ms"]
 
+        stack_trace = (
+            "".join(traceback.format_exception(type(error), error, error.__traceback__))
+            if error
+            else None
+        )
+        if stack_trace and len(stack_trace) > MAX_STACK_TRACE_CHARS:
+            stack_trace = _TRUNCATED + stack_trace[-MAX_STACK_TRACE_CHARS:]  # the cause is last
+
         return {
             "timestamp": datetime.now(timezone.utc),
             "level": level,
-            "message": message,
+            "message": _clip(message),
             "logger": source,
             "request_id": request_id,
-            "path": endpoint,
+            "path": _clip(endpoint),
             "method": method,
             "status_code": status_code,
             "duration_ms": processing_time_ms,
             "user_id": user_id if isinstance(user_id, int) else None,
             "ip_address": ip_address,
-            "user_agent": user_agent,
+            "user_agent": _clip(user_agent),
             # Serialized here, not in the writer: the values may be live ORM objects
-            "context": json.dumps(extra, default=str),
+            "context": _context_json(extra),
             "error_type": type(error).__name__ if error else None,
-            "error_message": str(error) if error else None,
-            "stack_trace": "".join(
-                traceback.format_exception(type(error), error, error.__traceback__)
-            )
-            if error
-            else None,
+            "error_message": _clip(str(error)) if error else None,
+            "stack_trace": stack_trace,
         }
 
     def _report(self, kind: str, message: str, *args: Any) -> None:

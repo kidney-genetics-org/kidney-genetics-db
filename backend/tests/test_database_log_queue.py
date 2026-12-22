@@ -179,3 +179,53 @@ async def test_unstorable_rows_do_not_take_the_batch_with_them(test_engine, log_
     ]
     assert rows[-1]["context"] == {"q": "kept"}
     assert log.dropped_total == 0
+
+
+async def test_oversized_text_is_clipped_before_it_is_queued(session):
+    log = DatabaseLogger()
+    huge = "x" * 100_000
+    try:
+        raise ValueError(huge)
+    except ValueError as e:
+        error = e
+    fields = {
+        "headers": {"cookie": huge},
+        "user_agent": huge,
+        "endpoint": huge,
+        "status_code": 500,
+        "path": "/api/genes",
+    }
+    log.enqueue("ERROR", huge, "test", extra_data=fields, error=error)
+    log.enqueue("INFO", "many keys", "test", extra_data={f"key {i}": i for i in range(50_000)})
+    log.enqueue("INFO", "short", "test", extra_data={"a": [1, {"b": None}]})
+    assert log.flush(5)
+
+    big, many, short = session.rows
+    assert sum(len(v) for v in big.values() if isinstance(v, str)) < 50_000
+    assert len(many["context"]) < 20_000
+    context = json.loads(big["context"])  # still valid JSON with its short values intact
+    assert context["status_code"] == 500
+    assert context["path"] == "/api/genes"
+    assert context["context_truncated"] is True
+    assert context["headers"].startswith('{"cookie": "xxx')
+    assert json.loads(short["context"]) == {"a": [1, {"b": None}]}
+
+
+async def test_clipped_stack_trace_keeps_the_failing_line(session):
+    def recurse(depth):
+        if depth == 0:
+            raise ValueError("the cause")
+        try:
+            recurse(depth - 1)
+        except ValueError as e:
+            raise ValueError("w" * 1000) from e if depth > 1 else ValueError("the last one")
+
+    log = DatabaseLogger()
+    try:
+        recurse(40)
+    except ValueError as e:
+        log.enqueue("ERROR", "failed", "test", error=e)
+    assert log.flush(5)
+    trace = session.rows[0]["stack_trace"]
+    assert len(trace) < 10_000
+    assert trace.endswith("w" * 100 + "\n")
