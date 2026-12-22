@@ -38,7 +38,7 @@ def managed_task(
             # Use context manager for guaranteed cleanup
             with get_db_context() as db:
                 try:
-                    tracker = ProgressTracker(db, source_name, self.broadcast_callback)
+                    tracker = ProgressTracker(db, source_name)
                     logger.sync_info(
                         "Starting source update", source_name=source_name, resume=resume, mode=mode
                     )
@@ -73,57 +73,15 @@ def managed_task(
     return decorator
 
 
-def executor_task(source_name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """
-    Decorator for background tasks that need to run in thread executor.
-
-    Args:
-        source_name: Name of the data source for tracking
-    """
-
-    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        @wraps(func)
-        async def wrapper(self: Any, resume: bool = False) -> dict[str, Any]:
-            """Wrapper with executor and ROBUST database management."""
-            tracker = None
-
-            # Use context manager for guaranteed cleanup
-            with get_db_context() as db:
-                try:
-                    tracker = ProgressTracker(db, source_name, self.broadcast_callback)
-                    logger.sync_info(
-                        "Starting source update", source_name=source_name, resume=resume
-                    )
-
-                    # Execute the actual task in thread executor
-                    loop = asyncio.get_event_loop()
-                    result: dict[str, Any] = await loop.run_in_executor(
-                        self.executor, func, self, db, tracker, resume
-                    )
-
-                    db.commit()  # Explicit commit on success
-                    logger.sync_info(
-                        "Source update completed", source_name=source_name, result=result
-                    )
-                    return result
-
-                except Exception as e:
-                    db.rollback()  # Explicit rollback on error
-                    logger.sync_error("Source update failed", source_name=source_name, error=e)
-                    if tracker:
-                        tracker.error(str(e))
-                    raise
-
-        return wrapper
-
-    return decorator
+def task_method_name(source_name: str) -> str:
+    """Name of the TaskMixin method that updates a source."""
+    return f"_run_{source_name.lower()}"
 
 
 class TaskMixin:
     """Mixin providing common task functionality with unified client architecture."""
 
-    # These will be set by subclasses
-    broadcast_callback: Callable[..., Any] | None
+    # Set by subclasses
     executor: Any
 
     def _get_source_instance(self, source_name: str, db_session: Any) -> Any:
