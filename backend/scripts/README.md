@@ -16,26 +16,19 @@ Essential utility scripts for database and data pipeline management.
 ### `create_admin_user.py`
 **Purpose:** Create admin user account
 **Usage:** `uv run python scripts/create_admin_user.py`
-- Creates admin@kidneygenetics.org with password ChangeMe!Admin2024
+- Uses `ADMIN_USERNAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` from the configuration
 - Used for initial setup or recovery
-
-### `run_all_sources.py`
-**Purpose:** Run all data source pipelines
-**Usage:** `uv run python scripts/run_all_sources.py`
-- Triggers all configured data sources (PanelApp, HPO, ClinGen, etc.)
-- Useful for manual full data refresh
-
-### `rebuild_data.py`
-**Purpose:** Force rebuild all data from sources
-**Usage:** `uv run python scripts/rebuild_data.py`
-- Runs pipeline with force=True flag
-- Bypasses cache to get fresh data
 
 ### `clean_database.py`
 **Purpose:** Remove all data but keep structure
 **Usage:** `uv run python scripts/clean_database.py`
-- Truncates data tables (genes, annotations, evidence)
+- Truncates genes and the tables that reference them, in one transaction
+- Refuses, changing nothing, when one of those tables holds records the pipelines cannot
+  rebuild (curated associations, assessments, reviews, reports, applications), or when a user
+  uploaded panel or literature files (`static_evidence_uploads.uploaded_by` is set)
 - Preserves users and configuration
+- To refill the database, start the backend: it seeds the panel and literature files and runs
+  the automatic sources. `POST /api/datasources/update-all` does the latter on demand
 
 ### `cleanup_data_sources.py`
 **Purpose:** Sync data_source_progress with config
@@ -43,12 +36,6 @@ Essential utility scripts for database and data pipeline management.
 - Removes obsolete data sources from progress table
 - Adds missing configured sources
 - Ensures consistency between config and database
-
-### `upload_manual_sources.py`
-**Purpose:** Upload manual evidence files
-**Usage:** `uv run python scripts/upload_manual_sources.py --file path/to/file.xlsx`
-- Processes manual evidence uploads
-- Used for literature and custom sources
 
 ## ❌ Removed Scripts (No Longer Needed)
 
@@ -60,6 +47,9 @@ The following migration-related scripts were removed as database schema is now s
 - `analyze_schema_differences.py` - Schema refactor (completed)
 - `backfill_clinvar_consequences.py` - Data migration (completed)
 - `setup_database.py` - Replaced by Alembic migrations
+- `rebuild_data.py`, `run_all_sources.py` - Called functions that no longer exist; pipelines run
+  through the API
+- `upload_manual_sources.py` - Use the upload endpoints (`/api/ingestion/{source}/upload`)
 
 ## Notes
 

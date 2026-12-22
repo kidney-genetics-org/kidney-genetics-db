@@ -49,7 +49,6 @@ def test_soft_only_gene_caps_at_preliminary(baseline_db):  # noqa: F811
     _alembic(url, "upgrade", "0014")
     with engine.begin() as conn:
         after = _scores(conn)
-        _assert_view_matches_canonical(conn, views.gene_scores)
         assert conn.execute(text("SELECT count(*) FROM gene_list_detailed")).scalar_one() == 2
         assert set(conn.execute(text("SELECT * FROM g450_dep")).all()) == {
             ("preliminary_evidence", 1),
@@ -70,3 +69,6 @@ def test_soft_only_gene_caps_at_preliminary(baseline_db):  # noqa: F811
             == 1
         )
     _alembic(url, "upgrade", "head")
+    with engine.begin() as conn:
+        assert _scores(conn) == after  # 0034 rewrites the query, not the rule
+        _assert_view_matches_canonical(conn, views.gene_scores)
