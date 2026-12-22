@@ -57,7 +57,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     source_name = "clinvar"
     display_name = "ClinVar"
-    version = "2.0"
+    version = "2.1"  # 2.1: consequence parsing and HGNC ID join
 
     # Cache and rate limiting (BaseAnnotationSource)
     cache_ttl_days = 7
@@ -83,6 +83,8 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     # Target genes loaded from DB for filtering bulk file
     _target_genes: set[str] | None = None
+    # HGNC ID -> approved symbol of the target genes; ClinVar may use an older symbol
+    _target_hgnc_ids: dict[str, str] | None = None
 
     def __init__(self, session: Session) -> None:
         """Initialize the ClinVar annotation source."""
@@ -116,9 +118,12 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         if self._target_genes is not None:
             return self._target_genes
         genes = (
-            self.session.query(Gene.approved_symbol).filter(Gene.approved_symbol.isnot(None)).all()
+            self.session.query(Gene.approved_symbol, Gene.hgnc_id)
+            .filter(Gene.approved_symbol.isnot(None))
+            .all()
         )
-        self._target_genes = {g[0] for g in genes if g[0]}
+        self._target_genes = {symbol for symbol, _ in genes if symbol}
+        self._target_hgnc_ids = {hgnc_id: symbol for symbol, hgnc_id in genes if symbol and hgnc_id}
         # Release DB transaction before long-running parse to avoid
         # idle_in_transaction_session_timeout (30 s) during 60-90 s file parse.
         self.session.commit()
@@ -164,6 +169,22 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         target_genes = self._load_target_genes()
         return self._parse_variant_summary(path, target_genes)
 
+    def _row_genes(self, row: dict[str, str], target_genes: set[str]) -> list[str]:
+        """Our approved symbols of the genes a variant_summary row belongs to.
+
+        ClinVar gives HGNC_ID for single-gene rows; it wins over the symbol, which may be an
+        older name of our gene or a former name now used by another one. Symbols decide for
+        rows without an ID (several genes) and for target genes whose ID we do not know.
+        """
+        by_id = self._target_hgnc_ids or {}
+        hgnc_id = row.get("HGNC_ID") or ""
+        if hgnc_id in by_id:
+            return [by_id[hgnc_id]]
+        symbols = {g.strip() for g in (row.get("GeneSymbol") or "").split(";")} & target_genes
+        if hgnc_id.startswith("HGNC:"):
+            symbols -= set(by_id.values())  # that is another gene than ours of the same name
+        return sorted(symbols)
+
     def _parse_variant_summary(
         self, path: Path, target_genes: set[str]
     ) -> dict[str, dict[str, Any]]:
@@ -187,12 +208,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         with open_fn(path, "rt", encoding="utf-8", errors="replace") as fh:  # type: ignore[call-overload]
             reader = csv.DictReader(fh, delimiter="\t")
             for row in reader:
-                gene_symbol_raw = row.get("GeneSymbol", "")
-                if not gene_symbol_raw:
-                    continue
-
-                row_genes = [g.strip() for g in gene_symbol_raw.split(";")]
-                matching_genes = [g for g in row_genes if g in target_genes]
+                matching_genes = self._row_genes(row, target_genes)
                 if not matching_genes:
                     continue
 
@@ -227,8 +243,8 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         with open_fn(path, "rt", encoding="utf-8", errors="replace") as fh:  # type: ignore[call-overload]
             reader = csv.DictReader(fh, delimiter="\t")
             for row in reader:
-                gene_symbol_raw = row.get("GeneSymbol", "")
-                if not gene_symbol_raw:
+                row_genes = self._row_genes(row, target_genes)
+                if not row_genes:
                     continue
 
                 variation_id = row.get("VariationID", "")
@@ -242,8 +258,6 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
                 assembly = row.get("Assembly", "na")
                 priority = _ASSEMBLY_PRIORITY.get(assembly, 0)
-
-                row_genes = [g.strip() for g in gene_symbol_raw.split(";")]
 
                 for gene in row_genes:
                     gene_dedup = dedup.get(gene)
@@ -529,6 +543,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Error in ClinVar API fallback for {gene.approved_symbol}: {e}")
+            self._mark_failed(gene)
             return None
 
     # ------------------------------------------------------------------
@@ -643,6 +658,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Error fetching ClinVar annotation for {gene.approved_symbol}: {e}")
+            self._mark_failed(gene)
             return None
 
     def _is_valid_annotation(self, annotation_data: dict) -> bool:
