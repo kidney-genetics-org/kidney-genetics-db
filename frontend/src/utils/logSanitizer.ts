@@ -127,14 +127,34 @@ const SENSITIVE_KEYS: string[] = [
  */
 const SENSITIVE_VALUE_PATTERNS: RegExp[] = [
   // Email patterns
-  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g,
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
 
-  // Phone numbers: international (+49 30 450 1234), US (415-555-0123), national with a
-  // leading zero (030 4501234) and bare runs of 10+ digits. Shorter or attached numbers
-  // stay: status codes, line:column, dates and identifiers such as HGNC:9008.
+  // Genetic patterns come before the phone patterns, which would redact only their digits.
+  // HGVS notation for variants, DNA: c.123A>G, c.100+1G>A, c.12_15del, g.2088708delinsTT
+  /\b[cgmn]\.[*-]?\d+(?:[+-]\d+)?(?:_[*-]?\d+(?:[+-]\d+)?)?(?:[ACGTN]+>[ACGTN]+|(?:delins|del|dup|ins|inv)[ACGTN]*)/g,
+  // HGVS notation for variants, protein: p.Arg41Gly, p.(Arg41*), p.R41fs, p.Gly12_Val15del
+  /\bp\.\(?[A-Z](?:[a-z]{2})?\d+(?:_[A-Z](?:[a-z]{2})?\d+)?(?:[A-Za-z]+|[*=?])?(?:\*\d*)?\)?/g,
+  // Variants as chromosome, position and alleles: 16-2088708-A-G, chr16:2088708:A:G
+  /\b(?:chr)?(?:\d{1,2}|X|Y|MT?)[-:]\d+[-:]?[ACGT]+[-:>/][ACGT]+\b/gi,
+  // Genomic coordinates
+  /\bchr(?:\d{1,2}|X|Y|MT?):\d(?:[\d,]*\d)?(?:-\d(?:[\d,]*\d)?)?/gi,
+
+  // RefSeq identifiers (might contain patient-specific data)
+  /\bNM_\d+\.\d+\b/g,
+  /\bNP_\d+\.\d+\b/g,
+  /\bNG_\d+\.\d+\b/g,
+
+  // Phone numbers: labelled (tel:0304505123), international (+49 30 450 1234),
+  // US (415-555-0123, 1-800-555-0199), national with a leading zero (030 4501234,
+  // (030) 4501234, 06 12 34 56 78, 0304501234) and bare runs of 10+ digits. Shorter or attached
+  // numbers stay: status codes, line:column, dates and identifiers such as HGNC:9008.
+  /(?<=\b(?:tel|telephone|phone|mobile|fax)[:=]\s?)[+(]?\d(?:[\s().\-/]{0,2}\d){5,14}(?!\w)/gi,
   /(?<!\w)\+\d(?:[\s().\-/]{0,2}\d){6,14}(?!\w)/g,
-  /(?<![\w:./-])(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}(?!\w)/g,
-  /(?<![\w:./-])0\d{2,4}[\s/-]\d{3,9}(?:[\s-]\d{2,8})*(?!\w)/g,
+  /(?<![\w:./-])(?:1[\s.-])?(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}(?!\w)/g,
+  /(?<![\w:./-])0\d(?:[\s.-]\d{2}){4}(?!\w)/g,
+  /(?<![\w:./-])0\d{2,4}[\s/-]\d{3,9}(?:[\s-]\d{2,8}){0,4}(?!\w)/g,
+  /(?<!\w)\(0\d{1,4}\)\s?\d{3,9}(?:[\s-]\d{2,8}){0,4}(?!\w)/g,
+  /(?<![\w./-])0\d{8,13}(?!\w)/g,
   /(?<![\w:./=-])\d{10,15}(?!\w)/g,
 
   // SSN patterns (not positions such as 1:155234567)
@@ -145,39 +165,17 @@ const SENSITIVE_VALUE_PATTERNS: RegExp[] = [
 
   // JWT and similar three-part tokens; short parts are host names, file names and versions
   /\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g,
-  /\b[\w-]{16,}\.[\w-]{16,}\.[\w-]{16,}\b/g,
+  /(?<![\w-])[\w-]{16,}\.[\w-]{16,}\.[\w-]{16,}/g,
 
   // API key patterns (common formats)
   /\b[A-Za-z0-9]{32,}\b/g,
 
-  // HGVS notation for genetic variants (DNA)
-  /\bc\.\d+[ACGT]>[ACGT]\b/g,
-  /\bc\.\d+_\d+del[ACGT]*\b/g,
-  /\bc\.\d+_\d+ins[ACGT]+\b/g,
-  /\bc\.\d+_\d+dup[ACGT]*\b/g,
-  /\bc\.\d+[+-]\d+[ACGT]>[ACGT]\b/g,
-
-  // HGVS notation for genetic variants (Protein)
-  /\bp\.[A-Z][a-z]{2}\d+[A-Z][a-z]{2}\b/g,
-  /\bp\.[A-Z][a-z]{2}\d+\*/g,
-  /\bp\.[A-Z][a-z]{2}\d+fs/g,
-  /\bp\.[A-Z][a-z]{2}\d+del/g,
-  /\bp\.[A-Z][a-z]{2}\d+_[A-Z][a-z]{2}\d+/g,
-
-  // Genomic coordinates
-  /\bchr\d{1,2}:\d+-\d+\b/g,
-  /\bchrX:\d+-\d+\b/g,
-  /\bchrY:\d+-\d+\b/g,
-
-  // RefSeq identifiers (might contain patient-specific data)
-  /\bNM_\d+\.\d+\b/g,
-  /\bNP_\d+\.\d+\b/g,
-  /\bNG_\d+\.\d+\b/g,
-
   // Medical Record Numbers (various formats); ClinVar accessions look alike but are public
-  /\b(?![VRS]CV\d)[A-Z]{2,3}\d{6,10}\b/g,
-  /\b\d{3}-\d{2}-\d{4}\b/g
+  /\b(?![VRS]CV\d)[A-Z]{2,3}\d{6,10}\b/g
 ]
+
+/** Longest text the patterns run on; the backend keeps at most this much of any field */
+const MAX_TEXT_LENGTH = 10_000
 
 /**
  * Genetic-specific patterns for kidney disease research
@@ -290,36 +288,33 @@ export function sanitizeForLogging(obj: unknown, maxDepth = 5): unknown {
  * @returns Sanitized value
  */
 function sanitizeValue(value: string | number | boolean | unknown): unknown {
+  if (typeof value === 'bigint') return String(value) // JSON cannot hold it
   if (typeof value !== 'string') {
     return value
   }
 
-  let sanitized = value
-
-  // Apply regex patterns to detect and redact sensitive values
-  SENSITIVE_VALUE_PATTERNS.forEach(pattern => {
-    const matches = sanitized.match(pattern)
-    if (matches) {
-      matches.forEach(match => {
-        // Determine redaction type based on pattern
-        if (match.includes('@')) {
-          sanitized = sanitized.replace(match, '[REDACTED_EMAIL]')
-        } else if (match.startsWith('chr')) {
-          sanitized = sanitized.replace(match, '[REDACTED_COORDINATE]')
-        } else if (match.startsWith('c.') || match.startsWith('p.')) {
-          sanitized = sanitized.replace(match, '[REDACTED_VARIANT]')
-        } else if (match.match(/^\d{3}-?\d{2}-?\d{4}$/)) {
-          sanitized = sanitized.replace(match, '[REDACTED_SSN]')
-        } else if (match.startsWith('eyJ') || match.split('.').length === 3) {
-          sanitized = sanitized.replace(match, '[REDACTED_TOKEN]')
-        } else {
-          sanitized = sanitized.replace(match, '[REDACTED]')
-        }
-      })
-    }
-  })
-
+  let sanitized = truncate(value)
+  for (const pattern of SENSITIVE_VALUE_PATTERNS) {
+    sanitized = sanitized.replace(pattern, redactionFor)
+  }
   return sanitized
+}
+
+/** Cut at the last space if one is near, so that no half email or number stays unrecognized */
+function truncate(text: string): string {
+  if (text.length <= MAX_TEXT_LENGTH) return text
+  const cut = text.slice(0, MAX_TEXT_LENGTH)
+  const space = Math.max(cut.lastIndexOf(' '), cut.lastIndexOf('\n'))
+  return `${space > MAX_TEXT_LENGTH - 500 ? cut.slice(0, space) : cut} [TRUNCATED]`
+}
+
+function redactionFor(match: string): string {
+  if (match.includes('@')) return '[REDACTED_EMAIL]'
+  if (/^[cgmnp]\./.test(match) || /[ACGT][-:>/][ACGT]+$/i.test(match)) return '[REDACTED_VARIANT]'
+  if (/^chr/i.test(match)) return '[REDACTED_COORDINATE]'
+  if (/^\d{3}-?\d{2}-?\d{4}$/.test(match)) return '[REDACTED_SSN]'
+  if (match.startsWith('eyJ') || match.split('.').length === 3) return '[REDACTED_TOKEN]'
+  return '[REDACTED]'
 }
 
 /**

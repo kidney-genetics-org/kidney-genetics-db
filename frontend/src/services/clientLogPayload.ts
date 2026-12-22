@@ -46,8 +46,16 @@ const contextBytes = (json: string) =>
 function buildContext(data: unknown): Fields | undefined {
   if (data === null || data === undefined) return undefined
   const context = isObject(data) ? data : { value: data }
-  const json = JSON.stringify(context)
-  if (contextBytes(json) <= MAX_CONTEXT_BYTES) return context
+  let json: string
+  try {
+    json = JSON.stringify(context, (_, value) =>
+      typeof value === 'bigint' ? String(value) : value
+    )
+  } catch {
+    return { unserializable: true } // e.g. circular; the error fields are still reported
+  }
+  // Parsed again, so that sending cannot fail on a value handled above
+  if (contextBytes(json) <= MAX_CONTEXT_BYTES) return JSON.parse(json) as Fields
   return { truncated: true, preview: clip(json, CONTEXT_PREVIEW_LENGTH) }
 }
 

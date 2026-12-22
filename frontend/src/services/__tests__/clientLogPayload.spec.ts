@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { buildClientLogPayload } from '@/services/clientLogPayload'
 import { LogService } from '@/services/logService'
 
 /** Log an error through the real service and return the JSON it would send */
@@ -56,6 +57,24 @@ describe('client log payload', () => {
     expect(length('stack_trace')).toBe(10_000)
     expect(payload.context).toMatchObject({ truncated: true })
     expect(JSON.stringify(payload.context).length * 6).toBeLessThan(16_384)
+  })
+
+  it('reports a BigInt as text', async () => {
+    expect((await report('Failed', { id: 9007199254740993n })).context).toEqual({
+      id: '9007199254740993'
+    })
+  })
+
+  it('does not throw for data that JSON cannot hold', () => {
+    const circular: Record<string, unknown> = { error: 'boom', big: 1n }
+    circular.self = circular
+    const payload = buildClientLogPayload({
+      timestamp: '',
+      level: 'ERROR',
+      message: 'Failed',
+      data: circular
+    })
+    expect(payload).toMatchObject({ error_message: 'boom', context: { unserializable: true } })
   })
 
   it('counts non-ASCII context as the backend does (escaped)', async () => {
