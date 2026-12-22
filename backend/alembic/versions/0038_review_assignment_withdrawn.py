@@ -1,7 +1,7 @@
 """Review assignments: a 'withdrawn' state, and release of assignments that got stuck
 
 Revision ID: 0038
-Revises: 0033
+Revises: 0037
 Create Date: 2026-12-22
 
 Records could leave an expert review (marked human-reviewed by a curator, re-imported, returned to
@@ -24,7 +24,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0038"
-down_revision = "0033"
+down_revision = "0037"
 branch_labels = None
 depends_on = None
 

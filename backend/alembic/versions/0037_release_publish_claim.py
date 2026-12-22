@@ -1,7 +1,7 @@
 """Publish claim and Zenodo deposition of data releases
 
 Revision ID: 0037
-Revises: 0033
+Revises: 0036
 Create Date: 2026-12-22
 
 A release is "publishing" from publish_started_at on, so that two admins cannot mint two DOIs for
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0037"
-down_revision = "0033"
+down_revision = "0036"
 branch_labels = None
 depends_on = None
 
