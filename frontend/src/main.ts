@@ -90,8 +90,7 @@ export const createApp = ViteSSG(
         const ls = window.logService
         if (ls) {
           ls.error('Unhandled Vue error', {
-            error: err instanceof Error ? err.message : String(err),
-            stack: err instanceof Error ? err.stack : undefined,
+            error: err instanceof Error ? err : String(err),
             info,
             component:
               (instance as { $options?: { name?: string } } | null)?.$options?.name || 'unknown'
@@ -103,8 +102,7 @@ export const createApp = ViteSSG(
       router!.onError((error, to) => {
         if (reloadForStaleChunk(error, to.fullPath)) return
         window.logService?.error('Navigation error', {
-          error: error.message,
-          stack: error.stack,
+          error,
           route: sanitizeUrl(to.fullPath)
         })
       })
@@ -113,10 +111,7 @@ export const createApp = ViteSSG(
         const ls = window.logService
         if (ls) {
           ls.error('Unhandled promise rejection', {
-            reason:
-              event.reason instanceof Error
-                ? { message: event.reason.message, stack: event.reason.stack }
-                : String(event.reason)
+            reason: event.reason instanceof Error ? event.reason : String(event.reason)
           })
         }
       })

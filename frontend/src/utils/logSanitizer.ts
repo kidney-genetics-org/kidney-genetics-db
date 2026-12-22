@@ -129,17 +129,23 @@ const SENSITIVE_VALUE_PATTERNS: RegExp[] = [
   // Email patterns
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g,
 
-  // Phone patterns (international formats)
-  /\b(?:\+?[1-9]\d{0,2}[\s.-]?)?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}\b/g,
+  // Phone numbers: international (+49 30 450 1234), US (415-555-0123), national with a
+  // leading zero (030 4501234) and bare runs of 10+ digits. Shorter or attached numbers
+  // stay: status codes, line:column, dates and identifiers such as HGNC:9008.
+  /(?<!\w)\+\d(?:[\s().\-/]{0,2}\d){6,14}(?!\w)/g,
+  /(?<![\w:./-])(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}(?!\w)/g,
+  /(?<![\w:./-])0\d{2,4}[\s/-]\d{3,9}(?:[\s-]\d{2,8})*(?!\w)/g,
+  /(?<![\w:./=-])\d{10,15}(?!\w)/g,
 
-  // SSN patterns
-  /\b\d{3}-?\d{2}-?\d{4}\b/g,
+  // SSN patterns (not positions such as 1:155234567)
+  /(?<![\w:.])\d{3}-?\d{2}-?\d{4}\b/g,
 
   // Credit card patterns
   /\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b/g,
 
-  // JWT token patterns
-  /\b[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\b/g,
+  // JWT and similar three-part tokens; short parts are host names, file names and versions
+  /\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g,
+  /\b[\w-]{16,}\.[\w-]{16,}\.[\w-]{16,}\b/g,
 
   // API key patterns (common formats)
   /\b[A-Za-z0-9]{32,}\b/g,
@@ -168,8 +174,8 @@ const SENSITIVE_VALUE_PATTERNS: RegExp[] = [
   /\bNP_\d+\.\d+\b/g,
   /\bNG_\d+\.\d+\b/g,
 
-  // Medical Record Numbers (various formats)
-  /\b[A-Z]{2,3}\d{6,10}\b/g,
+  // Medical Record Numbers (various formats); ClinVar accessions look alike but are public
+  /\b(?![VRS]CV\d)[A-Z]{2,3}\d{6,10}\b/g,
   /\b\d{3}-\d{2}-\d{4}\b/g
 ]
 
@@ -304,7 +310,7 @@ function sanitizeValue(value: string | number | boolean | unknown): unknown {
           sanitized = sanitized.replace(match, '[REDACTED_VARIANT]')
         } else if (match.match(/^\d{3}-?\d{2}-?\d{4}$/)) {
           sanitized = sanitized.replace(match, '[REDACTED_SSN]')
-        } else if (match.includes('.') && match.split('.').length === 3) {
+        } else if (match.startsWith('eyJ') || match.split('.').length === 3) {
           sanitized = sanitized.replace(match, '[REDACTED_TOKEN]')
         } else {
           sanitized = sanitized.replace(match, '[REDACTED]')
