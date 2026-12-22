@@ -13,9 +13,6 @@ import {
 } from '@/api/curation'
 import { getApiErrorMessage } from '@/utils/apiError'
 
-/** @deprecated Import getApiErrorMessage from '@/utils/apiError' instead. */
-export const errorMessage = (err: unknown): string => getApiErrorMessage(err, 'Request failed')
-
 /** Rows per page of the curation lists */
 export const PAGE_SIZES = [25, 50, 100]
 
