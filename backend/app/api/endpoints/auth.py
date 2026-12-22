@@ -3,13 +3,15 @@ Authentication endpoints for user login, registration, and token management
 """
 
 import asyncio
+import hmac
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy import or_, select, union
+from sqlalchemy import ColumnElement, case, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -24,14 +26,10 @@ from app.core.security import (
     generate_password_reset_token,
     get_password_hash,
     hash_reset_token,
+    hash_token,
     validate_password_strength,
     verify_password,
     verify_token,
-)
-from app.models.expert_review import GdaReview, GdaReviewComment, ReviewAssignment
-from app.models.gene_disease_association import (
-    GeneDiseaseAssociation,
-    GeneDiseaseAssociationEvent,
 )
 from app.models.user import User
 from app.schemas.auth import (
@@ -44,6 +42,7 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdate,
 )
+from app.services.settings_service import runtime_int
 
 logger = get_logger(__name__)
 
@@ -101,6 +100,41 @@ def _is_locked(user: User) -> bool:
     return bool(locked_until > datetime.now(timezone.utc))
 
 
+def _not_locked(now: datetime) -> ColumnElement[bool]:
+    return or_(User.locked_until.is_(None), User.locked_until <= now)
+
+
+def _email_is(email: str) -> ColumnElement[bool]:
+    """Match an address case-insensitively: older accounts may hold upper-case letters."""
+    return func.lower(User.email) == email.strip().lower()
+
+
+def _record_failed_login(db: Session, user_id: int) -> tuple[int, datetime | None] | None:
+    """Count one wrong password in a single UPDATE, so parallel guesses cannot share a count.
+
+    Starts again at 1 once a lock has expired. Returns None while the account is locked:
+    guesses then neither count nor extend the lock.
+    Commits before returning: an await while holding the row lock would let a second login
+    block the event loop on that row.
+    """
+    now = datetime.now(timezone.utc)
+    max_attempts = runtime_int(db, "security.max_login_attempts")
+    lockout = timedelta(minutes=runtime_int(db, "security.account_lockout_minutes"))
+    attempts = case((User.locked_until.is_(None), User.failed_login_attempts + 1), else_=1)
+    row = db.execute(
+        update(User)
+        .where(User.id == user_id, _not_locked(now))
+        .values(
+            failed_login_attempts=attempts,
+            locked_until=case((attempts >= max_attempts, now + lockout), else_=None),
+        )
+        .returning(User.failed_login_attempts, User.locked_until)
+        .execution_options(synchronize_session=False)
+    ).first()
+    db.commit()
+    return (row[0], row[1]) if row else None
+
+
 @cache
 def _dummy_hash() -> str:
     return get_password_hash("not-a-real-password")
@@ -134,13 +168,14 @@ async def login(
     Login with username/email and password.
     Returns access and refresh tokens.
     """
-    # Try to find user by username or email
-    result = db.execute(
-        select(User).where(
-            (User.username == form_data.username) | (User.email == form_data.username)
-        )
-    )
-    user = result.scalar_one_or_none()
+    # Try to find user by username or email; an exact match wins over a case variant
+    name = form_data.username
+    user = db.execute(
+        select(User)
+        .where(or_(User.username == name, _email_is(name)))
+        .order_by((User.username == name).desc(), (User.email == name).desc(), User.id)
+        .limit(1)
+    ).scalar_one_or_none()
     invalid = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Incorrect username/email or password",
@@ -158,17 +193,14 @@ async def login(
 
     if not user or not password_ok:
         if user:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= settings.MAX_LOGIN_ATTEMPTS:
-                user.locked_until = datetime.now(timezone.utc) + timedelta(
-                    minutes=settings.ACCOUNT_LOCKOUT_MINUTES
-                )
+            username = user.username
+            failure = _record_failed_login(db, user.id)
+            if failure and failure[1]:
                 await logger.warning(
                     "Account locked due to failed login attempts",
-                    username=user.username,
-                    attempts=user.failed_login_attempts,
+                    username=username,
+                    attempts=failure[0],
                 )
-            db.commit()
         raise invalid
 
     # Check if account is active
@@ -183,17 +215,32 @@ async def login(
     #     )
 
     # Create tokens
+    expires_minutes = runtime_int(db, "security.jwt_expire_minutes")
     access_token = create_access_token(
-        subject=user.username, role=user.role, permissions=user.get_permissions()
+        subject=user.username,
+        expires_delta=timedelta(minutes=expires_minutes),
+        role=user.role,
+        permissions=user.get_permissions(),
     )
     refresh_token = create_refresh_token(subject=user.username)
 
-    # Update user login info
-    user.last_login = datetime.now(timezone.utc)
-    user.failed_login_attempts = 0
-    user.locked_until = None
-    user.refresh_token = refresh_token
+    # Update user login info, unless a parallel guess has locked the account meanwhile
+    now = datetime.now(timezone.utc)
+    signed_in = db.execute(
+        update(User)
+        .where(User.id == user.id, _not_locked(now))
+        .values(
+            last_login=now,
+            failed_login_attempts=0,
+            locked_until=None,
+            refresh_token=hash_token(refresh_token),
+        )
+        .returning(User.id)
+        .execution_options(synchronize_session=False)
+    ).first()
     db.commit()
+    if signed_in is None:
+        raise invalid
 
     await logger.info("User logged in successfully", username=user.username, role=user.role)
 
@@ -203,7 +250,7 @@ async def login(
         content={
             "access_token": access_token,
             "token_type": "bearer",
-            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "expires_in": expires_minutes * 60,
         }
     )
     # secure=True requires HTTPS; disable in dev so cookies work on localhost
@@ -258,7 +305,7 @@ async def refresh_token(
     result = db.execute(select(User).where(User.username == username))
     user = result.scalar_one_or_none()
 
-    if not user or user.refresh_token != token:
+    if not user or not hmac.compare_digest(user.refresh_token or "", hash_token(token)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
         )
@@ -267,14 +314,18 @@ async def refresh_token(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
 
     # Create new access token
+    expires_minutes = runtime_int(db, "security.jwt_expire_minutes")
     access_token = create_access_token(
-        subject=user.username, role=user.role, permissions=user.get_permissions()
+        subject=user.username,
+        expires_delta=timedelta(minutes=expires_minutes),
+        role=user.role,
+        permissions=user.get_permissions(),
     )
 
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "expires_in": expires_minutes * 60,
     }
 
 
@@ -315,8 +366,12 @@ async def forgot_password(
             detail="Password reset by email is not available. Ask an administrator to reset it.",
         )
 
-    result = db.execute(select(User).where(User.email == body.email))
-    user = result.scalar_one_or_none()
+    user = db.execute(
+        select(User)
+        .where(_email_is(body.email))
+        .order_by((User.email == body.email).desc(), User.is_active.desc(), User.id)
+        .limit(1)
+    ).scalar_one_or_none()
 
     if user and user.is_active:
         reset_token = generate_password_reset_token()
@@ -504,8 +559,7 @@ async def register_user(
         )
 
     # Check if email already exists
-    result = db.execute(select(User).where(User.email == user_data.email))
-    if result.scalar_one_or_none():
+    if db.execute(select(User.id).where(_email_is(user_data.email)).limit(1)).first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered"
         )
@@ -604,8 +658,8 @@ async def update_user(
     # Update fields if provided
     if user_update.email is not None:
         # Check if email already exists
-        result = db.execute(select(User).where(User.email == user_update.email, User.id != user_id))
-        if result.scalar_one_or_none():
+        taken = select(User.id).where(_email_is(user_update.email), User.id != user_id).limit(1)
+        if db.execute(taken).first():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Email already in use"
             )
@@ -666,33 +720,20 @@ async def delete_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    # Curation provenance: authors/reviewers of association records are kept (FK restrict)
-    authored = db.execute(
-        union(
-            select(GeneDiseaseAssociation.id).where(
-                or_(
-                    GeneDiseaseAssociation.curator_id == user.id,
-                    GeneDiseaseAssociation.reviewer_id == user.id,
-                    GeneDiseaseAssociation.human_reviewer_id == user.id,
-                )
-            ),
-            select(GeneDiseaseAssociationEvent.association_id).where(
-                GeneDiseaseAssociationEvent.user_id == user.id
-            ),
-            select(GdaReview.association_id).where(GdaReview.reviewer_id == user.id),
-            select(GdaReviewComment.association_id).where(GdaReviewComment.author_id == user.id),
-            select(ReviewAssignment.id).where(ReviewAssignment.reviewer_id == user.id),
-        ).limit(1)
-    ).first()
-    if authored:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="User authored or reviewed curated associations; deactivate the user instead",
-        )
-
+    # Foreign keys keep curation, review, backup and settings history: whoever made some stays
     username = user.username
     db.delete(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Other records (curation, reviews, backups, releases or settings changes) refer "
+                "to this user; deactivate the account instead"
+            ),
+        ) from exc
 
     await logger.info("User deleted", username=username, deleted_by=current_user.username)
 

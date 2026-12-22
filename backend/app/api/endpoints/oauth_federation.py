@@ -22,7 +22,12 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.logging import get_logger
 from app.core.orcid import validate_orcid
-from app.core.security import create_access_token, create_refresh_token, get_password_hash
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    get_password_hash,
+    hash_token,
+)
 from app.models.expert_review import UserIdentity
 from app.models.user import User
 from app.services import gene_curator_client, user_invites
@@ -493,7 +498,7 @@ def exchange_oauth_handoff(
     user.last_login = datetime.now(UTC)
     user.failed_login_attempts = 0
     user.locked_until = None
-    user.refresh_token = refresh_token_str
+    user.refresh_token = hash_token(refresh_token_str)
     db.commit()
 
     json_response = JSONResponse(

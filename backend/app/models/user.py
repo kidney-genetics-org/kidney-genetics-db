@@ -14,9 +14,12 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 
 from app.models.base import Base, TimestampMixin
+
+# Roles that may review: the assignment pool and the reviewer endpoints use this one set
+REVIEWER_ROLES = ("reviewer", "curator", "admin")
 
 
 class User(Base, TimestampMixin):
@@ -58,16 +61,18 @@ class User(Base, TimestampMixin):
     locked_until = Column(DateTime(timezone=True), nullable=True)
 
     # Token fields
-    refresh_token = Column(Text, nullable=True)
+    refresh_token = Column(Text, nullable=True)  # SHA-256 of the token, never the token
     password_reset_token = Column(String(255), nullable=True)
     password_reset_expires = Column(DateTime(timezone=True), nullable=True)
     email_verification_token = Column(String(255), nullable=True)
 
     # Relationships
     logs = relationship("SystemLog", back_populates="user")
-    refresh_tokens = relationship(
-        "RefreshToken", back_populates="user", cascade="all, delete-orphan"
-    )
+
+    @validates("email")
+    def _lowercase_email(self, _key: str, value: str) -> str:
+        """Store new addresses in lower case; older rows are matched case-insensitively."""
+        return value.strip().lower() if value else value
 
     def __repr__(self) -> str:
         return f"<User(username='{self.username}', email='{self.email}', role='{self.role}')>"
