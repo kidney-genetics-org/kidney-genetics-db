@@ -107,6 +107,48 @@ describe('AdminLogViewer filters and export', () => {
     }
   })
 
+  it('keeps the end of the time range while paging, and moves it on a new search', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-27T10:00:00Z') })
+    try {
+      vi.mocked(queryLogs).mockResolvedValue({
+        data: { logs: [log(1)], pagination: { total: 60 } }
+      } as never)
+      const w = await mountViewer()
+      const lastQuery = () => vi.mocked(queryLogs).mock.lastCall![0]
+      const range = { start_time: lastQuery()!.start_time, end_time: '2026-10-27T10:00:00.000Z' }
+      vi.setSystemTime(new Date('2026-10-27T10:05:00Z'))
+      const next = w
+        .findAll('button')
+        .find(b => b.find('svg.lucide-chevron-right').exists() && !b.attributes('role'))!
+      await next.trigger('click')
+      await flushPromises()
+      expect(lastQuery()).toMatchObject({ offset: 25, ...range })
+
+      await click(w, 'Apply Filters')
+      expect(lastQuery()).toMatchObject({ offset: 0, end_time: '2026-10-27T10:05:00.000Z' })
+      w.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows all logs of a request, whatever was filtered before', async () => {
+    vi.mocked(queryLogs).mockResolvedValue(page([log(1, { request_id: 'req-1' })]))
+    const w = await mountViewer()
+    await w.get('input[placeholder^="Search"]').setValue('timeout')
+    await click(w, 'Frontend Errors')
+    vi.mocked(queryLogs).mockClear()
+    await w.get('[aria-label="Show all logs of this request"]').trigger('click')
+    await flushPromises()
+    expect(queryLogs).toHaveBeenCalledTimes(1)
+    const query = vi.mocked(queryLogs).mock.lastCall![0]
+    expect(query).toMatchObject({ request_id: 'req-1', offset: 0 })
+    for (const other of ['search', 'source', 'level', 'start_time']) {
+      expect(query).not.toHaveProperty(other)
+    }
+    w.unmount()
+  })
+
   it('keeps the newer rows when an older request answers late', async () => {
     let answerFirst!: (_r: never) => void
     vi.mocked(queryLogs).mockReturnValueOnce(new Promise(resolve => (answerFirst = resolve)))

@@ -85,7 +85,7 @@
           </div>
           <div class="space-y-2">
             <Label>Time Range</Label>
-            <Select v-model="filters.timeRange">
+            <Select v-model="filters.timeRange" @update:model-value="applyFilters">
               <SelectTrigger aria-label="Time Range">
                 <SelectValue placeholder="Select range" />
               </SelectTrigger>
@@ -207,7 +207,7 @@
           :empty="!logs.length"
           empty-message="No log entries match these filters."
           class="m-4"
-          @retry="loadLogs"
+          @retry="loadLogs()"
         >
           <template #loading>
             <div class="space-y-3 p-4" aria-hidden="true">
@@ -594,7 +594,7 @@ import { formatDateTime } from '@/utils/formatDate'
  * Complete log management interface with filtering, search, and export
  */
 
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import ConfirmAction from '@/components/admin/ConfirmAction.vue'
@@ -727,11 +727,15 @@ const pageRangeText = computed(() => {
   return `Showing ${start}-${end} of ${totalLogs.value}`
 })
 
-// Built for each request: the time range ends now, not when the filters last changed
-const buildQueryParams = () => {
+// Where the time range ends. Fixed while paging: every request adds a log entry, which would
+// push rows of this page to the next one
+let rangeEnd = new Date()
+
+const buildQueryParams = (end = rangeEnd) => {
   const params = {
     limit: itemsPerPage.value,
-    offset: (currentPage.value - 1) * itemsPerPage.value
+    offset: (currentPage.value - 1) * itemsPerPage.value,
+    end_time: end.toISOString()
   }
 
   if (filters.value.level && filters.value.level !== 'all') {
@@ -752,26 +756,24 @@ const buildQueryParams = () => {
 
   // Calculate time range
   if (filters.value.timeRange && filters.value.timeRange !== 'all') {
-    const now = new Date()
-    const start = new Date()
+    const start = new Date(end)
 
     switch (filters.value.timeRange) {
       case '1h':
-        start.setHours(now.getHours() - 1)
+        start.setHours(start.getHours() - 1)
         break
       case '24h':
-        start.setDate(now.getDate() - 1)
+        start.setDate(start.getDate() - 1)
         break
       case '7d':
-        start.setDate(now.getDate() - 7)
+        start.setDate(start.getDate() - 7)
         break
       case '30d':
-        start.setDate(now.getDate() - 30)
+        start.setDate(start.getDate() - 30)
         break
     }
 
     params.start_time = start.toISOString()
-    params.end_time = now.toISOString()
   }
 
   // Add sorting parameters
@@ -796,7 +798,8 @@ const buildQueryParams = () => {
 
 // Methods
 let loadSeq = 0
-const loadLogs = async () => {
+const loadLogs = async ({ keepRange = false } = {}) => {
+  if (!keepRange) rangeEnd = new Date()
   const request = ++loadSeq // a slower response to older filters must not replace newer rows
   loading.value = true
   loadError.value = null
@@ -868,10 +871,11 @@ const applySorting = () => {
   loadLogs()
 }
 
+// All logs of the request: every other filter would hide some of them
 const filterByRequestId = requestId => {
-  filters.value.requestId = requestId
-  currentPage.value = 1
-  loadLogs()
+  filters.value = { level: null, source: '', requestId, timeRange: 'all' }
+  searchQuery.value = ''
+  applyFilters()
 }
 
 const toggleFrontendFilter = () => {
@@ -892,7 +896,7 @@ const showLogDetails = log => {
 const exportLogs = async () => {
   exporting.value = true
   try {
-    const data = await logsApi.exportLogs(buildQueryParams())
+    const data = await logsApi.exportLogs(buildQueryParams(new Date()))
 
     // Create and download JSON file
     const blob = new Blob([JSON.stringify(data, null, 2)], {
@@ -977,7 +981,7 @@ const formatRequestBody = body => {
 
 const updatePage = newPage => {
   currentPage.value = newPage
-  loadLogs()
+  loadLogs({ keepRange: true })
 }
 
 const updateItemsPerPage = newValue => {
@@ -986,15 +990,6 @@ const updateItemsPerPage = newValue => {
   currentPage.value = 1 // Reset to first page when changing items per page
   loadLogs()
 }
-
-// Watch filters
-watch(
-  () => filters.value.timeRange,
-  () => {
-    currentPage.value = 1
-    loadLogs()
-  }
-)
 
 // Lifecycle
 onMounted(() => {

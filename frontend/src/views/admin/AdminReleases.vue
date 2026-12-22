@@ -106,7 +106,7 @@
                   <span v-else class="text-muted-foreground">&mdash;</span>
                 </TableCell>
                 <TableCell>
-                  <span v-if="item.published_at" class="tabular-nums">{{
+                  <span v-if="item.status === 'published'" class="tabular-nums">{{
                     formatDate(item.published_at)
                   }}</span>
                   <span v-else class="text-muted-foreground">Not published</span>
@@ -244,7 +244,7 @@
 
     <!-- Release Details Dialog -->
     <Dialog v-model:open="showDetailsDialog">
-      <DialogContent class="max-w-[700px]">
+      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[700px]">
         <DialogHeader>
           <DialogTitle class="flex items-center gap-2">
             Release {{ selectedRelease?.version }}
@@ -252,7 +252,7 @@
           </DialogTitle>
         </DialogHeader>
 
-        <div v-if="selectedRelease" class="space-y-4">
+        <div v-if="selectedRelease" class="min-w-0 space-y-4">
           <!-- Release Information -->
           <div class="space-y-3">
             <div class="flex items-center gap-3 border-b pb-2">
@@ -271,7 +271,10 @@
               </div>
             </div>
 
-            <div v-if="selectedRelease.published_at" class="flex items-center gap-3 border-b pb-2">
+            <div
+              v-if="selectedRelease.status === 'published'"
+              class="flex items-center gap-3 border-b pb-2"
+            >
               <CalendarCheck class="size-5 text-muted-foreground" aria-hidden="true" />
               <div>
                 <div class="text-xs text-muted-foreground">Published</div>
@@ -311,7 +314,7 @@
               <div class="flex-1">
                 <div class="text-xs text-muted-foreground">Checksum (SHA256)</div>
                 <div class="flex items-center gap-1">
-                  <code class="text-xs">{{ selectedRelease.export_checksum }}</code>
+                  <code class="text-xs break-all">{{ selectedRelease.export_checksum }}</code>
                   <Button
                     variant="ghost"
                     size="icon"
@@ -351,8 +354,11 @@
                 <ExternalLink class="size-3" aria-hidden="true" />
               </a>
             </div>
-            <div class="rounded-md border p-3 relative">
-              <code class="text-xs">{{ generateCitation(selectedRelease) }}</code>
+            <p v-if="selectedRelease.status !== 'published'" class="text-sm text-muted-foreground">
+              Available once the release is published.
+            </p>
+            <div v-else class="relative rounded-md border p-3 pr-10">
+              <code class="text-xs wrap-anywhere">{{ generateCitation(selectedRelease) }}</code>
               <Button
                 variant="ghost"
                 size="icon"

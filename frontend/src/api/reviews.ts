@@ -4,7 +4,6 @@
 
 import apiClient from './client'
 import type { EvidenceStrength } from './curation'
-import { getApiErrorMessage } from '@/utils/apiError'
 
 export type ReviewState = 'in_review' | 'changes_requested' | 'under_discussion'
 export type ReviewDecision =
@@ -297,9 +296,6 @@ export interface ReviewCommentItem {
   created_at: string
   updated_at: string
 }
-
-/** @deprecated Import getApiErrorMessage from '@/utils/apiError' instead. */
-export const extractReviewApiError = getApiErrorMessage
 
 export const reviewsApi = {
   async getMyQueue(): Promise<MyQueueResponse> {

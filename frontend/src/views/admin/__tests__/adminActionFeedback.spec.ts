@@ -174,6 +174,17 @@ describe('database backups', () => {
     await click('Restore Database')
     expect(messages('error')).toEqual([])
     expect(messages('warning')[0]).toContain('may still restore the backup')
+    expect(isOpen('Restore Database Backup')).toBe(false) // no second restore with one click
+  })
+
+  it('closes the create dialog when only the answer timed out', async () => {
+    routes['POST /api/admin/backups/create'] = { status: 504, data: '<html>Gateway</html>' }
+    await show(AdminBackups)
+    await click('Create Backup')
+    expect(document.getElementById('include-logs')).not.toBeNull()
+    await click('Create Backup')
+    expect(messages('warning')[0]).toContain('may still create the backup')
+    expect(document.getElementById('include-logs')).toBeNull()
   })
 
   it('names the restored backup and leaves the dialog of another one open', async () => {
