@@ -112,6 +112,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    comments, identities = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT (SELECT count(*) FROM gda_review_comments),"
+                " (SELECT count(*) FROM user_identities)"
+            )
+        )
+        .one()
+    )
+    if comments or identities:
+        raise RuntimeError(
+            f"cannot downgrade 0033: it would delete {comments} review comments and"
+            f" {identities} linked accounts"
+        )
     op.drop_index("ix_user_identities_user_id", table_name="user_identities")
     op.drop_table("user_identities")
 

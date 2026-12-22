@@ -70,6 +70,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    assessments = op.get_bind().execute(sa.text(f"SELECT count(*) FROM {TABLE}")).scalar_one()
+    if assessments:
+        raise RuntimeError(
+            f"cannot downgrade 0028: it would delete {assessments} no-association assessments"
+        )
     op.drop_index("uq_gnaa_active_gene", table_name=TABLE)
     op.drop_index(f"ix_{TABLE}_gene_id", table_name=TABLE)
     op.drop_table(TABLE)
