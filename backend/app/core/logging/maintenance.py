@@ -1,86 +1,111 @@
 """
-Automated maintenance tasks for the logging system.
-
-Provides scheduled tasks for log cleanup and monitoring.
+Periodic housekeeping: log retention, log volume checks and expired cache rows.
 """
 
 import asyncio
+import threading
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import text
 
+from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+# First pass shortly after start, so a deployment restarted daily still prunes
+INITIAL_DELAY_SECONDS = 60.0
+MIN_INTERVAL_SECONDS = 60.0
+
 
 class LogMaintenance:
-    """Handles automated log maintenance tasks."""
+    """
+    One background loop for all periodic housekeeping.
+
+    Every ``CACHE_CLEANUP_INTERVAL`` seconds it removes expired cache entries and checks the
+    log volume; log retention runs in the same loop every ``cleanup_interval_hours``.
+    """
 
     def __init__(
         self,
         retention_days: int = 30,
         cleanup_interval_hours: int = 24,
+        initial_delay_seconds: float = INITIAL_DELAY_SECONDS,
+        interval_seconds: float | None = None,
     ):
         """
         Initialize log maintenance configuration.
 
         Args:
             retention_days: Number of days to retain logs
-            cleanup_interval_hours: Hours between cleanup runs
+            cleanup_interval_hours: Hours between log retention runs
+            initial_delay_seconds: Wait before the first pass
+            interval_seconds: Seconds between passes (default CACHE_CLEANUP_INTERVAL)
         """
         self.retention_days = retention_days
         self.cleanup_interval_hours = cleanup_interval_hours
-        self._cleanup_task: asyncio.Task[None] | None = None
-        self._monitor_task: asyncio.Task[None] | None = None
+        self.initial_delay_seconds = initial_delay_seconds
+        self.interval_seconds = (
+            max(settings.CACHE_CLEANUP_INTERVAL, MIN_INTERVAL_SECONDS)
+            if interval_seconds is None
+            else interval_seconds
+        )
+        self._task: asyncio.Task[None] | None = None
+        self._stopping = threading.Event()  # seen by the cleanup thread, which outlives a cancel
 
     async def start(self) -> None:
-        """Start automated maintenance tasks."""
+        """Start the maintenance loop."""
         await logger.info(
             "Starting log maintenance",
             retention_days=self.retention_days,
             cleanup_interval_hours=self.cleanup_interval_hours,
+            interval_seconds=self.interval_seconds,
         )
-
-        # Start cleanup task
-        self._cleanup_task = asyncio.create_task(self._cleanup_loop())
-
-        # Start monitoring task
-        self._monitor_task = asyncio.create_task(self._monitor_loop())
+        self._stopping.clear()
+        self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
-        """Stop automated maintenance tasks."""
-        if self._cleanup_task:
-            self._cleanup_task.cancel()
-
-        if self._monitor_task:
-            self._monitor_task.cancel()
+        """Stop the maintenance loop and wait until it has ended."""
+        self._stopping.set()
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
 
         await logger.info("Log maintenance stopped")
 
-    async def _cleanup_loop(self) -> None:
-        """Background loop for periodic log cleanup."""
+    async def _loop(self) -> None:
+        """Run the housekeeping steps periodically; a failing step never ends the loop."""
+        next_retention = 0.0
+        await asyncio.sleep(self.initial_delay_seconds)
         while True:
-            try:
-                await asyncio.sleep(self.cleanup_interval_hours * 3600)
-                await self.cleanup_old_logs()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                await logger.error("Cleanup loop error", error=e)
+            await self._step("cache cleanup", self.cleanup_expired_cache)
+            if time.monotonic() >= next_retention and await self._step(
+                "log retention", self.cleanup_old_logs
+            ):
+                next_retention = time.monotonic() + self.cleanup_interval_hours * 3600
+            await self._step("log volume check", self.monitor_log_volume)
+            await asyncio.sleep(self.interval_seconds)
 
-    async def _monitor_loop(self) -> None:
-        """Background loop for monitoring log volume."""
-        while True:
-            try:
-                await asyncio.sleep(3600)  # Check every hour
-                await self.monitor_log_volume()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                await logger.error("Monitor loop error", error=e)
+    async def _step(self, name: str, run: Callable[[], Awaitable[Any]]) -> bool:
+        """Run one housekeeping step; True when it did not fail."""
+        try:
+            await run()
+            return True
+        except Exception as e:
+            await logger.error("Maintenance step failed", error=e, step=name)
+            return False
+
+    async def cleanup_expired_cache(self) -> int:
+        """Remove expired cache entries from memory and database."""
+        from app.core.cache_service import get_cache_service
+        from app.core.database import SessionLocal
+
+        with SessionLocal() as db:  # enables the database layer; opens no connection itself
+            return await get_cache_service(db).cleanup_expired()
 
     def _cleanup_old_logs_sync(self) -> tuple[int, datetime]:
         """Run log retention cleanup synchronously (intended for asyncio.to_thread)."""
@@ -135,7 +160,8 @@ class LogMaintenance:
                     if deleted < batch_size:
                         break
 
-                    time.sleep(0.1)  # Brief pause between batches
+                    if self._stopping.wait(0.1):  # Brief pause between batches
+                        break
 
             return total_deleted, cutoff_time
 
