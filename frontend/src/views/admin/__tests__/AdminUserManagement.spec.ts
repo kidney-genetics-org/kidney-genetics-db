@@ -235,11 +235,12 @@ describe('AdminUserManagement answers that arrive late', () => {
   }
 
   it('warns that an account still has to be linked', async () => {
-    const detail = 'It is not linked to KGDB yet: they link it from their profile.'
+    const detail = 'It is linked to another KGDB account.'
     const result = await assign({ status: 'link_required', detail })
     expect(result.getAttribute('role')).toBe('alert')
     expect(result.className).toContain('warning')
     expect(result.textContent).toContain('Action needed')
+    expect(result.textContent).not.toContain('not linked yet')
     expect(result.textContent).toContain(detail)
     const footer = [...document.querySelectorAll('[role="dialog"] button')].map(b =>
       b.textContent?.trim()

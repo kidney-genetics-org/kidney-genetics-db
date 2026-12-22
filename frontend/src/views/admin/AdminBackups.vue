@@ -444,6 +444,7 @@ const handleCreateBackup = async formData => {
     dialogs.value.create = false
   } catch (error) {
     reportLongFailure('create the backup', error)
+    if (isUnanswered(error)) dialogs.value.create = false // one more click would start another
   }
   await refresh()
 }
@@ -474,6 +475,7 @@ const handleRestoreBackup = async options => {
     closeDialog('restore', backup)
   } catch (error) {
     reportLongFailure('restore the backup', error)
+    if (isUnanswered(error)) closeDialog('restore', backup) // one more click would restore again
   }
   // Also after a failure: the safety backup is listed by then
   await refresh()

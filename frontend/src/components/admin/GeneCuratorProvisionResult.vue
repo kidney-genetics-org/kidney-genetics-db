@@ -35,7 +35,7 @@ async function copySetupUrl() {
     <div v-if="outcome.kind === 'action'" class="space-y-1 text-sm">
       <p class="flex items-center gap-2 font-medium text-warning">
         <TriangleAlert class="size-4 shrink-0" aria-hidden="true" />
-        Action needed: the account is not linked yet
+        Action needed in Gene Curator
       </p>
       <p class="text-foreground">{{ outcome.message }}</p>
     </div>

@@ -553,7 +553,7 @@ describe('AdminReview', () => {
   })
 
   it('warns when the invited person still has to link the Gene Curator account', async () => {
-    const detail = 'It is not linked to KGDB yet: they link it from their profile.'
+    const detail = 'It is linked to another KGDB account.'
     vi.mocked(reviewsApi.getAdminOverview).mockResolvedValue(makeOverview())
     vi.mocked(reviewsApi.inviteReviewer).mockResolvedValueOnce({
       user_id: 57,
