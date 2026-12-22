@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.cache_service import get_cache_service
+from app.core.database import SessionLocal
 from app.core.logging import get_logger
 
 _PERCENTILE_QUERIES = {
@@ -165,10 +166,10 @@ class PercentileService:
             return {}
 
         try:
-            # Use the allowlisted view query to get percentiles
-            result = self.session.execute(query)
-
-            rows = result.fetchall()
+            # Own session: this thread outlives the caller's timeout, and a Session must not be
+            # used by two threads
+            with SessionLocal() as session:
+                rows = session.execute(query).fetchall()
 
             if not rows:
                 self.logger.sync_warning(
