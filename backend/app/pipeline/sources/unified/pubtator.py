@@ -431,6 +431,7 @@ class PubTatorUnifiedSource(UnifiedDataSource):
     async def _read_page(self, page: int, query: str, stats: dict[str, Any]) -> dict | None:
         """Fetch a page; None if it failed. Raises once too many pages in a row failed."""
         error = "no usable response"
+        response: dict | None
         try:
             response = await self._fetch_page(page, query)
         except Exception as e:  # all retries exhausted
