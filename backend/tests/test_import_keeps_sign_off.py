@@ -16,6 +16,7 @@ from app.services import gene_disease_association_service as workflow
 from tests.fixtures.review_races import SYMBOLS, committed  # noqa: F401 - fixture
 from tests.test_expert_review_rules import _make_reviewer
 from tests.test_gene_curator_import import (  # noqa: F401 - fixtures
+    ADOPTION,
     AI_ROW,
     MENDELIAN,
     SUSCEPTIBILITY,
@@ -116,6 +117,40 @@ def test_an_export_without_evidence_never_replaces_a_record(
     assert not report["replaced"] + report["metadata_updated"] + report["sign_offs_reset"]
     db_session.refresh(record)
     assert workflow.to_response(record) == before
+
+
+def test_an_export_without_evidence_updates_a_record_that_never_had_any(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+) -> None:
+    """E.g. an adopted ClinGen classification, which has no evidence rows of its own."""
+    bare = _row(MENDELIAN, **AI_ROW, adoption=ADOPTION, pmids=[], evidence=None)
+    gc.import_export(db_session, [bare], admin)
+    [record] = _records(db_session)
+    assert record.evidence_strength == "Definitive"
+    report = gc.import_export(db_session, [_row(bare, final_classification="moderate")], admin)
+    assert report["rejected"] == [] and len(report["replaced"]) == 1
+    assert record.evidence_strength == "Moderate"
+
+
+def test_changed_content_keeps_a_methodology_version_the_export_lacks(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+) -> None:
+    gc.import_export(db_session, [AI], admin)
+    [record] = _records(db_session)
+    version = record.methodology_version
+    lacking = {"methodology": {**AI["methodology"], "version": None}}
+    changed = _row(_changed(evidence_summary="New version."), **lacking)
+    [replaced] = gc.import_export(db_session, [changed], admin)["replaced"]
+    assert replaced["changed_fields"] == ["evidence_summary"]
+    assert version is not None and record.methodology_version == version
+    # another methodology: its version is unknown, not the old one
+    other = {"methodology": {"schema_name": "Another SOP", "version": None}}
+    gc.import_export(db_session, [_row(changed, **other)], admin)
+    assert (record.methodology, record.methodology_version) == ("Another SOP", None)
 
 
 def test_a_missing_methodology_version_is_not_a_change(

@@ -883,15 +883,29 @@ def _sign_off(record: GDA) -> dict[str, Any] | None:
     }
 
 
+def _keep_version(record: GDA, values: dict[str, Any]) -> dict[str, Any]:
+    """A version missing from the export is not a change while the methodology is the same."""
+    if values["methodology_version"] is None and values["methodology"] == record.methodology:
+        return {**values, "methodology_version": record.methodology_version}
+    return values
+
+
+def _loses_evidence(record: GDA, item: dict[str, Any], values: dict[str, Any]) -> bool:
+    """An export without evidence would erase something the record holds."""
+    if item.get("evidence") is not None:
+        return False
+    fields = ("evidence_summary", "diagnostics", "clinical_group")
+    if any(getattr(record, f) and not values[f] for f in fields):
+        return True
+    return bool(set(record.evidence_data or {}) - set(values["evidence_data"] or {}))
+
+
 def _changes(record: GDA, item: dict[str, Any], values: dict[str, Any]) -> set[str]:
     """The fields in which an export row says something else than the record."""
     approval = _approval(item)
     if approval["kind"] == (record.approval_kind or "human"):
         values = {**values, "approval_model": approval["model"]}
-    changed = changed_fields(record, values)
-    if values["methodology_version"] is None and "methodology" not in changed:
-        changed.discard("methodology_version")  # not exported, so not known to have changed
-    return changed
+    return changed_fields(record, _keep_version(record, values))
 
 
 def _reimport(
@@ -906,7 +920,7 @@ def _reimport(
 ) -> None:
     """Update a locked record from a changed export row. Only a change in reviewed content (or an
     AI approval that became human, or the reverse) starts its review over."""
-    if item.get("evidence") is None:  # would erase the synopsis, diagnostics and evidence
+    if _loses_evidence(record, item, values):
         db.commit()  # release the lock
         reason = (
             "evidence is null: export with a kidney-genetics member's token; "
@@ -914,6 +928,7 @@ def _reimport(
         )
         report["rejected"].append({**ref, "record_id": record.id, "reason": reason})
         return
+    values = _keep_version(record, values)
     approval = _approval(item)
     changed = _changes(record, item, values)
     if approval["kind"] != (record.approval_kind or "human"):
