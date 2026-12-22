@@ -74,6 +74,7 @@ jobs:
               - 'Makefile'
               - 'mcp/contract/**'
               - '.github/scripts/**'
+              - '.env*.example'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
@@ -96,7 +97,7 @@ jobs:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || inputs.run_all || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       DATABASE_URL: postgresql://kidney_user:kidney_pass@localhost:5432/kidney_genetics_test
       JWT_SECRET_KEY: ${{ secrets.TEST_JWT_SECRET_KEY || 'test-jwt-secret-key-minimum-32-characters-long' }}
@@ -114,6 +115,16 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      # The ARQ worker tests skip without it
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -146,9 +157,12 @@ jobs:
         run: uv run ruff format --check app/
 
       # Security gates reuse the synced environment; the weekly security.yml run catches new advisories.
+      # Ignored, here and in security.yml: CVE-2026-137940 (Pillow, no fixed release yet). It needs
+      # PIL.ImageMath, which neither this code nor the packages that bring Pillow in use
+      # (gseapy, matplotlib). Remove the exception once Pillow has a fix. Reviewed: 2026-12-22
       - name: Audit Python dependencies (pip-audit)
         working-directory: backend
-        run: uv run pip-audit --vulnerability-service pypi --progress-spinner off
+        run: uv run pip-audit --vulnerability-service pypi --progress-spinner off --ignore-vuln CVE-2026-137940
 
       - name: Python SAST (Bandit)
         working-directory: backend
@@ -182,8 +196,8 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://kidney_user:kidney_pass@localhost:5432/kidney_genetics_test
           TESTING: "true"
-        # Timeout after 10 minutes to prevent hanging
-        timeout-minutes: 10
+        # Prevent hanging; a run takes 6 to 9 minutes
+        timeout-minutes: 20
         run: uv run pytest tests/ -v --cov=app --cov-report=xml --cov-report=term-missing --timeout=300
 
       # mcp-ci only compares generated code with the committed snapshot
