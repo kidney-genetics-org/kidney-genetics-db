@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /** Sticky review panel for an assigned domain expert on CuratedGene (Phase 0). */
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ArrowRight, CircleCheck, ExternalLink, HelpCircle, MessageSquare } from 'lucide-vue-next'
+import { toast } from 'vue-sonner'
 import { isPublicUrl, type Association } from '@/api/curation'
 import {
   QUICK_COMMENT_TEMPLATES,
   REVIEW_CHECK_ITEMS,
   SCORE_ANCHORS,
-  extractReviewApiError,
   reviewsApi,
   type AssignmentState,
   type ExistingReviewSummary,
@@ -20,6 +20,9 @@ import ReviewChip from '@/components/curation/ReviewChip.vue'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAuthStore } from '@/stores/auth'
+import { emptyChecks, useReviewDraftsStore, type ReviewDraft } from '@/stores/reviewDrafts'
+import { useReviewsStore } from '@/stores/reviews'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 const props = defineProps<{
   association: Association
@@ -46,15 +49,6 @@ const DECISION_LABELS: Record<ReviewDecision, string> = {
   outside_expertise: 'Outside my expertise'
 }
 
-const emptyChecks = (): ReviewChecks => ({
-  entity: false,
-  lumping_splitting: false,
-  evidence: false,
-  classification: false,
-  kidney_phenotype: false,
-  summary: false
-})
-
 const authStore = useAuthStore()
 
 const publicCreditLabel = computed(() => {
@@ -66,66 +60,81 @@ const publicCreditLabel = computed(() => {
   return 'Off (anonymous)'
 })
 
-interface ReviewDraft {
-  checks: ReviewChecks
-  score: number | null
-  comment: string
+const draftsStore = useReviewDraftsStore()
+const reviewsStore = useReviewsStore()
+
+// The draft store is the form's only state, so input always belongs to the shown association
+const draft = computed<ReviewDraft>(
+  () =>
+    draftsStore.reviewDraft(props.association.id) ?? {
+      checks: emptyChecks(),
+      score: null,
+      comment: '',
+      recordVersion: props.association.updated_at
+    }
+)
+function editDraft(changes: Partial<ReviewDraft>): void {
+  if (locked.value) return
+  reloading = false
+  draftsStore.saveReviewDraft(props.association.id, { ...draft.value, ...changes })
+}
+/** The record moved on since this draft was started: nothing may be decided until that is seen */
+const recordChanged = computed(() => draft.value.recordVersion !== props.association.updated_at)
+// Ticks confirm content that has since changed, so they never carry over
+const checks = computed(() => (recordChanged.value ? emptyChecks() : draft.value.checks))
+const score = computed(() => draft.value.score)
+const comment = computed({
+  get: () => draft.value.comment,
+  set: value => editDraft({ comment: value })
+})
+function acknowledgeChange(): void {
+  editDraft({ recordVersion: props.association.updated_at, checks: emptyChecks() })
+  // The button is gone now, and the checks are what comes next
+  void nextTick(() => checkAllRef.value?.focus())
 }
 
-const drafts = new Map<number, ReviewDraft>()
+/** Association whose decision is on its way */
+const submittingId = ref<number | null>(null)
+/** The submitted form is frozen: what is typed after the click would not be sent */
+const locked = computed(() => submittingId.value === props.association.id)
 
-const checks = reactive<ReviewChecks>(emptyChecks())
-const score = ref<number | null>(null)
-const comment = ref('')
-const submitting = ref(false)
-const errorMessage = ref<string | null>(null)
-const isConflict = ref(false)
+interface Failure {
+  message: string
+  conflict: boolean
+  /** Record version it happened on; a newer version answers it */
+  version: string
+}
+/** Why the last decision was not sent, by association */
+const failures = ref<Record<number, Failure>>({})
+const shownFailure = computed(() => {
+  const failure = failures.value[props.association.id]
+  return failure?.version === props.association.updated_at ? failure : null
+})
+function fail(message: string): void {
+  const { id, updated_at: version } = props.association
+  failures.value[id] = { message, conflict: false, version }
+}
 const showRubric = ref(false)
 type Focusable = { focus: () => void }
 
 const commentRef = ref<Focusable | null>(null)
+const noticeRef = ref<Focusable | null>(null)
+const closedRef = ref<Focusable | null>(null)
+const checkAllRef = ref<Focusable | null>(null)
 const scoreButtons = ref<Array<Focusable | null>>([])
 
 let openedAt = Date.now()
+let unmounted = false
+onUnmounted(() => {
+  unmounted = true
+})
 
-function hasDraftInput(): boolean {
-  return (
-    score.value !== null ||
-    comment.value.length > 0 ||
-    REVIEW_CHECK_ITEMS.some(item => checks[item.key])
-  )
+/** A reload was asked for, and the reviewer has not gone on since */
+let reloading = false
+function reload(): void {
+  reloading = true
+  emit('reload')
 }
-
-watch(
-  () => props.association.id,
-  (newId, oldId) => {
-    if (oldId !== undefined && oldId !== newId) {
-      if (hasDraftInput()) {
-        drafts.set(oldId, {
-          checks: { ...checks },
-          score: score.value,
-          comment: comment.value
-        })
-      } else {
-        drafts.delete(oldId)
-      }
-    }
-
-    const saved = drafts.get(newId)
-    if (saved) {
-      Object.assign(checks, saved.checks)
-      score.value = saved.score
-      comment.value = saved.comment
-    } else {
-      Object.assign(checks, emptyChecks())
-      score.value = null
-      comment.value = ''
-    }
-    errorMessage.value = null
-    isConflict.value = false
-    openedAt = Date.now()
-  }
-)
 
 const showExistingSummary = computed(() =>
   Boolean(
@@ -142,15 +151,38 @@ const isClosedWithoutReview = computed(
     Boolean(props.assignmentState && props.assignmentState !== 'assigned')
 )
 
+const isClosed = computed(() => showExistingSummary.value || isClosedWithoutReview.value)
+
+// The reload takes the focused button away: move focus to what it brought. The record and the
+// assignment arrive separately, so this can happen twice.
+watch(
+  () => [props.association.id, props.association.updated_at, isClosed.value],
+  ([id], [previousId]) => {
+    if (id !== previousId) {
+      openedAt = Date.now()
+      reloading = false
+    }
+    if (!reloading) return
+    void nextTick(() => (isClosed.value ? closedRef : noticeRef).value?.focus())
+  }
+)
+
 const canRelease = computed(() => score.value !== null && score.value >= 7)
 
-const allChecked = computed(() => REVIEW_CHECK_ITEMS.every(item => checks[item.key]))
+const decisionsDisabled = computed(() => submittingId.value !== null || recordChanged.value)
+
+const allChecked = computed(() => REVIEW_CHECK_ITEMS.every(item => checks.value[item.key]))
 
 function toggleAllChecks(): void {
   const next = !allChecked.value
-  for (const item of REVIEW_CHECK_ITEMS) {
-    checks[item.key] = next
-  }
+  const all = emptyChecks()
+  for (const item of REVIEW_CHECK_ITEMS) all[item.key] = next
+  editDraft({ checks: all })
+}
+
+function setCheck(key: keyof ReviewChecks, event: Event): void {
+  const { checked } = event.target as HTMLInputElement
+  editDraft({ checks: { ...checks.value, [key]: checked } })
 }
 
 function insertTemplate(template: string): void {
@@ -158,11 +190,11 @@ function insertTemplate(template: string): void {
   commentRef.value?.focus()
 }
 
+const SCORE_REQUIRED = 'Please select an agreement score from 0 to 10.'
+
 function selectScore(value: number): void {
-  score.value = value
-  if (errorMessage.value === 'Please select an agreement score from 0 to 10.') {
-    errorMessage.value = null
-  }
+  editDraft({ score: value })
+  if (shownFailure.value?.message === SCORE_REQUIRED) delete failures.value[props.association.id]
 }
 
 function setScoreButtonRef(el: unknown, index: number): void {
@@ -190,14 +222,14 @@ function onScoreKeydown(event: KeyboardEvent, current: number): void {
 }
 
 async function submit(decision: ReviewDecision): Promise<void> {
-  if (submitting.value) return
-  errorMessage.value = null
-  isConflict.value = false
+  if (submittingId.value !== null || recordChanged.value) return
+  reloading = false
+  delete failures.value[props.association.id]
 
   if (decision === 'release' && !canRelease.value) return
 
   if (decision !== 'release' && !comment.value.trim()) {
-    errorMessage.value = 'Please add a comment before submitting this decision.'
+    fail('Please add a comment before submitting this decision.')
     commentRef.value?.focus()
     return
   }
@@ -206,42 +238,44 @@ async function submit(decision: ReviewDecision): Promise<void> {
     (decision === 'release_minor_edits' || decision === 'do_not_release') &&
     score.value === null
   ) {
-    errorMessage.value = 'Please select an agreement score from 0 to 10.'
+    fail(SCORE_REQUIRED)
     return
   }
 
-  submitting.value = true
+  // The reviewer may open another association or gene before the server answers
+  const { id: associationId, updated_at: version, disease_name: disease } = props.association
+  submittingId.value = associationId
   try {
     const timeSpentSeconds = Math.max(0, Math.round((Date.now() - openedAt) / 1000))
-    const response = await reviewsApi.submitReview(props.association.id, {
-      expected_updated_at: props.association.updated_at,
-      checks: { ...checks },
+    const response = await reviewsApi.submitReview(associationId, {
+      expected_updated_at: version,
+      checks: { ...checks.value },
       score: score.value,
       decision,
       comment: comment.value.trim() || null,
       time_spent_seconds: timeSpentSeconds
     })
-    drafts.delete(props.association.id)
-    Object.assign(checks, emptyChecks())
-    score.value = null
-    comment.value = ''
-    emit('submitted', response)
-  } catch (err: unknown) {
-    const apiErr = err as {
-      response?: { status?: number; data?: { detail?: string; error?: { detail?: string } } }
-    }
-    if (apiErr.response?.status === 409) {
-      isConflict.value = true
-      errorMessage.value =
-        'This record changed since you loaded it. Reload the record before submitting your review.'
+    draftsStore.saveReviewDraft(associationId, null)
+    if (unmounted) {
+      // The page that would confirm it and refresh the open count is gone
+      toast.success(`Your review of ${disease} was submitted.`)
+      void reviewsStore.refreshOpenCount()
     } else {
-      errorMessage.value = extractReviewApiError(
-        err,
-        'Could not submit your review. Please try again.'
-      )
+      emit('submitted', response)
+    }
+  } catch (err: unknown) {
+    const conflict = (err as { response?: { status?: number } }).response?.status === 409
+    const message = conflict
+      ? 'This record changed since you loaded it. Reload the record before submitting your review.'
+      : getApiErrorMessage(err, 'Could not submit your review. Please try again.')
+    failures.value[associationId] = { message, conflict, version }
+    if (unmounted || props.association.id !== associationId) {
+      toast.error(`Your review of ${disease} was not sent`, {
+        description: `${message} Your input is kept.`
+      })
     }
   } finally {
-    submitting.value = false
+    submittingId.value = null
   }
 }
 </script>
@@ -340,8 +374,10 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
     <div
       v-if="showExistingSummary && existingReview"
+      ref="closedRef"
+      tabindex="-1"
       data-testid="existing-review-summary"
-      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm"
+      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <p class="font-semibold text-foreground">{{ DECISION_LABELS[existingReview.decision] }}</p>
       <p v-if="existingReview.score !== null" class="text-foreground">
@@ -364,13 +400,23 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
     <div
       v-else-if="isClosedWithoutReview"
-      class="rounded-lg border border-border bg-muted p-3.5 text-sm text-muted-foreground"
+      ref="closedRef"
+      tabindex="-1"
+      data-testid="closed-assignment"
+      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {{
-        assignmentState === 'declined'
-          ? 'This gene was returned to the pool as outside your expertise.'
-          : 'This assignment is complete.'
-      }}
+      <p>
+        {{
+          assignmentState === 'declined'
+            ? 'This gene was returned to the pool as outside your expertise.'
+            : 'This assignment is complete.'
+        }}
+      </p>
+      <!-- Closed by someone else while the reviewer was writing: let them copy the text -->
+      <div v-if="comment" data-testid="unsent-comment" class="space-y-1">
+        <p class="font-medium text-foreground">Your unsent comment</p>
+        <p class="whitespace-pre-line [overflow-wrap:anywhere]">{{ comment }}</p>
+      </div>
     </div>
 
     <template v-else>
@@ -379,8 +425,10 @@ async function submit(decision: ReviewDecision): Promise<void> {
         <div class="flex items-center justify-between gap-2">
           <span aria-hidden="true" class="text-sm font-semibold">Checks</span>
           <button
+            ref="checkAllRef"
             type="button"
-            class="cursor-pointer rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            class="cursor-pointer rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="locked || recordChanged"
             @click="toggleAllChecks"
           >
             {{ allChecked ? 'Clear' : 'Check all 6' }}
@@ -393,9 +441,11 @@ async function submit(decision: ReviewDecision): Promise<void> {
         >
           <label class="flex flex-1 cursor-pointer items-start gap-2 text-[13px] leading-snug">
             <input
-              v-model="checks[item.key]"
               type="checkbox"
+              :checked="checks[item.key]"
+              :disabled="locked || recordChanged"
               class="mt-0.5 size-4 shrink-0 cursor-pointer rounded-xs accent-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              @change="setCheck(item.key, $event)"
             />
             <span>{{ item.label }}</span>
           </label>
@@ -441,6 +491,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
                   ? 'border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/20 hover:bg-primary/15'
                   : 'border-input bg-card text-foreground hover:bg-muted'
             ]"
+            :disabled="locked"
             @click="selectScore(n)"
             @keydown="onScoreKeydown($event, n)"
           >
@@ -464,7 +515,8 @@ async function submit(decision: ReviewDecision): Promise<void> {
             v-for="tpl in QUICK_COMMENT_TEMPLATES"
             :key="tpl"
             type="button"
-            class="cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            class="cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="locked"
             @click="insertTemplate(tpl)"
           >
             {{ tpl }}
@@ -475,8 +527,9 @@ async function submit(decision: ReviewDecision): Promise<void> {
           ref="commentRef"
           v-model="comment"
           rows="3"
+          :disabled="locked"
           placeholder="Name the evidence row or sentence you mean"
-          class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+          class="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
         />
         <p class="text-xs text-muted-foreground">
           Anything but Release needs a comment. Do not release marks the record as under expert
@@ -489,17 +542,33 @@ async function submit(decision: ReviewDecision): Promise<void> {
         class="sticky bottom-0 z-10 -mx-3.5 -mb-3.5 mt-2 space-y-1.5 border-t border-border bg-card/95 px-3.5 py-2.5 backdrop-blur-xs"
       >
         <div
-          v-if="errorMessage"
+          v-if="recordChanged"
+          ref="noticeRef"
+          role="status"
+          tabindex="-1"
+          data-testid="record-changed-notice"
+          class="space-y-2 rounded-md border border-warning/40 bg-warning-subtle px-3 py-2 text-sm text-warning outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <p>
+            This record changed after you started your review. Your score and comment are kept. Your
+            checks are cleared: read the updated record and check it again.
+          </p>
+          <Button type="button" variant="outline" size="sm" @click="acknowledgeChange">
+            I have seen the change
+          </Button>
+        </div>
+        <div
+          v-if="shownFailure"
           role="alert"
           class="space-y-2 rounded-md border border-danger/40 bg-danger-subtle px-3 py-2 text-sm text-danger"
         >
-          <p>{{ errorMessage }}</p>
+          <p>{{ shownFailure.message }}</p>
           <Button
-            v-if="isConflict"
+            v-if="shownFailure.conflict"
             type="button"
             variant="outline"
             size="sm"
-            @click="emit('reload')"
+            @click="reload"
           >
             Reload record
           </Button>
@@ -522,7 +591,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
           <Button
             type="button"
             class="min-h-11 w-full lg:min-h-9"
-            :disabled="!canRelease || submitting"
+            :disabled="!canRelease || decisionsDisabled"
             @click="submit('release')"
           >
             <CircleCheck class="size-4" aria-hidden="true" />
@@ -532,7 +601,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
             type="button"
             variant="outline"
             class="min-h-11 w-full lg:min-h-9"
-            :disabled="submitting"
+            :disabled="decisionsDisabled"
             @click="submit('release_minor_edits')"
           >
             Release after minor edits
@@ -541,7 +610,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
             type="button"
             variant="outline"
             class="min-h-11 w-full border-warning/40 text-warning hover:bg-warning-subtle hover:text-warning lg:min-h-9"
-            :disabled="submitting"
+            :disabled="decisionsDisabled"
             @click="submit('do_not_release')"
           >
             <MessageSquare class="size-4" aria-hidden="true" />
@@ -550,7 +619,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
           <button
             type="button"
             class="min-h-10 w-full cursor-pointer rounded-md text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-7"
-            :disabled="submitting"
+            :disabled="decisionsDisabled"
             @click="submit('outside_expertise')"
           >
             Outside my expertise

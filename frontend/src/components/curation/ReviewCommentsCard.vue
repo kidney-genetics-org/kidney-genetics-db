@@ -12,9 +12,9 @@ import {
   RotateCcw,
   X
 } from 'lucide-vue-next'
+import { toast } from 'vue-sonner'
 import {
   QUICK_COMMENT_TEMPLATES,
-  extractReviewApiError,
   reviewsApi,
   type ReviewCommentItem,
   type ReviewCommentStatus
@@ -22,16 +22,21 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useReviewDraftsStore } from '@/stores/reviewDrafts'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 const props = withDefaults(
   defineProps<{
     associationId: number
     associationLabel?: string
     selectedAnchor?: string | null
+    /** Changes when the page reloads the record; the discussion is then fetched again */
+    reloadKey?: number
   }>(),
   {
     associationLabel: undefined,
-    selectedAnchor: null
+    selectedAnchor: null,
+    reloadKey: 0
   }
 )
 
@@ -73,18 +78,62 @@ const comments = ref<ReviewCommentItem[]>([])
 const loading = ref(false)
 const filter = ref<'all' | 'open'>('all')
 const errorMessage = ref<string | null>(null)
+const loadFailed = ref(false)
 
-const presetAnchor = ref('')
-const newBody = ref('')
+// Drafts are kept per association (new note) and per comment (reply, edit), never carried over
+const draftsStore = useReviewDraftsStore()
+const newNoteKey = computed(() => `association:${props.associationId}`)
+const noteDraft = computed(() => draftsStore.commentDraft(newNoteKey.value))
+const isPreset = (anchor: string) => ANCHOR_OPTIONS.some(o => o.value === anchor)
+/** An evidence row is kept with the text about it, not on its own */
+function saveNote(body: string, anchor: string): void {
+  draftsStore.saveCommentDraft(newNoteKey.value, {
+    body,
+    anchor: body || isPreset(anchor) ? anchor : ''
+  })
+}
+const newBody = computed({
+  get: () => noteDraft.value.body,
+  set: body => saveNote(body, props.selectedAnchor ?? noteDraft.value.anchor)
+})
+const presetAnchor = computed({
+  get: () => noteDraft.value.anchor,
+  set: anchor => saveNote(newBody.value, anchor)
+})
+/** Anchor shown as a pill: the row just clicked, or the one the kept draft is about */
+const pinnedAnchor = computed(
+  () => props.selectedAnchor ?? (isPreset(noteDraft.value.anchor) ? null : noteDraft.value.anchor)
+)
+function clearPinnedAnchor(): void {
+  saveNote(newBody.value, '')
+  emit('clear-anchor')
+}
 const postingNew = ref(false)
 const composerRef = ref<{ focus: () => void } | null>(null)
 
 const replyingToId = ref<number | null>(null)
-const replyBody = ref('')
+const replyKey = (rootId: number) => `reply:${rootId}`
+const replyBody = computed({
+  get: () =>
+    replyingToId.value === null ? '' : draftsStore.commentDraft(replyKey(replyingToId.value)).body,
+  set: body => {
+    if (replyingToId.value !== null)
+      draftsStore.saveCommentDraft(replyKey(replyingToId.value), { body, anchor: '' })
+  }
+})
 const postingReply = ref(false)
 
 const editingId = ref<number | null>(null)
-const editBody = ref('')
+const editKey = (commentId: number) => `edit:${commentId}`
+const editText = ref('')
+const editBody = computed({
+  get: () => editText.value,
+  set: body => {
+    editText.value = body
+    if (editingId.value !== null)
+      draftsStore.saveCommentDraft(editKey(editingId.value), { body, anchor: '' })
+  }
+})
 const savingEditId = ref<number | null>(null)
 
 const togglingStatusId = ref<number | null>(null)
@@ -98,6 +147,7 @@ async function loadComments(associationId: number): Promise<void> {
   }
   const seq = ++loadSeq
   loading.value = true
+  loadFailed.value = false
   errorMessage.value = null
   try {
     const items = await reviewsApi.listComments(associationId)
@@ -105,7 +155,8 @@ async function loadComments(associationId: number): Promise<void> {
     comments.value = items
   } catch (err: unknown) {
     if (seq !== loadSeq) return
-    errorMessage.value = extractReviewApiError(err, 'Could not load internal review comments.')
+    loadFailed.value = true
+    errorMessage.value = getApiErrorMessage(err, 'Could not load internal review comments.')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -114,13 +165,26 @@ async function loadComments(associationId: number): Promise<void> {
 watch(
   () => props.associationId,
   id => {
+    comments.value = []
     replyingToId.value = null
-    replyBody.value = ''
     editingId.value = null
-    editBody.value = ''
+    editText.value = ''
     void loadComments(id)
   },
   { immediate: true }
+)
+
+watch(
+  () => props.reloadKey,
+  () => void loadComments(props.associationId)
+)
+
+watch(
+  () => [props.associationId, props.selectedAnchor] as const,
+  ([, anchor]) => {
+    // A row clicked for a note that is already written
+    if (anchor && newBody.value) saveNote(newBody.value, anchor)
+  }
 )
 
 watch(
@@ -166,11 +230,6 @@ const visibleThreads = computed<CommentThread[]>(() => {
 const openCount = computed(() => threads.value.filter(t => t.root.status === 'open').length)
 const resolvedCount = computed(() => threads.value.filter(t => t.root.status === 'resolved').length)
 
-const activeAnchor = computed<string | null>(() => {
-  if (props.selectedAnchor) return props.selectedAnchor
-  return presetAnchor.value || null
-})
-
 function formatRole(role: string): string {
   if (!role) return ''
   return role.charAt(0).toUpperCase() + role.slice(1)
@@ -213,23 +272,59 @@ function insertTemplate(template: string): void {
   composerRef.value?.focus()
 }
 
+/** Show a created or updated comment, unless the reader has moved on to another association */
+function showSaved(associationId: number, saved: ReviewCommentItem): void {
+  if (associationId !== props.associationId) return
+  if (comments.value.some(c => c.id === saved.id)) replaceComment(saved)
+  else comments.value.push(saved)
+  // A list request already under way may predate the change, and a failed one left gaps
+  if (loading.value || loadFailed.value) void loadComments(associationId)
+}
+
+/** A failure belongs to its own association; elsewhere it is a toast that says what failed */
+function showFailure(associationId: number, title: string, message: string): void {
+  if (associationId === props.associationId) errorMessage.value = message
+  else toast.error(title, { description: message })
+}
+
+/** Drop a sent draft, but keep it if the author went on writing meanwhile */
+function clearSentDraft(key: string, sentBody: string): void {
+  if (draftsStore.commentDraft(key).body.trim() === sentBody) {
+    draftsStore.saveCommentDraft(key, null)
+  }
+}
+
 async function submitNewComment(): Promise<void> {
   const body = newBody.value.trim()
   if (!body || postingNew.value) return
+  const { associationId, selectedAnchor } = props
+  const key = newNoteKey.value
+  const { anchor } = noteDraft.value
   postingNew.value = true
   errorMessage.value = null
   try {
-    const created = await reviewsApi.createComment(props.associationId, {
+    const created = await reviewsApi.createComment(associationId, {
       body,
-      anchor_path: activeAnchor.value
+      anchor_path: selectedAnchor || anchor || null
     })
-    comments.value.push(created)
-    newBody.value = ''
-    if (props.selectedAnchor) {
+    clearSentDraft(key, body)
+    // The chosen section stays for the next note
+    if (associationId === props.associationId && !newBody.value && !selectedAnchor)
+      saveNote('', anchor)
+    showSaved(associationId, created)
+    if (
+      selectedAnchor &&
+      associationId === props.associationId &&
+      selectedAnchor === props.selectedAnchor
+    ) {
       emit('clear-anchor')
     }
   } catch (err: unknown) {
-    errorMessage.value = extractReviewApiError(err, 'Could not post comment. Please try again.')
+    showFailure(
+      associationId,
+      'Your comment was not posted. The text is kept.',
+      getApiErrorMessage(err, 'Could not post comment. Please try again.')
+    )
   } finally {
     postingNew.value = false
   }
@@ -238,30 +333,34 @@ async function submitNewComment(): Promise<void> {
 function openReply(rootId: number): void {
   editingId.value = null
   replyingToId.value = rootId
-  replyBody.value = ''
   errorMessage.value = null
 }
 
 function cancelReply(): void {
-  replyingToId.value = null
   replyBody.value = ''
+  replyingToId.value = null
 }
 
 async function submitReply(parentId: number): Promise<void> {
   const body = replyBody.value.trim()
   if (!body || postingReply.value) return
+  const { associationId } = props
   postingReply.value = true
   errorMessage.value = null
   try {
-    const created = await reviewsApi.createComment(props.associationId, {
+    const created = await reviewsApi.createComment(associationId, {
       body,
       parent_id: parentId
     })
-    comments.value.push(created)
-    replyingToId.value = null
-    replyBody.value = ''
+    clearSentDraft(replyKey(parentId), body)
+    showSaved(associationId, created)
+    if (replyingToId.value === parentId && !replyBody.value) replyingToId.value = null
   } catch (err: unknown) {
-    errorMessage.value = extractReviewApiError(err, 'Could not post reply. Please try again.')
+    showFailure(
+      associationId,
+      'Your reply was not posted. The text is kept.',
+      getApiErrorMessage(err, 'Could not post reply. Please try again.')
+    )
   } finally {
     postingReply.value = false
   }
@@ -270,27 +369,33 @@ async function submitReply(parentId: number): Promise<void> {
 function startEdit(comment: ReviewCommentItem): void {
   replyingToId.value = null
   editingId.value = comment.id
-  editBody.value = comment.body
+  editText.value = draftsStore.commentDraft(editKey(comment.id)).body || comment.body
   errorMessage.value = null
 }
 
 function cancelEdit(): void {
-  editingId.value = null
   editBody.value = ''
+  editingId.value = null
 }
 
 async function saveEdit(commentId: number): Promise<void> {
   const body = editBody.value.trim()
   if (!body || savingEditId.value !== null) return
+  const { associationId } = props
   savingEditId.value = commentId
   errorMessage.value = null
   try {
     const updated = await reviewsApi.updateComment(commentId, { body })
-    replaceComment(updated)
-    editingId.value = null
-    editBody.value = ''
+    clearSentDraft(editKey(commentId), body)
+    showSaved(associationId, updated)
+    // The author may have opened another comment, or gone on writing, meanwhile
+    if (editingId.value === commentId && editBody.value.trim() === body) cancelEdit()
   } catch (err: unknown) {
-    errorMessage.value = extractReviewApiError(err, 'Could not update comment. Please try again.')
+    showFailure(
+      associationId,
+      'Your edit was not saved. The text is kept.',
+      getApiErrorMessage(err, 'Could not update comment. Please try again.')
+    )
   } finally {
     savingEditId.value = null
   }
@@ -299,15 +404,17 @@ async function saveEdit(commentId: number): Promise<void> {
 async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
   if (togglingStatusId.value !== null) return
   const nextStatus: ReviewCommentStatus = comment.status === 'open' ? 'resolved' : 'open'
+  const { associationId } = props
   togglingStatusId.value = comment.id
   errorMessage.value = null
   try {
     const updated = await reviewsApi.updateComment(comment.id, { status: nextStatus })
-    replaceComment(updated)
+    showSaved(associationId, updated)
   } catch (err: unknown) {
-    errorMessage.value = extractReviewApiError(
-      err,
-      'Could not update comment status. Please try again.'
+    showFailure(
+      associationId,
+      `The comment was not ${nextStatus === 'resolved' ? 'resolved' : 'reopened'}`,
+      getApiErrorMessage(err, 'Could not update comment status. Please try again.')
     )
   } finally {
     togglingStatusId.value = null
@@ -391,7 +498,7 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
       </p>
 
       <p
-        v-else-if="!visibleThreads.length"
+        v-else-if="!visibleThreads.length && !loadFailed"
         class="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-center text-xs text-muted-foreground"
       >
         {{
@@ -631,7 +738,7 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
       <!-- Bottom new-comment composer -->
       <form class="space-y-2.5 border-t border-border pt-3" @submit.prevent="submitNewComment">
         <div class="flex flex-wrap items-center gap-2 text-xs">
-          <template v-if="selectedAnchor">
+          <template v-if="pinnedAnchor">
             <span
               data-testid="selected-anchor-pill"
               class="inline-flex items-center gap-1.5 rounded-full border border-info/30 bg-info-subtle px-2.5 py-0.5 text-xs font-medium text-info"
@@ -639,17 +746,17 @@ async function toggleStatus(comment: ReviewCommentItem): Promise<void> {
               <span>
                 Anchored to:
                 <span
-                  :title="selectedAnchor"
-                  :class="formatAnchor(selectedAnchor).mono ? 'font-mono' : ''"
+                  :title="pinnedAnchor"
+                  :class="formatAnchor(pinnedAnchor).mono ? 'font-mono' : ''"
                 >
-                  {{ formatAnchor(selectedAnchor).label }}
+                  {{ formatAnchor(pinnedAnchor).label }}
                 </span>
               </span>
               <button
                 type="button"
                 aria-label="Clear anchor"
                 class="rounded-full p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                @click="emit('clear-anchor')"
+                @click="clearPinnedAnchor"
               >
                 <X class="size-3" aria-hidden="true" />
               </button>
