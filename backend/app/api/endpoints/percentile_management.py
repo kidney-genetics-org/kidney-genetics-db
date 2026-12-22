@@ -40,7 +40,7 @@ async def refresh_global_percentiles(
     Admin only. Runs in background to avoid blocking.
 
     Args:
-        source: Source name (string_ppi, gnomad, gtex)
+        source: Source name; only string_ppi stores percentiles
         background_tasks: FastAPI background tasks
         current_user: Admin user
 
@@ -50,7 +50,7 @@ async def refresh_global_percentiles(
     await logger.info(f"Percentile refresh requested for {source}", user_id=current_user.id)
 
     # Validate source
-    valid_sources = ["string_ppi", "gnomad", "gtex"]
+    valid_sources = ["string_ppi"]
     if source not in valid_sources:
         raise DomainValidationError(
             field="source", reason=f"Invalid source. Must be one of: {valid_sources}"
