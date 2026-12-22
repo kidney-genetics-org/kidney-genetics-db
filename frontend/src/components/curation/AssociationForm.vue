@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
-import { useForm } from 'vee-validate'
+import { useForm, type TypedSchema } from 'vee-validate'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
@@ -59,6 +59,7 @@ const num = (v: string | undefined) => (v?.trim() ? Number(v) : null)
 const splitCitations = (v: string) => v.split(/[\s,;]+/).filter(Boolean)
 const blank = (v: string | undefined | null) => v?.trim() || null
 // Number inputs may hand back numbers; normalise to the string the other fields use
+type NumberField = z.ZodType<string | undefined, z.ZodTypeDef, string | number | undefined>
 const score = z.preprocess(
   v => (v == null || v === '' ? undefined : String(v)),
   z
@@ -68,17 +69,26 @@ const score = z.preprocess(
       v => !v?.trim() || (Number(v) >= 0 && Number(v) <= 100),
       'Points must be between 0 and 100'
     )
-)
+) as NumberField
 const ratio = z.preprocess(
   v => (v == null || v === '' ? undefined : String(v)),
   z
     .string()
     .optional()
     .refine(v => !v?.trim() || Number(v) > 0, 'Must be greater than 0')
-)
+) as NumberField
+
+/**
+ * @vee-validate/zod 4.15 runs Zod 3 schemas, but its typings import from `zod`, which is Zod 4
+ * here. Bridge the types at this one call; the form is then typed from the schema itself.
+ */
+const typedSchema = <S extends z.ZodTypeAny>(zodSchema: S) =>
+  toTypedSchema(
+    zodSchema as unknown as Parameters<typeof toTypedSchema>[0]
+  ) as unknown as TypedSchema<Partial<z.input<S>>, z.output<S>>
 
 // Mirrors backend validation; the API stays authoritative
-const schema = toTypedSchema(
+const schema = typedSchema(
   z
     .object({
       gene_symbol: z.string().trim().min(1, 'Gene symbol is required'),
@@ -469,6 +479,8 @@ const onSubmit = handleSubmit(
 
 const describedBy = (f: (typeof FIELDS)[number], hint?: string) =>
   [errors.value[f] ? `gda-${f}-error` : '', hint ?? ''].filter(Boolean).join(' ') || undefined
+// Not inline: vue-tsc 3.3 reads a "//" that ends a template attribute as a comment and reports the rest
+const URL_PLACEHOLDER = 'https://'
 const fieldClass =
   'flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50'
 </script>
@@ -716,7 +728,7 @@ const fieldClass =
             id="gda-external_url"
             v-model="externalUrl"
             type="url"
-            placeholder="https://"
+            :placeholder="URL_PLACEHOLDER"
             :disabled="busy"
             :aria-invalid="!!errors.external_url"
             :aria-describedby="describedBy('external_url')"
@@ -979,7 +991,7 @@ const fieldClass =
               :id="`gda-res-${i}-url`"
               v-model="r.url"
               type="url"
-              placeholder="https://"
+              :placeholder="URL_PLACEHOLDER"
               :disabled="busy"
             />
           </div>
