@@ -11,7 +11,9 @@ service payload unchanged under ``result``, and ``_meta`` provenance
 from __future__ import annotations
 
 import json
+import logging
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -24,6 +26,8 @@ from .shaping import apply_budget, build_meta
 
 if TYPE_CHECKING:
     from ..client.api_client import ApiClient
+
+logger = logging.getLogger(__name__)
 
 #: ``_meta.source``: the source database's short name (the namespace token).
 SOURCE = "kgdb"
@@ -70,6 +74,29 @@ def _enforce_cap(envelope: dict[str, Any]) -> dict[str, Any]:
     return {**envelope, "result": {**body, "meta": meta}}
 
 
+def _stack(exc: BaseException) -> str:
+    """Describe an exception chain by type and source line, without messages.
+
+    A message can carry the caller's input, record data or a header value
+    (``KeyError('...')``, ``float('...')``), so it stays out of the logs.
+
+    Args:
+        exc: The exception to describe.
+
+    Returns:
+        A multi-line description, outermost exception first.
+    """
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        frames = traceback.format_list(traceback.extract_tb(current.__traceback__))
+        parts.append(f"{type(current).__name__}\n{''.join(frames)}".rstrip())
+        current = current.__cause__ or current.__context__
+    return "\ncaused by ".join(parts)
+
+
 def _utc(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -106,7 +133,8 @@ async def run_tool(
 
     A :class:`~kidney_genetics_mcp.services.errors.McpToolError` is returned as
     its error frame. Any other (unexpected) exception is mapped to an
-    ``internal`` frame so a bug never leaks a stack trace or internal route.
+    ``internal`` frame so a bug never leaks a stack trace or internal route; the
+    stack is logged instead.
 
     Args:
         coro_factory: A zero-arg callable returning the awaitable service
@@ -127,7 +155,8 @@ async def run_tool(
         fetched = FETCH_TIMES.get() or []
     except McpToolError as exc:
         return _enforce_cap(exc.to_envelope())
-    except Exception:  # noqa: BLE001 — never leak an internal error to clients
+    except Exception as exc:  # noqa: BLE001 — never leak an internal error to clients
+        logger.error("Unexpected error in a %s tool: %s", data_class, _stack(exc))
         return McpToolError(
             "internal",
             "the request could not be completed",

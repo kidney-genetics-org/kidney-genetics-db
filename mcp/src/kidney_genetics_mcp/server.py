@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -393,8 +395,26 @@ def build_http_app(settings: Settings | None = None) -> Starlette:
     return app
 
 
+def configure_logging() -> None:
+    """Send this package's log records to stderr.
+
+    stdout belongs to the protocol when a host runs the server over stdio. Only
+    the package logger is configured: third-party client loggers (httpx prints
+    request URLs, with the caller's query) stay at their quiet default.
+    """
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    package_logger = logging.getLogger("kidney_genetics_mcp")
+    package_logger.handlers = [handler]
+    package_logger.setLevel(logging.INFO)
+    package_logger.propagate = False
+
+
 def main() -> None:
     """Run the Kidney-Genetics-DB MCP server over HTTP transport."""
+    configure_logging()
     settings = get_settings()
     uvicorn.run(build_http_app(settings), host=settings.host, port=settings.port)
 

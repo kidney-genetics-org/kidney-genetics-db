@@ -190,6 +190,13 @@ image (`mcp/Dockerfile.prod`) is multi-stage, runs as non-root UID 10001 with a
 read-only root filesystem, and ships a `curl`-based `/health` healthcheck. In
 production NPM routes `mcp.kidney-genetics.org` → `kidney_genetics_mcp:8789`.
 
+### Logs
+
+An unexpected error is returned as `internal` and logged to stderr with the
+exception types and source lines of its stack. Exception messages are left out,
+because they can contain the caller's input. The package itself never writes to
+stdout, which belongs to the protocol under a stdio transport.
+
 ### Testing
 
 ```bash
