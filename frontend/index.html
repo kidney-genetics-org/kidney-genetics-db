@@ -16,7 +16,14 @@
         } catch (e) {}
         var d = m === 'dark' || (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.classList.toggle('dark', d)
-        document.querySelector('meta[name="color-scheme"]').content = d ? 'dark' : 'light'
+        // The prerendered <head> has this script before the static tag; the first tag wins
+        var s = document.querySelector('meta[name="color-scheme"]')
+        if (!s) {
+          s = document.createElement('meta')
+          s.name = 'color-scheme'
+          document.head.appendChild(s)
+        }
+        s.content = d ? 'dark' : 'light'
       })()
     </script>
     <style>
