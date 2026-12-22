@@ -84,6 +84,18 @@ def test_0038_closes_only_stuck_assignments(baseline_db):  # noqa: F811
         discussed = gene(6, [{"state": "under_discussion"}], assigned=False)
         orphan = gene(7, [{}], assigned=False)
 
+    def user_nullable() -> bool:
+        with engine.connect() as conn:
+            return (
+                conn.execute(
+                    text(
+                        "SELECT is_nullable FROM information_schema.columns WHERE table_name = "
+                        "'gene_disease_association_events' AND column_name = 'user_id'"
+                    )
+                ).scalar_one()
+                == "YES"
+            )
+
     def rows(sql: str) -> dict:
         with engine.connect() as conn:
             return {r[0]: r[1] for r in conn.execute(text(sql))}
@@ -115,6 +127,23 @@ def test_0038_closes_only_stuck_assignments(baseline_db):  # noqa: F811
             orphan: None,
         }
         assert rows(human) == before
+        assert user_nullable()
         _alembic(url, "downgrade", "0033")
+        assert not user_nullable()
         freed = "declined"  # the older name for a gene returned to the pool; it stays
         assert set(rows(assignments).values()) == {"assigned", "completed", freed}
+
+    # a system event survives the downgrade, unattributed
+    _alembic(url, "upgrade", "0038")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO gene_disease_association_events (association_id, action, reason, "
+                "snapshot) SELECT id, 'review_withdraw', 'why', '{}' FROM "
+                "gene_disease_associations LIMIT 1"
+            )
+        )
+    _alembic(url, "downgrade", "0033")
+    events = "SELECT action, user_id FROM gene_disease_association_events"
+    assert rows(events) == {"review_withdraw": None} and user_nullable()
+    _alembic(url, "upgrade", "0038")

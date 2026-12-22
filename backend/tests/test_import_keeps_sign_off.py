@@ -18,6 +18,8 @@ from tests.test_expert_review_rules import _make_reviewer
 from tests.test_gene_curator_import import (  # noqa: F401 - fixtures
     AI_ROW,
     MENDELIAN,
+    SUSCEPTIBILITY,
+    _bearer,
     _events,
     _records,
     _row,
@@ -47,6 +49,7 @@ def _sign(db, record: GDA, user: User) -> None:
     [
         {"curator_name": "Renamed Curator"},
         {"reviewer_name": "Renamed Reviewer"},
+        {"approval_model": "model-y"},
         {"url": "https://gene-curator.example.org/moved/1"},
         {
             "contributions": [
@@ -77,6 +80,121 @@ def test_changed_credit_or_link_keeps_the_sign_off(
     # stored: the same file again changes nothing
     again = gc.import_export(db_session, [_row(AI, **credit)], admin)
     assert again["metadata_updated"] == [] and len(again["already_imported"]) == 1
+
+
+def test_a_new_ai_reviewer_replaces_name_and_model_together(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+) -> None:
+    gc.import_export(db_session, [AI], admin)
+    [record] = _records(db_session)
+    row = _row(AI, reviewer_name="Agent Y", approval_model="model-y")
+    [updated] = gc.import_export(db_session, [row], admin)["metadata_updated"]
+    assert updated["changed_fields"] == ["approval_model", "external_reviewer"]
+    assert (record.external_reviewer, record.approval_model) == ("Agent Y", "model-y")
+
+
+@pytest.mark.parametrize("curation_id", [AI["curation_id"], RECURATED_ID])
+def test_an_export_without_evidence_never_replaces_a_record(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+    curator,  # noqa: F811
+    curation_id,
+) -> None:
+    """Gene Curator exports "evidence": null when the token lacks access to the scope."""
+    gc.import_export(db_session, [AI], admin)
+    [record] = _records(db_session)
+    _sign(db_session, record, curator)
+    before = workflow.to_response(record)
+    row = _row(AI, evidence=None, curation_id=curation_id, curator_name="Renamed")
+    report = gc.import_export(db_session, [row], admin)
+    [rejected] = report["rejected"]
+    assert rejected["record_id"] == record.id
+    assert "evidence is null" in rejected["reason"] and "token" in rejected["reason"]
+    assert not report["replaced"] + report["metadata_updated"] + report["sign_offs_reset"]
+    db_session.refresh(record)
+    assert workflow.to_response(record) == before
+
+
+def test_a_missing_methodology_version_is_not_a_change(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+) -> None:
+    gc.import_export(db_session, [AI], admin)
+    [record] = _records(db_session)
+    version = record.methodology_version
+    row = _row(AI, methodology={**AI["methodology"], "version": None})
+    assert len(gc.import_export(db_session, [row], admin)["already_imported"]) == 1
+    assert version is not None and record.methodology_version == version
+
+
+def _form_payload(record: dict) -> dict:
+    """What AssociationForm.vue sends when a curator opens a record and saves it unchanged
+    (onSubmit and buildDiagnostics; stores/curation.ts removes the gene symbol)."""
+    scores = record["scores"] or {}
+    sent = {k: scores.get(k) for k in ("genetic", "experimental", "total")}
+    if scores.get("association") is not None:  # the form has no field for it
+        sent["association"] = scores["association"]
+    diagnostics = record["diagnostics"]
+    if diagnostics:
+        diagnostics = {
+            "recommended_transcript": diagnostics["recommended_transcript"],
+            "detectability": diagnostics["detectability"],
+            "detectability_note": diagnostics["detectability_note"],
+            "resources": diagnostics["resources"],
+        }
+        diagnostics = diagnostics if any(diagnostics.values()) else None
+    fields = (
+        "disease_id disease_name evidence_strength citations evidence_summary relationship_type "
+        "risk_allele odds_ratio odds_ratio_ci_low odds_ratio_ci_high moi methodology "
+        "methodology_version source external_id external_url external_curator external_reviewer"
+    ).split()
+    return {k: record[k] for k in fields} | {
+        "scores": sent if any(v is not None for v in sent.values()) else None,
+        "diagnostics": diagnostics,
+    }
+
+
+@pytest.mark.parametrize("row", [AI, _row(SUSCEPTIBILITY, **AI_ROW)], ids=["mendelian", "allele"])
+@pytest.mark.parametrize("saved_before", [False, True], ids=["imported", "older-row"])
+async def test_saving_the_form_unchanged_keeps_the_sign_off(
+    async_client,
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+    curator,  # noqa: F811
+    row,
+    saved_before,
+) -> None:
+    gc.import_export(db_session, [row], admin)
+    [record] = _records(db_session)
+    reviewer = _make_reviewer(db_session, "iks_rev", ["cakut"])
+    _sign(db_session, record, reviewer)
+    seen = ReviewDecision(expected_updated_at=record.updated_at)
+    workflow.return_to_draft(db_session, record.id, seen, reviewer)
+    if saved_before:  # saves used to drop the nested keys the form does not send
+        record.scores = {k: v for k, v in record.scores.items() if v is not None}
+        if record.diagnostics:
+            kept = {k: v for k, v in record.diagnostics.items() if v not in (None, [])}
+            record.diagnostics = kept or None
+        db_session.commit()
+    headers = _bearer(curator)
+    listed = await async_client.get("/api/curation/associations/workflow", headers=headers)
+    [shown] = [r for r in listed.json()["data"] if r["id"] == record.id]
+    url = f"/api/curation/associations/{record.id}"
+    saved = await async_client.patch(url, json=_form_payload(shown), headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["human_reviewed_at"] is not None
+    db_session.refresh(record)
+    assert set(record.scores) == {"genetic", "experimental", "association", "total"}
+    # a real change of a nested value still ends it
+    payload = _form_payload(shown)
+    payload["scores"]["total"] = 1.5
+    saved = await async_client.patch(url, json=payload, headers=headers)
+    assert saved.json()["human_reviewed_at"] is None
 
 
 def test_changed_credit_keeps_an_open_review(db_session, genes, admin) -> None:  # noqa: F811

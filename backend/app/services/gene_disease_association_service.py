@@ -227,12 +227,22 @@ def _require_seen(record: GDA, decision: ReviewDecision) -> None:
 # Who made or approved a curation elsewhere, and where: a reviewer signs off on the content,
 # not on these. Every other field counts as reviewed.
 BOOKKEEPING_FIELDS = frozenset(
-    {"external_url", "external_curator", "external_reviewer", "ai_agents"}
+    {"external_url", "external_curator", "external_reviewer", "ai_agents", "approval_model"}
 )
 
 
+def _content(value: Any) -> Any:
+    """A JSON value without its empty parts: a missing key, null, [] and {} say the same."""
+    if isinstance(value, dict):
+        kept = {k: c for k, v in value.items() if (c := _content(v)) is not None}
+        return kept or None
+    if isinstance(value, list):
+        return [_content(v) for v in value] or None
+    return value
+
+
 def changed_fields(record: GDA, values: dict[str, Any]) -> set[str]:
-    return {key for key, value in values.items() if getattr(record, key) != value}
+    return {k for k, v in values.items() if _content(getattr(record, k)) != _content(v)}
 
 
 def restart_review(record: GDA) -> None:
@@ -275,19 +285,26 @@ def _close_finished_assignment(db: Session, record: GDA) -> None:
     db.flush()
 
 
-def _log(db: Session, record: GDA, action: str, user: User) -> None:
+def _log(
+    db: Session, record: GDA, action: str, user: User | None, reason: str | None = None
+) -> None:
     """Stamp the new version, append the record as it is now to the event trace, and close the
-    gene's review assignment if this was its last record under review."""
+    gene's review assignment if this was its last record under review. No user: a system action."""
     # Wall clock, not now(): updated_at is the version a reviewer confirms (_require_seen)
     record.updated_at = datetime.now(UTC)
     db.flush()
     db.execute(
         text(
-            "INSERT INTO gene_disease_association_events (association_id, action, user_id, snapshot)"
-            " SELECT id, :action, :user_id, to_jsonb(g) FROM gene_disease_associations g"
+            "INSERT INTO gene_disease_association_events (association_id, action, user_id, reason,"
+            " snapshot) SELECT id, :action, :user_id, :reason, to_jsonb(g) FROM gene_disease_associations g"
             " WHERE id = :id"
         ),
-        {"id": record.id, "action": action, "user_id": user.id},
+        {
+            "id": record.id,
+            "action": action,
+            "user_id": user.id if user else None,
+            "reason": reason,
+        },
     )
     _close_finished_assignment(db, record)
 
@@ -373,7 +390,9 @@ def update(db: Session, record_id: int, payload: AssociationUpdate, user: User) 
     record = _locked(db, record_id)
     _require_author(record, user)
     _require_status(record, "draft")
-    changes = payload.model_dump(mode="json", exclude_unset=True)
+    # Only the fields sent, but each whole: exclude_unset would also drop nested keys
+    full = payload.model_dump(mode="json")
+    changes = {k: full[k] for k in payload.model_fields_set}
     if changed_fields(record, changes) - BOOKKEEPING_FIELDS:
         restart_review(record)
     for key, value in changes.items():

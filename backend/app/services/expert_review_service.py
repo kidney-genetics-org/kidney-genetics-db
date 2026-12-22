@@ -113,7 +113,9 @@ def _commit_batch(
         ) from exc
 
 
-def _withdraw(db: Session, assignment: ReviewAssignment, actor: User) -> int | None:
+def _withdraw(
+    db: Session, assignment: ReviewAssignment, actor: User | None, reason: str | None = None
+) -> int | None:
     """Close an open assignment and return its undecided records to the pool.
 
     Returns the number of records, or None if the assignment was closed meanwhile.
@@ -128,19 +130,20 @@ def _withdraw(db: Session, assignment: ReviewAssignment, actor: User) -> int | N
     returned = [r for r in records if r.status == "published" and r.review_state == "in_review"]
     for rec in returned:
         rec.review_state = None
-        gda_service._log(db, rec, "review_withdraw", actor)
+        gda_service._log(db, rec, "review_withdraw", actor, reason)
     return len(returned)
 
 
-def free_ineligible_assignments(db: Session, actor: User) -> int:
+def free_ineligible_assignments(db: Session) -> int:
     """Return genes held by deactivated users, or users without a reviewing role, to the pool.
 
     Runs before every pull and assignment; call it after deactivating a user or changing their
-    role to free the genes at once. Does not commit.
+    role to free the genes at once. Logged as a system action with the reason, not under whoever
+    pulls next. Does not commit.
     """
     _serialize_assignments(db)
     stranded = (
-        db.query(ReviewAssignment)
+        db.query(ReviewAssignment, User)
         .join(User, User.id == ReviewAssignment.reviewer_id)
         .filter(
             ReviewAssignment.state == "assigned",
@@ -149,7 +152,12 @@ def free_ineligible_assignments(db: Session, actor: User) -> int:
         .order_by(ReviewAssignment.gene_id)
         .all()
     )
-    return sum(_withdraw(db, a, actor) is not None for a in stranded)
+    freed = 0
+    for assignment, user in stranded:
+        why = f"has the role '{user.role}'" if user.is_active else "is deactivated"
+        reason = f"reviewer {user.id} {why}"
+        freed += _withdraw(db, assignment, None, reason) is not None
+    return freed
 
 
 def _select_batch_genes(
@@ -168,6 +176,8 @@ def _select_batch_genes(
         ReviewAssignment.reviewer_id == reviewer_id,
         ReviewAssignment.state == "declined",
     )
+    # Author means curator_id, the KGDB author. Gene Curator names its curator as text only
+    # (external_curator), so a reviewer who curated the gene there is not recognised
     authored_ids = db.query(GDA.gene_id).filter(*_POOLED, GDA.curator_id == reviewer_id)
     query = (
         db.query(Gene.id, Gene.approved_symbol)
@@ -252,7 +262,7 @@ def pull_next_batch(
     clinical_group: str | None = None,
 ) -> BatchAssignResponse:
     """Reviewer pulls their next 10-gene batch only after their current batch is done."""
-    free_ineligible_assignments(db, reviewer)
+    free_ineligible_assignments(db)
     if get_open_count(db, reviewer) > 0:
         raise ResourceConflictError(
             "Batch", "finish your current open batch before pulling the next one"
@@ -290,7 +300,7 @@ def admin_assign_next_batch(
     """Admin assigns the next 10-gene batch to the group reviewer with the fewest open genes."""
     if clinical_group not in CLINICAL_GROUPS:
         raise DomainValidationError("clinical_group", f"unknown group '{clinical_group}'")
-    free_ineligible_assignments(db, admin)
+    free_ineligible_assignments(db)
 
     eligible = (
         db.query(User)
@@ -352,7 +362,7 @@ def admin_assign_genes(
         raise DomainValidationError(
             "reviewer_id", "target user must be an active reviewer, curator, or admin"
         )
-    free_ineligible_assignments(db, admin)
+    free_ineligible_assignments(db)
 
     requested_upper = payload.gene_symbols
     gene_rows = db.query(Gene).filter(func.upper(Gene.approved_symbol).in_(requested_upper)).all()
@@ -399,7 +409,7 @@ def admin_assign_genes(
             "gene(s) have no unassigned AI-curated associations awaiting review: "
             + ", ".join(not_pending),
         )
-    authored = [
+    authored = [  # by curator_id only, see _select_batch_genes
         g.approved_symbol
         for g in ordered_genes
         if any(r.curator_id == reviewer.id for r in pending_by_gene[g.id])

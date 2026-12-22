@@ -8,6 +8,7 @@ from sqlalchemy import event
 
 from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene_disease_association import GeneDiseaseAssociation as GDA
+from app.models.gene_disease_association import GeneDiseaseAssociationEvent as Event
 from app.models.user import User
 from app.schemas.gene_disease_association import AssociationUpdate, ReviewDecision
 from app.services import expert_review_service as reviews
@@ -197,8 +198,13 @@ async def test_admin_reassigns_an_assignment_or_changes_nothing(
     assert done.status_code == 201, done.text
 
 
-@pytest.mark.parametrize("change", [{"is_active": False}, {"role": "viewer"}])
-def test_genes_of_a_former_reviewer_return_to_the_pool(db_session, admin, reviewer, change) -> None:
+@pytest.mark.parametrize(
+    "change, reason",
+    [({"is_active": False}, "is deactivated"), ({"role": "viewer"}, "has the role 'viewer'")],
+)
+def test_genes_of_a_former_reviewer_return_to_the_pool(
+    db_session, admin, reviewer, change, reason
+) -> None:
     record = _record(db_session, 1)
     other = _make_reviewer(db_session, "ral_other", [GROUP])
     reviews.pull_next_batch(db_session, reviewer)
@@ -215,6 +221,9 @@ def test_genes_of_a_former_reviewer_return_to_the_pool(db_session, admin, review
     assert row.reviewer_eligible is False
     assert reviews.pull_next_batch(db_session, other).gene_symbols == ["RAL1"]
     assert (group().open_batches, group().unassigned_genes) == (1, 0)
+    # a system action, not the other reviewer's
+    freed = db_session.query(Event).filter_by(association_id=record.id, action="review_withdraw")
+    assert (freed.one().user_id, freed.one().reason) == (None, f"reviewer {reviewer.id} {reason}")
     assert _events(db_session, record.id) == ["review_assign", "review_withdraw", "review_assign"]
 
 
