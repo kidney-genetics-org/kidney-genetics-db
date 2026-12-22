@@ -2,9 +2,9 @@
 Configuration settings for the application
 """
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -142,6 +142,12 @@ class Settings(BaseSettings):
     POSTGRES_USER: str = "kidney_user"
     POSTGRES_PASSWORD: SecretStr
     POSTGRES_DB: str = "kidney_genetics"
+
+    @model_validator(mode="before")
+    @classmethod
+    def skip_datasource_overrides(cls, data: dict[str, Any]) -> dict[str, Any]:
+        # KG_* lines in .env belong to datasource_config.py; other unknown names stay errors
+        return {k: v for k, v in data.items() if not k.lower().startswith("kg_")}
 
     @field_validator("DATABASE_URL")
     @classmethod
