@@ -223,13 +223,12 @@ class TestAuthHardeningFixes:
         source = inspect.getsource(auth.refresh_token)
         assert '"refresh_token": token' not in source
 
-    def test_auth_handlers_offload_bcrypt_to_thread(self) -> None:
+    def test_auth_handlers_run_bcrypt_in_a_worker_thread(self) -> None:
         from app.api.endpoints import auth
 
         for fn in (auth.login, auth.reset_password, auth.change_password, auth.register_user):
-            src = inspect.getsource(fn)
-            assert "asyncio.to_thread" in src, (
-                f"{fn.__name__} must offload bcrypt via asyncio.to_thread"
+            assert not inspect.iscoroutinefunction(fn), (
+                f"{fn.__name__} hashes passwords: FastAPI runs it in a thread only as a plain def"
             )
 
 

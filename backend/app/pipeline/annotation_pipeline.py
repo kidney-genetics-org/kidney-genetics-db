@@ -1314,6 +1314,9 @@ class AnnotationPipeline:
         Returns:
             Validation results
         """
+        return await asyncio.to_thread(self._validate_annotations_sync, source)
+
+    def _validate_annotations_sync(self, source: str | None) -> dict[str, Any]:
         # Count and list in SQL: the payloads are ~100 MB and must not be loaded for this
         checks = {
             "hgnc": (
@@ -1344,8 +1347,11 @@ class AnnotationPipeline:
                 for (gene_id,) in affected.order_by(GeneAnnotation.gene_id).limit(100)
             ]
 
+        total_annotations = total.scalar()
+        self.db.commit()  # hand the connection back
+
         return {
-            "total_annotations": total.scalar(),
+            "total_annotations": total_annotations,
             "issues_found": issues_found,
             "issues": issues[:100],  # Limit to first 100 issues
         }

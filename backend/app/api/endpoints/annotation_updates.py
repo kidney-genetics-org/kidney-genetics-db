@@ -10,7 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.core.database import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_admin
 from app.core.exceptions import GeneNotFoundError
 from app.core.exceptions import ValidationError as DomainValidationError
@@ -83,19 +83,20 @@ async def update_gene_annotations(
         sources=sources,
     )
 
-    # Get the gene
-    gene = db.query(Gene).filter(Gene.id == gene_id).first()
-    if not gene:
+    # The response and the background fetches must not hold the read transaction (#249)
+    def gene_exists() -> bool:
+        found = db.query(Gene.id).filter(Gene.id == gene_id).first() is not None
+        release_connection(db)
+        return found
+
+    if not await run_in_threadpool(gene_exists):
         raise GeneNotFoundError(gene_id)
 
     # Schedule annotation updates for requested sources
     for source_name in sources:
         source_class = SOURCE_CLASSES.get(source_name)
         if source_class:
-            background_tasks.add_task(_update_single_source, gene.id, source_name, source_class)
-
-    # End the read transaction: the response and background fetches must not hold it (#249).
-    db.commit()
+            background_tasks.add_task(_update_single_source, gene_id, source_name, source_class)
 
     return {
         "status": "update_scheduled",
@@ -180,19 +181,22 @@ async def refresh_materialized_view(
     views_to_refresh = ["gene_scores", "gene_annotations_summary"]
     results = []
 
-    for view_name in views_to_refresh:
+    def refresh(view_name: str) -> str:
         try:
-            await run_in_threadpool(safe_refresh_matview, db, view_name, True)
-            results.append(f"{view_name}: refreshed concurrently")
+            safe_refresh_matview(db, view_name, True)
+            return f"{view_name}: refreshed concurrently"
         except Exception:
             db.rollback()
             try:
-                await run_in_threadpool(safe_refresh_matview, db, view_name, False)
-                results.append(f"{view_name}: refreshed (non-concurrent)")
+                safe_refresh_matview(db, view_name, False)
+                return f"{view_name}: refreshed (non-concurrent)"
             except Exception as e2:
                 raise HTTPException(
                     status_code=500, detail=f"Failed to refresh {view_name}: {str(e2)}"
                 ) from e2
+
+    for view_name in views_to_refresh:
+        results.append(await run_in_threadpool(refresh, view_name))
 
     from app.core.cache_service import get_cache_service
 
@@ -209,7 +213,9 @@ def _refuse_if_pipeline_running(db: Session) -> None:
     """409 while an annotation run is active, so a second run never starts next to it (#359)."""
     from app.pipeline.annotation_pipeline import pipeline_run_active
 
-    if pipeline_run_active(db):
+    active = pipeline_run_active(db)
+    release_connection(db)
+    if active:
         raise HTTPException(status_code=409, detail="An annotation update is already running")
 
 
@@ -300,7 +306,7 @@ async def trigger_pipeline_update(
 
     from app.pipeline.annotation_pipeline import UpdateStrategy
 
-    _refuse_if_pipeline_running(db)
+    await run_in_threadpool(_refuse_if_pipeline_running, db)
 
     # Validate strategy
     try:
@@ -319,9 +325,6 @@ async def trigger_pipeline_update(
         _run_pipeline_update, update_strategy, sources, gene_ids, force, task_id
     )
 
-    # End the read: this session is held until the background run ends (#249)
-    db.commit()
-
     return {
         "task_id": task_id,
         "status": "scheduled",
@@ -335,7 +338,7 @@ async def trigger_pipeline_update(
 
 @router.post("/pipeline/update-failed", dependencies=[Depends(require_admin)])
 @limiter.limit(LIMIT_PIPELINE)
-async def update_failed_annotations(
+def update_failed_annotations(
     request: Request,
     response: Response,
     background_tasks: BackgroundTasks,
@@ -355,13 +358,13 @@ async def update_failed_annotations(
     """
     from app.pipeline.annotation_pipeline import UpdateStrategy
 
-    await logger.info(
+    logger.sync_info(
         "Admin action: Failed annotations update requested",
         user_id=current_user.id,
         username=current_user.username,
         sources=sources,
     )
-    await logger.info("Failed annotations update requested", sources=sources)
+    logger.sync_info("Failed annotations update requested", sources=sources)
     _refuse_if_pipeline_running(db)
 
     from sqlalchemy import exists
@@ -371,9 +374,11 @@ async def update_failed_annotations(
     failed_query = db.query(Gene).filter(~exists().where(GeneAnnotation.gene_id == Gene.id))
 
     failed_genes = failed_query.limit(50).all()  # Limit to 50 genes at a time
+    # End the read: this session is held until the background run ends (#249)
+    release_connection(db)
 
     if not failed_genes:
-        await logger.info("No failed genes found to retry")
+        logger.sync_info("No failed genes found to retry")
         return {"message": "No failed genes to retry", "count": 0, "status": "completed"}
 
     failed_gene_ids = [g.id for g in failed_genes]
@@ -391,12 +396,9 @@ async def update_failed_annotations(
         task_id,
     )
 
-    await logger.info(
+    logger.sync_info(
         "Failed annotations update scheduled", gene_count=len(failed_genes), task_id=task_id
     )
-
-    # End the read: this session is held until the background run ends (#249)
-    db.commit()
 
     return {
         "task_id": task_id,
@@ -409,7 +411,7 @@ async def update_failed_annotations(
 
 @router.post("/pipeline/update-new", dependencies=[Depends(require_admin)])
 @limiter.limit(LIMIT_PIPELINE)
-async def update_new_genes(
+def update_new_genes(
     request: Request,
     response: Response,
     background_tasks: BackgroundTasks,
@@ -431,13 +433,13 @@ async def update_new_genes(
     """
     from app.pipeline.annotation_pipeline import UpdateStrategy
 
-    await logger.info(
+    logger.sync_info(
         "Admin action: New genes update requested",
         user_id=current_user.id,
         username=current_user.username,
         days_back=days_back,
     )
-    await logger.info("New genes update requested", days_back=days_back)
+    logger.sync_info("New genes update requested", days_back=days_back)
     _refuse_if_pipeline_running(db)
 
     # Query genes without annotations, ordered by clinical importance
@@ -453,10 +455,12 @@ async def update_new_genes(
         .order_by(func.coalesce(GeneCuration.evidence_score, 0).desc(), Gene.id)
         .all()
     )
+    # End the read: this session is held until the background run ends (#249)
+    release_connection(db)
 
     # If no genes found, return early
     if not new_genes:
-        await logger.info("No new genes without annotations found")
+        logger.sync_info("No new genes without annotations found")
         return {"message": "No new genes found", "count": 0, "status": "completed"}
 
     new_gene_ids = [g.id for g in new_genes]
@@ -474,10 +478,7 @@ async def update_new_genes(
         task_id,
     )
 
-    await logger.info("New genes update scheduled", gene_count=len(new_genes), task_id=task_id)
-
-    # End the read: this session is held until the background run ends (#249)
-    db.commit()
+    logger.sync_info("New genes update scheduled", gene_count=len(new_genes), task_id=task_id)
 
     return {
         "task_id": task_id,
@@ -490,7 +491,7 @@ async def update_new_genes(
 
 @router.post("/pipeline/update-missing/{source_name}", dependencies=[Depends(require_admin)])
 @limiter.limit(LIMIT_PIPELINE)
-async def update_missing_source(
+def update_missing_source(
     request: Request,
     response: Response,
     source_name: str,
@@ -508,13 +509,13 @@ async def update_missing_source(
     Returns:
         Update result with count of genes being updated
     """
-    await logger.info(
+    logger.sync_info(
         "Admin action: Missing source update requested",
         user_id=current_user.id,
         username=current_user.username,
         source=source_name,
     )
-    await logger.info("Missing source update requested", source=source_name)
+    logger.sync_info("Missing source update requested", source=source_name)
     _refuse_if_pipeline_running(db)
 
     # Validate source exists
@@ -529,10 +530,10 @@ async def update_missing_source(
     # Schedule background update - the heavy query will be done in the background
     background_tasks.add_task(_run_missing_source_update, source_name, task_id)
 
-    await logger.info(f"{source_name} missing update scheduled", task_id=task_id)
+    logger.sync_info(f"{source_name} missing update scheduled", task_id=task_id)
 
     # End the read: this session is held until the background run ends (#249)
-    db.commit()
+    release_connection(db)
 
     return {
         "task_id": task_id,
@@ -605,7 +606,7 @@ async def trigger_scheduled_job(
 
 
 @router.delete("/reset")
-async def reset_gene_annotations(
+def reset_gene_annotations(
     background_tasks: BackgroundTasks,
     source: str | None = None,
     gene_ids: list[int] | None = Query(None),  # without Query() FastAPI reads a body (#361)
@@ -632,7 +633,7 @@ async def reset_gene_annotations(
 
     task_id = str(uuid.uuid4())
 
-    await logger.warning(
+    logger.sync_warning(
         "Gene annotation reset requested",
         task_id=task_id,
         user_id=current_user.id if current_user else None,
@@ -648,9 +649,6 @@ async def reset_gene_annotations(
         task_id=task_id,
         user_id=current_user.id if current_user else None,
     )
-
-    # End the read: this session is held until the background run ends (#249)
-    db.commit()
 
     return {
         "status": "accepted",
@@ -739,12 +737,12 @@ async def _run_missing_source_update(source_name: str, task_id: str) -> None:
         # Order by evidence_score DESC to prioritize clinically important genes
         from app.models.gene import GeneCuration
 
-        missing_genes = (
+        missing_genes = await run_in_threadpool(
             db.query(Gene)
             .outerjoin(GeneCuration, Gene.id == GeneCuration.gene_id)
             .filter(~genes_with_source_subq)
             .order_by(func.coalesce(GeneCuration.evidence_score, 0).desc(), Gene.id)
-            .all()
+            .all
         )
 
         if not missing_genes:
@@ -801,26 +799,30 @@ async def _run_annotation_reset(
             gene_ids_count=len(gene_ids) if gene_ids else None,
         )
 
-        # Build the query
-        query = db.query(GeneAnnotation)
+        def delete_annotations() -> int:
+            # Build the query
+            query = db.query(GeneAnnotation)
 
-        # Apply filters
-        if source:
-            query = query.filter(GeneAnnotation.source == source)
-        if gene_ids:
-            query = query.filter(GeneAnnotation.gene_id.in_(gene_ids))
+            # Apply filters
+            if source:
+                query = query.filter(GeneAnnotation.source == source)
+            if gene_ids:
+                query = query.filter(GeneAnnotation.gene_id.in_(gene_ids))
 
-        # Count before deletion for logging
-        count_before = query.count()
+            # Count before deletion for logging
+            count_before = query.count()
 
-        # Perform the deletion
-        query.delete(synchronize_session=False)
-        # The next incremental run must refetch what was deleted, not wait for the TTL (#370)
-        due = db.query(AnnotationSource)
-        if source:
-            due = due.filter(AnnotationSource.source_name == source)
-        due.update({AnnotationSource.next_update: func.now()}, synchronize_session=False)
-        db.commit()
+            # Perform the deletion
+            query.delete(synchronize_session=False)
+            # The next incremental run must refetch what was deleted, not wait for the TTL (#370)
+            due = db.query(AnnotationSource)
+            if source:
+                due = due.filter(AnnotationSource.source_name == source)
+            due.update({AnnotationSource.next_update: func.now()}, synchronize_session=False)
+            db.commit()
+            return count_before
+
+        count_before = await run_in_threadpool(delete_annotations)
 
         from app.pipeline.annotation_pipeline import AnnotationPipeline
 

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_curator
 from app.core.exceptions import DataSourceError, ValidationError
 from app.core.logging import get_logger
@@ -346,7 +346,7 @@ async def upload_evidence_file(
 
 
 @router.get("/{source_name}/status")
-async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get status and statistics for a hybrid source.
 
@@ -405,6 +405,7 @@ async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> 
         **additional_stats,
     }
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(data=status_data, meta={"source_name": source_name}),
@@ -509,7 +510,7 @@ async def delete_by_identifier(
 
 
 @router.delete("/{source_name}/uploads/{upload_id}")
-async def soft_delete_upload(
+def soft_delete_upload(
     source_name: str,
     upload_id: int,
     db: Session = Depends(get_db),
@@ -548,7 +549,7 @@ async def soft_delete_upload(
     if not upload:
         raise ValidationError(field="upload_id", reason=f"Upload {upload_id} not found")
 
-    await logger.info(
+    logger.sync_info(
         "Soft deleting upload record",
         upload_id=upload_id,
         source=source_name,
@@ -575,8 +576,9 @@ async def soft_delete_upload(
 
     db.commit()
 
-    await logger.info("Upload soft deleted", upload_id=upload_id, source=source_name)
+    logger.sync_info("Upload soft deleted", upload_id=upload_id, source=source_name)
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(
@@ -592,7 +594,7 @@ async def soft_delete_upload(
 
 
 @router.get("/{source_name}/uploads", dependencies=[Depends(require_curator)])
-async def list_uploads(
+def list_uploads(
     source_name: str,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -660,6 +662,7 @@ async def list_uploads(
             }
         )
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(
@@ -670,7 +673,7 @@ async def list_uploads(
 
 
 @router.get("/{source_name}/audit", dependencies=[Depends(require_curator)])
-async def get_audit_trail(
+def get_audit_trail(
     source_name: str,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -733,6 +736,7 @@ async def get_audit_trail(
         for audit, username in audit_rows
     ]
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(
@@ -743,7 +747,7 @@ async def get_audit_trail(
 
 
 @router.get("/{source_name}/identifiers")
-async def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     List all providers (DiagnosticPanels) or PMIDs (Literature) for a source.
 
@@ -759,7 +763,7 @@ async def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> d
             source_name, "list", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
         )
 
-    await logger.info("Listing identifiers", source=source_name)
+    logger.sync_info("Listing identifiers", source=source_name)
 
     # Use views for efficient identifier listing
     if source_name == "DiagnosticPanels":
@@ -793,6 +797,7 @@ async def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> d
             }
         )
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(

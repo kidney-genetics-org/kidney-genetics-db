@@ -11,8 +11,10 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
+from app.core.security import create_access_token
 from app.main import app
 from tests.conftest import get_test_database_url
+from tests.test_db_queries_off_event_loop import insert_release
 
 ENDPOINTS = [
     ("GET", "/version"),
@@ -27,15 +29,43 @@ ENDPOINTS = [
     ("GET", "/api/annotations/genes/{id}/annotations/summary"),
     ("GET", "/api/annotations/sources"),
     ("GET", "/api/annotations/statistics"),
+    ("GET", "/api/releases/"),
+    ("GET", "/api/releases/2998.1"),
+    ("GET", "/api/releases/2998.1/genes"),
+    ("GET", "/api/releases/2998.1/export"),
+    ("GET", "/api/progress/status"),
+    ("GET", "/api/progress/status/ZZSRC"),
+    ("GET", "/api/progress/dashboard"),
+    ("GET", "/api/ingestion/DiagnosticPanels/status"),
+    ("GET", "/api/ingestion/DiagnosticPanels/identifiers"),
+    ("GET", "/api/curation/associations/?gene_symbol=ZZRELEASE"),
+    ("GET", "/api/auth/me"),
+    ("POST", "/api/volunteer-applications/"),
     ("POST", "/api/annotations/batch"),
     ("POST", "/api/genes/hpo-classifications"),
 ]
 
 
 @pytest.fixture
-def gene_id(test_engine):
-    """A gene that every connection sees."""
+def gene_id(test_engine, tmp_path, monkeypatch):
+    """A gene (and a release, a source and a user) that every connection sees."""
+    monkeypatch.setattr("app.core.config.settings.EXPORT_DIR", str(tmp_path))
+    monkeypatch.setattr("app.core.config.settings.SMTP_HOST", None)
     with test_engine.begin() as conn:
+        insert_release(conn, tmp_path)
+        conn.execute(
+            text(
+                "INSERT INTO data_source_progress (source_name, status, items_processed, "
+                "items_added, items_updated, items_failed) VALUES ('ZZSRC', 'idle', 0, 0, 0, 0)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO users (email, username, hashed_password, role, is_active, "
+                "is_verified, failed_login_attempts) "
+                "VALUES ('zzrelease@example.org', 'zzrelease', 'x', 'viewer', true, true, 0)"
+            )
+        )
         gene_id = conn.execute(
             text(
                 "INSERT INTO genes (hgnc_id, approved_symbol, aliases) "
@@ -45,7 +75,11 @@ def gene_id(test_engine):
         conn.execute(text("REFRESH MATERIALIZED VIEW gene_annotations_summary"))
     yield gene_id
     with test_engine.begin() as conn:
+        conn.execute(text("DELETE FROM volunteer_application WHERE gene_id = :id"), {"id": gene_id})
         conn.execute(text("DELETE FROM genes WHERE id = :id"), {"id": gene_id})
+        conn.execute(text("DELETE FROM data_releases WHERE version = '2998.1'"))
+        conn.execute(text("DELETE FROM data_source_progress WHERE source_name = 'ZZSRC'"))
+        conn.execute(text("DELETE FROM users WHERE username = 'zzrelease'"))
         conn.execute(text("REFRESH MATERIALIZED VIEW gene_annotations_summary"))
 
 
@@ -74,7 +108,20 @@ async def client_and_pool(gene_id):
 
 
 def _body(url: str, gene_id: int):
+    if "volunteer" in url:
+        return {
+            "gene_symbol": "ZZRELEASE",
+            "name": "Ada Expert",
+            "email": "ada@example.org",
+            "motivation": "I study this gene.",
+        }
     return {"gene_ids": [gene_id]} if "classifications" in url else [gene_id]
+
+
+def _headers(url: str) -> dict[str, str]:
+    if "/auth/" not in url:
+        return {}
+    return {"Authorization": f"Bearer {create_access_token(subject='zzrelease')}"}
 
 
 @pytest.mark.integration
@@ -106,8 +153,9 @@ async def test_no_connection_is_held_while_waiting_for_a_thread(
             method,
             url.format(id=gene_id),
             json=_body(url, gene_id) if method == "POST" else None,
+            headers=_headers(url),
         )
-    assert response.status_code == 200
+    assert response.status_code in (200, 202)
     assert held
     assert [job for count, job in held if count] == []
 
@@ -125,10 +173,11 @@ async def test_burst_larger_than_the_pool_is_served(client_and_pool, gene_id):
                     method,
                     url.format(id=gene_id),
                     json=_body(url, gene_id) if method == "POST" else None,
+                    headers=_headers(url),
                 )
                 for method, url in ENDPOINTS * 6
             )
         )
     finally:
         limiter.total_tokens = tokens
-    assert {r.status_code for r in responses} == {200}
+    assert {r.status_code for r in responses} <= {200, 202}

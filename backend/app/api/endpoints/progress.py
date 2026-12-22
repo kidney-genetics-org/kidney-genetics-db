@@ -9,9 +9,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
+from app.api.deps import get_db, release_connection
 from app.api.endpoints.auth import get_current_user
-from app.core.database import SessionLocal, get_db
+from app.core.database import SessionLocal
 from app.core.datasource_config import (
     DATA_SOURCE_CONFIG,
     INTERNAL_PROCESS_CONFIG,
@@ -153,7 +155,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         token = message.get("token") if isinstance(message, dict) else None
         with SessionLocal() as db:
             require_admin(await get_current_user(token if isinstance(token, str) else "", db))
-            initial_status = {"type": "initial_status", "data": _formatted_status(db)}
+            initial_status = {
+                "type": "initial_status",
+                "data": await run_in_threadpool(_formatted_status, db),
+            }
     except WebSocketDisconnect:
         return
     except (asyncio.TimeoutError, ValueError, KeyError, HTTPException):
@@ -217,11 +222,21 @@ def _formatted_status(db: Session) -> list[dict[str, Any]]:
         else:
             status_dict["category"] = "other"
         formatted_data.append(status_dict)
+    release_connection(db)
     return formatted_data
 
 
+def _find_progress(db: Session, source_name: str) -> DataSourceProgress:
+    """Progress row of a source. Blocking; the row stays readable without a connection."""
+    progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+    release_connection(db)
+    if not progress:
+        raise DataSourceError(source_name, "status_check", "Source not found")
+    return progress
+
+
 @router.get("/status")
-async def get_all_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_all_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get current status of all data sources
 
@@ -245,7 +260,7 @@ async def get_all_status(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/status/{source_name}")
-async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get status of a specific data source
 
@@ -255,10 +270,7 @@ async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> 
     Returns:
         Status dictionary for the specified source
     """
-    progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
-
-    if not progress:
-        raise DataSourceError(source_name, "status_check", "Source not found")
+    progress = _find_progress(db, source_name)
 
     return ResponseBuilder.build_success_response(
         data=progress.to_dict(), meta={"source_name": source_name}
@@ -292,12 +304,7 @@ async def trigger_update(
 
     await logger.debug("Imported task_manager", task_manager=str(task_manager))
 
-    progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
-    await logger.debug("Found progress record", progress=bool(progress), source_name=source_name)
-
-    if not progress:
-        await logger.error("Source not found in database", source_name=source_name)
-        raise DataSourceError(source_name, "status_check", "Source not found")
+    progress = await run_in_threadpool(_find_progress, db, source_name)
 
     if progress.status == SourceStatus.running:
         await logger.warning("Source already running", source_name=source_name)
@@ -347,24 +354,26 @@ async def pause_source(
         source_name=source_name,
     )
 
-    progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+    def pause() -> dict[str, Any] | None:
+        """The paused progress, or None if the source is not running."""
+        progress = _find_progress(db, source_name)
+        if progress.status != SourceStatus.running:
+            return None
+        progress.status = SourceStatus.paused
+        progress.current_operation = "Paused by user"
+        db.commit()
+        paused = progress.to_dict()
+        release_connection(db)
+        return paused
 
-    if not progress:
-        raise DataSourceError(source_name, "status_check", "Source not found")
-
-    if progress.status != SourceStatus.running:
+    paused = await run_in_threadpool(pause)
+    if paused is None:
         return ResponseBuilder.build_success_response(
             data={"status": "not_running", "message": f"{source_name} is not running"}
         )
 
-    progress.status = SourceStatus.paused
-    progress.current_operation = "Paused by user"
-    db.commit()
-
     # Broadcast update - now in async context so this works
-    await manager.broadcast(
-        {"type": "status_change", "source": source_name, "data": progress.to_dict()}
-    )
+    await manager.broadcast({"type": "status_change", "source": source_name, "data": paused})
 
     return ResponseBuilder.build_success_response(
         data={"status": "paused", "message": f"{source_name} has been paused"}
@@ -395,10 +404,7 @@ async def resume_source(
 
     from app.core.background_tasks import task_manager
 
-    progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
-
-    if not progress:
-        raise DataSourceError(source_name, "status_check", "Source not found")
+    progress = await run_in_threadpool(_find_progress, db, source_name)
 
     if progress.status != SourceStatus.paused:
         return ResponseBuilder.build_success_response(
@@ -408,7 +414,12 @@ async def resume_source(
     if source_name == "annotation_pipeline":
         from app.pipeline.annotation_pipeline import pipeline_run_active
 
-        if pipeline_run_active(db):
+        def run_active() -> bool:
+            active = pipeline_run_active(db)
+            release_connection(db)
+            return active
+
+        if await run_in_threadpool(run_active):
             # Sources started before the pause are still finishing (#359)
             raise ResourceConflictError(
                 "annotation_pipeline", "is still finishing sources started before the pause"
@@ -425,7 +436,7 @@ async def resume_source(
 
 
 @router.get("/dashboard")
-async def get_dashboard_data(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_dashboard_data(db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get dashboard data with summary statistics
 
@@ -433,6 +444,7 @@ async def get_dashboard_data(db: Session = Depends(get_db)) -> dict[str, Any]:
         Dashboard data including overall statistics and source statuses
     """
     all_progress = db.query(DataSourceProgress).all()
+    release_connection(db)
 
     # Calculate overall statistics
     total_sources = len(all_progress)

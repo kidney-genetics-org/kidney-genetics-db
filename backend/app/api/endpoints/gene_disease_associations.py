@@ -9,7 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_curator
 from app.models.user import User
 from app.schemas.gene_disease_association import (
@@ -78,6 +78,7 @@ def list_published(
     page = _page(db, rows, total, limit, offset)
     if gene_symbol:
         page["no_association"] = service.no_association(db, gene_symbol)
+    release_connection(db)
     return page
 
 
