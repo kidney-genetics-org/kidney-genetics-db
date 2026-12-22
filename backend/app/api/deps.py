@@ -16,10 +16,16 @@ def release_connection(db: Session) -> None:
 
     Whatever follows in another thread (validating a sync handler's response, a cache write, the
     next query) waits for a free worker thread. Requests that wait while holding a connection,
-    and threads that wait for one, block each other until the pool times out with a 503. Loaded
-    ORM objects are expired, so build the response first; a later query just reconnects.
+    and threads that wait for one, block each other until the pool times out with a 503.
+
+    Commits, but keeps loaded ORM objects usable: a plain commit expires them, and the next
+    attribute access (say, response validation) would query again. A later query reconnects.
     """
-    db.commit()
+    expire, db.expire_on_commit = db.expire_on_commit, False
+    try:
+        db.commit()
+    finally:
+        db.expire_on_commit = expire
 
 
 async def reject_nul_bytes(request: Request) -> None:

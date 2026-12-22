@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_admin
 from app.models.backup_job import BackupJob, BackupStatus, BackupTrigger
 from app.models.user import User
@@ -188,7 +188,7 @@ async def list_backups(
 
 
 @router.get("/{backup_id}/download")
-async def download_backup(
+def download_backup(
     backup_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_admin)
 ) -> FileResponse:
     """Download backup file"""
@@ -200,19 +200,21 @@ async def download_backup(
     if not file_path.exists():
         raise HTTPException(404, "Backup file not found")
 
+    release_connection(db)
     return FileResponse(
         path=file_path, filename=backup_job.filename, media_type="application/octet-stream"
     )
 
 
 @router.get("/{backup_id}")
-async def get_backup(
+def get_backup(
     backup_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_admin)
 ) -> dict[str, Any]:
     """Get details of a specific backup"""
     backup_job = db.query(BackupJob).get(backup_id)
     if not backup_job:
         raise HTTPException(404, "Backup not found")
+    release_connection(db)
 
     return {
         "id": backup_job.id,

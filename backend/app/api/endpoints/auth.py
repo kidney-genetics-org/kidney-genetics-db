@@ -2,7 +2,6 @@
 Authentication endpoints for user login, registration, and token management
 """
 
-import asyncio
 import hmac
 from datetime import datetime, timedelta, timezone
 from functools import cache
@@ -15,8 +14,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.api.deps import get_db, release_connection
 from app.core.config import settings
-from app.core.database import get_db
 from app.core.email import email_enabled, send_email
 from app.core.logging import get_logger
 from app.core.logging.context import bind_context
@@ -57,7 +56,16 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
-# Dependency to get current user from token
+def _find_user(db: Session, username: str) -> User | None:
+    user: User | None = db.execute(
+        select(User).where(User.username == username)
+    ).scalar_one_or_none()
+    release_connection(db)  # role checks and the endpoint each wait for another thread
+    return user
+
+
+# Dependency to get current user from token. Async, because a context bound in a worker thread
+# (where a plain function would run) does not reach the endpoint's log rows.
 async def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -80,9 +88,7 @@ async def get_current_user(
     if username is None or not isinstance(username, str):
         raise credentials_exception
 
-    result = db.execute(select(User).where(User.username == username))
-    user: User | None = result.scalar_one_or_none()
-
+    user = await run_in_threadpool(_find_user, db, username)
     if user is None:
         raise credentials_exception
 
@@ -170,7 +176,7 @@ async def get_current_user_optional(
 
 @router.post("/login", response_model=Token)
 @limiter.limit(LIMIT_AUTH_LOGIN)
-async def login(
+def login(
     request: Request,
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
@@ -194,9 +200,11 @@ async def login(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
+    release_connection(db)  # not held during the password check
+
     # One bcrypt check every time, so timing shows neither unknown names nor locks (#374)
-    target_hash = user.hashed_password if user else await asyncio.to_thread(_dummy_hash)
-    password_ok = await asyncio.to_thread(verify_password, form_data.password, target_hash)
+    target_hash = user.hashed_password if user else _dummy_hash()
+    password_ok = verify_password(form_data.password, target_hash)
     # While locked every answer is a wrong password: guesses neither count nor tell (#374).
     # ponytail: anyone can still lock a known account for ACCOUNT_LOCKOUT_MINUTES; per-IP
     # throttling (LIMIT_AUTH_LOGIN) is what bounds guessing. Key the lock per IP if that bites.
@@ -208,7 +216,7 @@ async def login(
             username = user.username
             failure = _record_failed_login(db, user.id)
             if failure and failure[1]:
-                await logger.warning(
+                logger.sync_warning(
                     "Account locked due to failed login attempts",
                     username=username,
                     attempts=failure[0],
@@ -254,7 +262,7 @@ async def login(
     if signed_in is None:
         raise invalid
 
-    await logger.info("User logged in successfully", username=user.username, role=user.role)
+    logger.sync_info("User logged in successfully", username=user.username, role=user.role)
 
     from fastapi.responses import JSONResponse
 
@@ -305,6 +313,10 @@ async def refresh_token(
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No refresh token")
 
+    return await run_in_threadpool(_refresh_access_token, db, token)
+
+
+def _refresh_access_token(db: Session, token: str) -> dict[str, Any]:
     # Verify refresh token
     payload = verify_token(token, token_type="refresh")
     if payload is None:
@@ -312,7 +324,6 @@ async def refresh_token(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
         )
 
-    # Get user
     username = payload.get("sub")
     result = db.execute(select(User).where(User.username == username))
     user = result.scalar_one_or_none()
@@ -333,6 +344,7 @@ async def refresh_token(
         role=user.role,
         permissions=user.get_permissions(),
     )
+    release_connection(db)
 
     return {
         "access_token": access_token,
@@ -342,7 +354,7 @@ async def refresh_token(
 
 
 @router.post("/logout")
-async def logout(
+def logout(
     response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -354,14 +366,15 @@ async def logout(
     db.commit()
     response.delete_cookie("refresh_token", path="/api/auth")
 
-    await logger.info("User logged out", username=current_user.username)
+    logger.sync_info("User logged out", username=current_user.username)
 
+    release_connection(db)
     return {"message": "Successfully logged out"}
 
 
 @router.post("/forgot-password")
 @limiter.limit("3/hour")
-async def forgot_password(
+def forgot_password(
     request: Request,
     response: Response,
     body: PasswordReset,
@@ -392,6 +405,7 @@ async def forgot_password(
         db.commit()
         background_tasks.add_task(_send_reset_email, user.id, user.email, reset_token)
 
+    release_connection(db)
     return {"message": "If an account with that email exists, a password reset link has been sent."}
 
 
@@ -412,7 +426,7 @@ async def _send_reset_email(user_id: int, email: str, token: str) -> None:
 
 @router.post("/reset-password")
 @limiter.limit("10/hour")
-async def reset_password(
+def reset_password(
     request: Request,
     response: Response,
     body: PasswordResetConfirm,
@@ -444,7 +458,7 @@ async def reset_password(
         )
 
     # Update password
-    user.hashed_password = await asyncio.to_thread(get_password_hash, body.new_password)
+    user.hashed_password = get_password_hash(body.new_password)
     user.refresh_token = None  # revoke existing sessions (#290)
     user.password_reset_token = None
     user.password_reset_expires = None
@@ -452,8 +466,9 @@ async def reset_password(
     user.locked_until = None
     db.commit()
 
-    await logger.info("Password reset completed", username=user.username)
+    logger.sync_info("Password reset completed", username=user.username)
 
+    release_connection(db)
     return {"message": "Password has been reset successfully"}
 
 
@@ -491,7 +506,7 @@ async def get_current_user_info(
 
 
 @router.patch("/me", response_model=UserResponse)
-async def update_current_user_profile(
+def update_current_user_profile(
     profile: UserProfileUpdate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -502,11 +517,12 @@ async def update_current_user_profile(
         setattr(current_user, field, value)
     db.commit()
     db.refresh(current_user)
+    release_connection(db)
     return _user_response(current_user)
 
 
 @router.post("/change-password")
-async def change_password(
+def change_password(
     request: PasswordChange,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -515,9 +531,7 @@ async def change_password(
     Change password for current user.
     """
     # Verify current password
-    if not await asyncio.to_thread(
-        verify_password, request.current_password, current_user.hashed_password
-    ):
+    if not verify_password(request.current_password, current_user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect current password"
         )
@@ -531,14 +545,15 @@ async def change_password(
         )
 
     # Update password
-    current_user.hashed_password = await asyncio.to_thread(get_password_hash, request.new_password)
+    current_user.hashed_password = get_password_hash(request.new_password)
     current_user.refresh_token = None  # revoke existing sessions (#290)
     current_user.password_reset_token = None  # an older reset link must not undo it (#374)
     current_user.password_reset_expires = None
     db.commit()
 
-    await logger.info("Password changed", username=current_user.username)
+    logger.sync_info("Password changed", username=current_user.username)
 
+    release_connection(db)
     return {"message": "Password changed successfully"}
 
 
@@ -547,7 +562,7 @@ async def change_password(
 
 @router.post("/register", response_model=UserResponse)
 @limiter.limit(LIMIT_AUTH_REGISTER)
-async def register_user(
+def register_user(
     request: Request,
     response: Response,
     user_data: UserRegister,
@@ -585,7 +600,7 @@ async def register_user(
         )
 
     # Create new user
-    hashed_password = await asyncio.to_thread(get_password_hash, user_data.password)
+    hashed_password = get_password_hash(user_data.password)
     new_user = User(
         email=user_data.email,
         username=user_data.username,
@@ -602,18 +617,19 @@ async def register_user(
     db.commit()
     db.refresh(new_user)
 
-    await logger.info(
+    logger.sync_info(
         "New user registered",
         username=new_user.username,
         role=new_user.role,
         registered_by=current_user.username,
     )
+    release_connection(db)
 
     return _user_response(new_user)
 
 
 @router.get("/users", response_model=list[UserResponse])
-async def list_users(
+def list_users(
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> list[UserResponse]:
     """
@@ -627,6 +643,8 @@ async def list_users(
     result = db.execute(select(User))
     users = result.scalars().all()
 
+    release_connection(db)
+
     return [_user_response(user) for user in users]
 
 
@@ -637,7 +655,7 @@ def _free_reviews(db: Session) -> None:
 
 
 @router.put("/users/{user_id}", response_model=UserResponse)
-async def update_user(
+def update_user(
     user_id: int,
     user_update: UserUpdate,
     current_user: User = Depends(get_current_user),
@@ -716,16 +734,17 @@ async def update_user(
         release_disowned_identity(db, user)
     db.commit()
     if not user.is_active or user.role not in REVIEWER_ROLES:
-        await run_in_threadpool(_free_reviews, db)
+        _free_reviews(db)
     db.refresh(user)
 
-    await logger.info("User updated", username=user.username, updated_by=current_user.username)
+    logger.sync_info("User updated", username=user.username, updated_by=current_user.username)
+    release_connection(db)
 
     return _user_response(user)
 
 
 @router.delete("/users/{user_id}")
-async def delete_user(
+def delete_user(
     user_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> dict[str, str]:
     """
@@ -764,6 +783,7 @@ async def delete_user(
             ),
         ) from exc
 
-    await logger.info("User deleted", username=username, deleted_by=current_user.username)
+    logger.sync_info("User deleted", username=username, deleted_by=current_user.username)
 
+    release_connection(db)
     return {"message": f"User {username} deleted successfully"}

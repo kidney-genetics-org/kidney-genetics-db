@@ -249,3 +249,16 @@ def test_a_hanging_retry_ends_at_the_deadline():
         release.set()
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.unit
+def test_backoff_ends_at_the_deadline():
+    error = ReadTimeoutError(MagicMock(), "u", "slow")
+    retry = _DeadlineRetry.until(time.monotonic() + 0.2)
+    for _ in range(4):
+        retry = retry.increment("GET", "u", error=error)
+    started = time.monotonic()
+    retry.sleep()  # 8 s by the backoff factor
+    assert time.monotonic() - started < 1
+    with pytest.raises(EnrichrTimeoutError):
+        retry.increment("GET", "u", error=error)

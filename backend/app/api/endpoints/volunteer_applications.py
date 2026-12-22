@@ -7,8 +7,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
+from app.api.deps import get_db, release_connection
 from app.core.config import settings
-from app.core.database import get_db
 from app.core.dependencies import require_admin
 from app.core.email import email_enabled
 from app.core.rate_limit import LIMIT_VOLUNTEER_APPLICATION, limiter
@@ -64,6 +64,7 @@ def create_application(
         .first()
     )
     if duplicate:
+        release_connection(db)
         return {"status": "received"}
 
     db.add(
@@ -96,6 +97,7 @@ def create_application(
         "Turn these emails off in your account notification preferences.\n",
         background_tasks,
     )
+    release_connection(db)
     return {"status": "received"}
 
 

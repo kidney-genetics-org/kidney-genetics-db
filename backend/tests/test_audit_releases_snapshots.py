@@ -148,11 +148,18 @@ async def test_legacy_release_builds_sidecar_once(db_session, service, user_id, 
     real_iter = rs._iter_export_genes
     monkeypatch.setattr(rs, "_iter_export_genes", lambda p: calls.append(p) or real_iter(p))
 
+    # Requests have a session each; only the snapshot is shared
     results = await asyncio.gather(
-        *(service.get_release_genes("2999.4", limit=1000, offset=0) for _ in range(4))
+        *(
+            asyncio.to_thread(
+                rs._load_release_genes, release.export_file_path, release.export_checksum
+            )
+            for _ in range(4)
+        )
     )
     assert len(calls) == 1
-    assert all(f"{PREFIX}A" in {g["approved_symbol"] for g in r["genes"]} for r in results)
+    assert all(f"{PREFIX}A" in {g["approved_symbol"] for g in genes} for genes in results)
+    assert f"{PREFIX}A" in await _release_symbols(service, "2999.4")
     assert sidecar.exists()
     assert _sha(release.export_file_path) == release.export_checksum
 

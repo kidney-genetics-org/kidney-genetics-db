@@ -126,6 +126,9 @@ class _DeadlineRetry(Retry):
         retry.deadline = self.deadline
         return retry
 
+    def get_backoff_time(self) -> float:
+        return min(super().get_backoff_time(), max(self.deadline - time.monotonic(), 0))
+
     def increment(self, *args: Any, **kwargs: Any) -> "_DeadlineRetry":
         if time.monotonic() >= self.deadline:
             raise EnrichrTimeoutError("Enrichr did not answer in time")

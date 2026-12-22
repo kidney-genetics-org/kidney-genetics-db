@@ -22,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.database import SessionLocal, get_thread_pool_executor
@@ -228,15 +229,19 @@ class ReleaseService:
         if not CALVER_PATTERN.match(version):
             raise ValueError(f"Version must be CalVer format YYYY.MM, got: {version}")
 
-        # Check if version already exists
-        existing = self.db.query(DataRelease).filter_by(version=version).first()
-        if existing:
-            raise ValueError(f"Release version {version} already exists")
+        def insert() -> DataRelease:
+            # Check if version already exists
+            existing = self.db.query(DataRelease).filter_by(version=version).first()
+            if existing:
+                raise ValueError(f"Release version {version} already exists")
 
-        release = DataRelease(version=version, status="draft", release_notes=release_notes)
-        self.db.add(release)
-        self.db.commit()
-        self.db.refresh(release)
+            release = DataRelease(version=version, status="draft", release_notes=release_notes)
+            self.db.add(release)
+            self.db.commit()
+            self.db.refresh(release)
+            return release
+
+        release = await run_in_threadpool(insert)
 
         await logger.info("Draft release created", version=version, release_id=release.id)
 
@@ -247,8 +252,8 @@ class ReleaseService:
         """The release, locked for the body of the ``with``, which must not await.
 
         Commits at the end and rolls back on any error, so that no lock outlives the body.
-        Runs on the event loop, so a lock held elsewhere is a conflict at once; with ``wait``,
-        after two seconds.
+        A lock held elsewhere is a conflict at once, because most callers run on the event loop;
+        with ``wait`` (in a thread, or for the short write of a claimed release), after two seconds.
         """
         try:
             if wait:
@@ -759,35 +764,40 @@ class ReleaseService:
         Raises:
             ValueError: If release not found, not an editable draft, or version exists
         """
-        with self._locked(release_id) as release:
-            if release.status == "published":
-                raise ValueError("Cannot update published release")
-            if release.status != "draft":
-                raise ValueError("Cannot update a release while it is being published")
-            if release.doi or release.zenodo_deposition_id:
-                raise ValueError(
-                    "Cannot update a release that an earlier publish attempt sent to Zenodo; "
-                    "publish it again"
-                )
 
-            # Update version if provided and validate uniqueness
-            if version is not None and version != release.version:
-                # Validate CalVer format
-                if not CALVER_PATTERN.match(version):
-                    raise ValueError(f"Version must be CalVer format YYYY.MM, got: {version}")
+        def update() -> DataRelease:
+            with self._locked(release_id, wait=True) as release:
+                if release.status == "published":
+                    raise ValueError("Cannot update published release")
+                if release.status != "draft":
+                    raise ValueError("Cannot update a release while it is being published")
+                if release.doi or release.zenodo_deposition_id:
+                    raise ValueError(
+                        "Cannot update a release that an earlier publish attempt sent to Zenodo; "
+                        "publish it again"
+                    )
 
-                # Check if new version already exists
-                existing = self.db.query(DataRelease).filter_by(version=version).first()
-                if existing:
-                    raise ValueError(f"Release version {version} already exists")
+                # Update version if provided and validate uniqueness
+                if version is not None and version != release.version:
+                    # Validate CalVer format
+                    if not CALVER_PATTERN.match(version):
+                        raise ValueError(f"Version must be CalVer format YYYY.MM, got: {version}")
 
-                release.version = version
+                    # Check if new version already exists
+                    existing = self.db.query(DataRelease).filter_by(version=version).first()
+                    if existing:
+                        raise ValueError(f"Release version {version} already exists")
 
-            # Update release notes if provided
-            if release_notes is not None:
-                release.release_notes = release_notes
+                    release.version = version
 
-        self.db.refresh(release)
+                # Update release notes if provided
+                if release_notes is not None:
+                    release.release_notes = release_notes
+
+            self.db.refresh(release)
+            return release
+
+        release = await run_in_threadpool(update)
 
         await logger.info("Draft release updated", version=release.version, release_id=release_id)
 
@@ -865,7 +875,23 @@ class ReleaseService:
             ValueError: If release not found or not published
             ReleaseSnapshotError: If the export snapshot is missing or corrupt
         """
-        release = self.db.query(DataRelease).filter_by(version=version).first()
+
+        def find() -> Any:
+            row = (
+                self.db.query(
+                    DataRelease.status,
+                    DataRelease.export_file_path,
+                    DataRelease.export_checksum,
+                    DataRelease.published_at,
+                    DataRelease.gene_count,
+                )
+                .filter_by(version=version)
+                .first()
+            )
+            self.db.commit()  # reading the snapshot needs no connection
+            return row
+
+        release = await run_in_threadpool(find)
         if not release:
             raise ValueError(f"Release {version} not found")
 

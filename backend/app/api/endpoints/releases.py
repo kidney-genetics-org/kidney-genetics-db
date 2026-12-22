@@ -12,8 +12,8 @@ from fastapi.responses import FileResponse
 from sqlalchemy import Integer, cast, func
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_db, release_connection
 from app.api.endpoints.auth import get_current_user, oauth2_scheme_optional
-from app.core.database import get_db
 from app.core.dependencies import require_admin
 from app.core.exceptions import GeneNotFoundError
 from app.core.exceptions import ValidationError as DomainValidationError
@@ -43,7 +43,7 @@ async def _may_see_drafts(request: Request, db: Session = Depends(get_db)) -> bo
 
 
 @router.get("/", response_model=ReleaseList)
-async def list_releases(
+def list_releases(
     db: Session = Depends(get_db),
     may_see_drafts: bool = Depends(_may_see_drafts),
     status: str | None = Query(None, description="Filter by status (draft/published)"),
@@ -56,7 +56,7 @@ async def list_releases(
     Returns releases ordered by version (newest first).
     Optionally filter by status. Only admins see unpublished releases.
     """
-    await logger.info("Listing releases", status=status, limit=limit, offset=offset)
+    logger.sync_info("Listing releases", status=status, limit=limit, offset=offset)
 
     query = db.query(DataRelease)
     if not may_see_drafts:
@@ -75,12 +75,13 @@ async def list_releases(
         .offset(offset)
         .all()
     )
+    release_connection(db)
 
     return {"data": releases, "meta": {"total": total, "limit": limit, "offset": offset}}
 
 
 @router.get("/{version}", response_model=ReleaseResponse)
-async def get_release(
+def get_release(
     version: str,
     db: Session = Depends(get_db),
     may_see_drafts: bool = Depends(_may_see_drafts),
@@ -97,9 +98,10 @@ async def get_release(
     Raises:
         404: Release not found, or not published and the caller is not an admin
     """
-    await logger.info("Getting release", version=version)
+    logger.sync_info("Getting release", version=version)
 
     release: DataRelease | None = db.query(DataRelease).filter_by(version=version).first()
+    release_connection(db)
     if not release or not (may_see_drafts or release.status == "published"):
         raise GeneNotFoundError(version)
 
@@ -157,7 +159,7 @@ async def get_release_genes(
 
 
 @router.get("/{version}/export")
-async def download_export(version: str, db: Session = Depends(get_db)) -> FileResponse:
+def download_export(version: str, db: Session = Depends(get_db)) -> FileResponse:
     """
     Download JSON export file for a release.
 
@@ -170,9 +172,10 @@ async def download_export(version: str, db: Session = Depends(get_db)) -> FileRe
     Raises:
         404: Release not found or export file not available
     """
-    await logger.info("Downloading export", version=version)
+    logger.sync_info("Downloading export", version=version)
 
     release = db.query(DataRelease).filter_by(version=version).first()
+    release_connection(db)
     if not release or release.status != "published":
         raise GeneNotFoundError(version)
 
