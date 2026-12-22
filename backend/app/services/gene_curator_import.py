@@ -48,8 +48,11 @@ from app.schemas.gene_disease_association import (
     SourceChecked,
 )
 from app.services.gene_disease_association_service import (
+    BOOKKEEPING_FIELDS,
     IMPORT_USERNAME,
     _commit_unique,
+    changed_fields,
+    restart_review,
     same_entity,
 )
 
@@ -61,6 +64,7 @@ MAX_UPLOAD = 20 * 1024 * 1024
 SOURCE = "gene_curator"
 IMPORT = "gc_import"
 REPLACE = "gc_reimport"
+METADATA = "gc_metadata"
 # Gene Curator class keys (trimmed, lowercase, spaces/hyphens as underscores) -> KGDB classes
 CLASSES = {
     "mendelian": {
@@ -808,7 +812,11 @@ def _import_row(
     # The unique key: gene + disease + MOI + relationship type + risk allele (uq_gda_entity)
     existing = same_entity(db.query(GDA), SimpleNamespace(gene_id=gene.id, **values)).first()
     approval = _approval(item)
-    this_upload = {r["record_id"] for r in report["created"] + report["replaced"]}
+    this_upload = {
+        r["record_id"] for key in ("created", "replaced", "metadata_updated") for r in report[key]
+    }
+    if existing is not None:  # a decision made since the read counts (see _refresh)
+        db.refresh(existing, with_for_update=True)
     if (
         existing is not None
         and existing.source == SOURCE
@@ -817,11 +825,10 @@ def _import_row(
     ):
         # A Gene Curator re-curation replaces its earlier import; the event trace keeps the old one.
         # Two curations of one entity in the same file stay a conflict.
-        _replace(existing, values, approval, author)
-        if _commit_row(db, existing, REPLACE, admin, ref, report):
-            report["replaced"].append({**ref, "record_id": existing.id})
+        _reimport(db, existing, values, approval, author, ref, admin, report)
         return
     if existing is not None:
+        db.commit()  # release the lock
         report["conflicts"].append(
             {
                 **ref,
@@ -858,8 +865,52 @@ def _replace(record: GDA, values: dict[str, Any], approval: dict[str, Any], auth
     record.approval_kind, record.approval_model = approval["kind"], approval["model"]
     record.curator_id = author.id
     record.reviewer_id = record.submitted_at = record.reviewed_at = None
-    record.human_reviewed_at = record.human_reviewer_id = None
-    record.review_state = None
+    restart_review(record)
+
+
+def _sign_off(record: GDA) -> dict[str, Any] | None:
+    """The human approval a replacement takes away, for the import report."""
+    if record.human_reviewed_at is not None:
+        user_id, at, kind = record.human_reviewer_id, record.human_reviewed_at, "human_review"
+    elif record.status == "published" and record.reviewer_id is not None:
+        user_id, at, kind = record.reviewer_id, record.reviewed_at, "publication"
+    else:
+        return None
+    return {
+        "sign_off": kind,
+        "signed_off_by": user_id,
+        "signed_off_at": at.isoformat() if at else None,
+    }
+
+
+def _reimport(
+    db: Session,
+    record: GDA,
+    values: dict[str, Any],
+    approval: dict[str, Any],
+    author: User,
+    ref: dict[str, Any],
+    admin: User,
+    report: dict[str, Any],
+) -> None:
+    """Update a locked record from a changed export row. Only a change in reviewed content (or an
+    AI approval that became human, or the reverse) starts its review over."""
+    changed = changed_fields(record, values)
+    if approval["kind"] != (record.approval_kind or "human"):
+        changed.add("approval_kind")
+    ref = {**ref, "record_id": record.id, "changed_fields": sorted(changed)}
+    if changed <= BOOKKEEPING_FIELDS:
+        for key in changed:
+            setattr(record, key, values[key])
+        if _commit_row(db, record, METADATA, admin, ref, report):
+            report["metadata_updated"].append(ref)
+        return
+    signed = _sign_off(record)
+    _replace(record, values, approval, author)
+    if _commit_row(db, record, REPLACE, admin, ref, report):
+        report["replaced"].append(ref)
+        if signed:
+            report["sign_offs_reset"].append({**ref, **signed})
 
 
 def _refresh(
@@ -877,17 +928,20 @@ def _refresh(
     except (ValueError, TypeError, AttributeError):
         values = None  # an unimportable re-export never overwrites what KGDB holds
     author = import_account(db)
-    # a record a KGDB curator took over keeps their edits
-    if (
-        values is None
-        or record.curator_id != author.id
-        or all(getattr(record, k) == v for k, v in values.items())
-    ):
-        report["already_imported"].append({**ref, "record_id": record.id})
-        return
-    _replace(record, values, _approval(item), author)
-    if _commit_row(db, record, REPLACE, admin, ref, report):
-        report["replaced"].append({**ref, "record_id": record.id})
+    if values is not None and _outdated(record, values, author):
+        # Lock and look again: a reviewer may have signed off, or a curator taken the record
+        # over, since it was read
+        db.refresh(record, with_for_update=True)
+        if _outdated(record, values, author):
+            _reimport(db, record, values, _approval(item), author, ref, admin, report)
+            return
+        db.commit()  # release the lock
+    report["already_imported"].append({**ref, "record_id": record.id})
+
+
+def _outdated(record: GDA, values: dict[str, Any], author: User) -> bool:
+    """Gene Curator changed the record, and no KGDB curator took it over (that keeps their edits)."""
+    return record.curator_id == author.id and bool(changed_fields(record, values))
 
 
 def import_export(db: Session, items: list[dict[str, Any]], admin: User) -> dict[str, Any]:
@@ -898,6 +952,8 @@ def import_export(db: Session, items: list[dict[str, Any]], admin: User) -> dict
         "created": [],
         "already_imported": [],
         "replaced": [],
+        "metadata_updated": [],  # only credit or links changed; review state kept
+        "sign_offs_reset": [],  # replaced records that lose a human approval (also in replaced)
         "conflicts": [],
         "rejected": [],
         "genes_not_in_kgdb": [],
