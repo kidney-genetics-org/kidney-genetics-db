@@ -349,6 +349,7 @@ import { debounce } from '@/utils/debounce'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import * as stagingApi from '@/api/admin/staging'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -621,7 +622,7 @@ const loadStats = async () => {
     Object.assign(normalizationStats, normalizationResponse.data)
   } catch (error) {
     window.logService.error('Failed to load stats:', error)
-    toast.error('Failed to load statistics', { duration: Infinity })
+    toast.error(`Failed to load statistics: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     statsLoading.value = false
   }
@@ -655,7 +656,7 @@ const loadPendingReviews = async () => {
   } catch (error) {
     if (seq !== loadSeq) return
     window.logService.error('Failed to load pending reviews:', error)
-    loadError.value = error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -685,47 +686,47 @@ const showItemDetails = item => {
 }
 
 const confirmApprove = async () => {
-  if (!selectedItem.value || !approveForm.approved_symbol || !approveForm.hgnc_id) return
+  const item = selectedItem.value
+  if (!item || !approveForm.approved_symbol || !approveForm.hgnc_id) return
 
   actionLoading.value = true
   try {
-    await stagingApi.approveStaging(selectedItem.value.id, {
+    await stagingApi.approveStaging(item.id, {
       approved_symbol: approveForm.approved_symbol.trim(),
       hgnc_id: approveForm.hgnc_id.trim(),
       notes: approveForm.notes || null
     })
 
     toast.success('Gene staging approved successfully', { duration: 5000 })
-    approveDialog.value = false
+    if (selectedItem.value === item) approveDialog.value = false
     await loadData()
   } catch (error) {
     window.logService.error('Failed to approve staging:', error)
     // Say why: a symbol/HGNC mismatch or an already decided record (#375)
-    const apiError = error?.response?.data?.error
-    const detail = apiError?.detail ?? apiError?.message
-    toast.error(detail ? `Not approved: ${detail}` : 'Failed to approve gene staging', {
-      duration: Infinity
-    })
+    toast.error(`Not approved: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     actionLoading.value = false
   }
 }
 
 const confirmReject = async () => {
-  if (!selectedItem.value || !rejectForm.notes) return
+  const item = selectedItem.value
+  if (!item || !rejectForm.notes) return
 
   actionLoading.value = true
   try {
-    await stagingApi.rejectStaging(selectedItem.value.id, {
+    await stagingApi.rejectStaging(item.id, {
       notes: rejectForm.notes
     })
 
     toast.success('Gene staging rejected', { duration: 5000 })
-    rejectDialog.value = false
+    if (selectedItem.value === item) rejectDialog.value = false
     await loadData()
   } catch (error) {
     window.logService.error('Failed to reject staging:', error)
-    toast.error('Failed to reject gene staging', { duration: Infinity })
+    toast.error(`Failed to reject gene staging: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     actionLoading.value = false
   }

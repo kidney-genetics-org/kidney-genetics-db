@@ -113,7 +113,13 @@
           </div>
           <div class="md:col-span-5 space-y-2">
             <Label>Search</Label>
-            <Input v-model="searchQuery" placeholder="Search logs..." @keyup.enter="applyFilters" />
+            <Input
+              v-model="searchQuery"
+              aria-label="Search log messages"
+              placeholder="Search messages..."
+              maxlength="500"
+              @keyup.enter="applyFilters"
+            />
           </div>
           <div class="md:col-span-4 flex items-end gap-2 justify-end">
             <Button size="sm" :disabled="loading" @click="applyFilters">
@@ -581,6 +587,7 @@
 </template>
 
 <script setup>
+import { getApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/formatDate'
 /**
  * System Log Viewer
@@ -720,7 +727,8 @@ const pageRangeText = computed(() => {
   return `Showing ${start}-${end} of ${totalLogs.value}`
 })
 
-const queryParams = computed(() => {
+// Built for each request: the time range ends now, not when the filters last changed
+const buildQueryParams = () => {
   const params = {
     limit: itemsPerPage.value,
     offset: (currentPage.value - 1) * itemsPerPage.value
@@ -738,8 +746,8 @@ const queryParams = computed(() => {
     params.request_id = filters.value.requestId
   }
 
-  if (searchQuery.value) {
-    params.search = searchQuery.value
+  if (searchQuery.value.trim()) {
+    params.search = searchQuery.value.trim()
   }
 
   // Calculate time range
@@ -784,23 +792,27 @@ const queryParams = computed(() => {
   }
 
   return params
-})
+}
 
 // Methods
+let loadSeq = 0
 const loadLogs = async () => {
+  const request = ++loadSeq // a slower response to older filters must not replace newer rows
   loading.value = true
   loadError.value = null
   try {
-    const response = await logsApi.queryLogs(queryParams.value)
+    const response = await logsApi.queryLogs(buildQueryParams())
+    if (request !== loadSeq) return
     const data = response.data || response
 
     logs.value = data.logs || []
     totalLogs.value = data.pagination?.total || 0
   } catch (error) {
+    if (request !== loadSeq) return
     window.logService.error('Failed to load logs:', error)
-    loadError.value = error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
   } finally {
-    loading.value = false
+    if (request === loadSeq) loading.value = false
   }
 }
 
@@ -880,7 +892,7 @@ const showLogDetails = log => {
 const exportLogs = async () => {
   exporting.value = true
   try {
-    const data = await logsApi.exportLogs(queryParams.value)
+    const data = await logsApi.exportLogs(buildQueryParams())
 
     // Create and download JSON file
     const blob = new Blob([JSON.stringify(data, null, 2)], {
@@ -893,10 +905,19 @@ const exportLogs = async () => {
     a.click()
     URL.revokeObjectURL(url)
 
-    toast.success('Logs exported successfully', { duration: 5000 })
+    const { total, has_more: capped } = data.pagination
+    const count = data.logs.length.toLocaleString()
+    if (capped) {
+      toast.warning(
+        `Exported the first ${count} of ${total.toLocaleString()} matching logs. Narrow the filters to export the rest.`,
+        { duration: Infinity }
+      )
+    } else {
+      toast.success(`Exported ${count} logs`, { duration: 5000 })
+    }
   } catch (error) {
     window.logService.error('Failed to export logs:', error)
-    toast.error('Failed to export logs', { duration: Infinity })
+    toast.error(`Failed to export logs: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     exporting.value = false
   }
@@ -914,7 +935,7 @@ const executeCleanup = async () => {
     await Promise.all([loadLogs(), loadStats()])
   } catch (error) {
     window.logService.error('Failed to cleanup logs:', error)
-    toast.error('Failed to cleanup logs', { duration: Infinity })
+    toast.error(`Failed to clean up logs: ${getApiErrorMessage(error)}`, { duration: Infinity })
   }
 }
 

@@ -71,7 +71,6 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
-import { Download, ZoomIn, ZoomOut, SearchX } from 'lucide-vue-next'
 import { useAppTheme } from '@/composables/useAppTheme'
 import { Button } from '@/components/ui/button'
 import { pointer, select } from 'd3-selection'
@@ -80,13 +79,9 @@ import { axisBottom } from 'd3-axis'
 import { zoom, zoomIdentity } from 'd3-zoom'
 import 'd3-transition'
 import { useD3Tooltip } from '@/composables/useD3Tooltip'
+import { bySeverity, useVariantPlot } from '@/composables/useVariantPlot'
 import VariantFilters from '@/components/gene/VariantFilters.vue'
-import {
-  computedColor,
-  effectColor,
-  featureColor,
-  significanceColor
-} from '@/components/gene/variantColors'
+import { effectColor, featureColor, significanceColor } from '@/components/gene/variantColors'
 import {
   buildVariantTooltip as createVariantTooltip,
   makeEl
@@ -142,49 +137,33 @@ const TRACK_H = TRACK_GAP + TRACK_PLOT + 14
 const showTrack = computed(() => Boolean(props.scan) || props.scanPending)
 const scanTip = ref(null)
 
-// Filter state
-const colorBy = ref('classification')
-const selectedClassifications = ref(['pathogenic', 'likely_pathogenic'])
-const selectedEffects = ref(['truncating', 'missense', 'inframe', 'splice_region'])
-
-// Zoom state
-const zoomLevel = ref(1) // Current zoom level (1 = no zoom)
-const isZoomed = computed(() => zoomLevel.value > 1.01)
-const canZoomIn = computed(() => zoomLevel.value < 20)
-const canZoomOut = computed(() => zoomLevel.value > 1.01)
-
-// D3 zoom behavior reference
-let zoomBehavior = null
-let currentTransform = zoomIdentity
-
-// Get all variants from ClinVar data
-const allVariants = computed(() => {
-  if (!props.clinvarData?.protein_variants) return []
-  return props.clinvarData.protein_variants
+const {
+  colorBy,
+  selectedClassifications,
+  selectedEffects,
+  allVariants,
+  hasVariants,
+  filteredVariants,
+  clinvarUrl,
+  plotColor: c,
+  clearPlotColors,
+  zoomLevel,
+  zoomBehavior,
+  tools
+} = useVariantPlot({
+  container: () => chartContainer.value,
+  variants: () => props.clinvarData?.protein_variants,
+  geneSymbol: () => props.clinvarData?.gene_symbol,
+  maxZoom: 20,
+  pngName: () => `${props.uniprotData?.accession || 'protein'}_domains.png`
 })
-
-// Check if we have variants to display
-const hasVariants = computed(() => allVariants.value.length > 0)
+let currentTransform = zoomIdentity
 
 const getVariantColor = variant => {
   return colorBy.value === 'classification'
     ? c(significanceColor(variant.category))
     : c(effectColor(variant.effect_category))
 }
-
-// Filter variants — both dimensions apply simultaneously (AND logic)
-const filteredVariants = computed(() => {
-  let variants = allVariants.value
-  if (selectedClassifications.value.length > 0) {
-    variants = variants.filter(v => selectedClassifications.value.includes(v.category))
-  } else {
-    return []
-  }
-  if (selectedEffects.value.length > 0) {
-    variants = variants.filter(v => selectedEffects.value.includes(v.effect_category))
-  }
-  return variants
-})
 
 // Pre-group variants by position so zoom frames never re-group or re-sort
 const LOLLIPOP_RADIUS = 4
@@ -200,7 +179,8 @@ const variantsByPosition = computed(() => {
     }
     list.push(variant)
   }
-  return [...byPos.entries()].map(([position, variants]) => {
+  return [...byPos.entries()].map(([position, atPosition]) => {
+    const variants = bySeverity(atPosition) // the most severe variant colours the position
     const count = variants.length
     const radius = count > 1 ? LOLLIPOP_RADIUS + Math.min(Math.log2(count) * 2, 5) : LOLLIPOP_RADIUS
     return { position: Number(position), variants, lead: variants[0], count, radius }
@@ -224,71 +204,7 @@ const palette = () => ({
 // Plot is never narrower than this; a narrow screen scrolls it sideways instead of crushing it
 const MIN_PLOT_WIDTH = 720
 
-// Resolved token colours: SVG attributes must survive PNG export, so no var() in the plot
-// Memoised per CSS string (a DOM style read per lollipop per zoom frame); cleared per render
-const colorCache = new Map()
-const c = css => {
-  if (!colorCache.has(css)) colorCache.set(css, computedColor(css, chartContainer.value))
-  return colorCache.get(css)
-}
 let colors = {}
-
-const clinvarUrl = computed(
-  () =>
-    `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(`${props.clinvarData?.gene_symbol ?? ''}[gene]`)}`
-)
-
-const tools = computed(() => [
-  { label: 'Zoom in', icon: ZoomIn, disabled: !canZoomIn.value, action: zoomIn },
-  { label: 'Zoom out', icon: ZoomOut, disabled: !canZoomOut.value, action: zoomOut },
-  { label: 'Reset zoom', icon: SearchX, disabled: !isZoomed.value, action: resetZoom },
-  { label: 'Download as PNG', icon: Download, disabled: false, action: downloadPng }
-])
-
-// Download as PNG
-const downloadPng = () => {
-  if (!chartContainer.value) return
-  const svgEl = chartContainer.value.querySelector('svg')
-  if (!svgEl) return
-
-  const svgData = new window.XMLSerializer().serializeToString(svgEl)
-  const canvas = document.createElement('canvas')
-  const ctx = canvas.getContext('2d')
-  const img = new window.Image()
-  canvas.width = svgEl.clientWidth * 2
-  canvas.height = svgEl.clientHeight * 2
-  ctx.scale(2, 2)
-
-  img.onload = () => {
-    ctx.fillStyle = c('var(--background)')
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.drawImage(img, 0, 0)
-    const link = document.createElement('a')
-    link.download = `${props.uniprotData?.accession || 'protein'}_domains.png`
-    link.href = canvas.toDataURL('image/png')
-    link.click()
-  }
-  img.src = 'data:image/svg+xml;base64,' + window.btoa(unescape(encodeURIComponent(svgData)))
-}
-
-// Zoom control functions
-const zoomIn = () => {
-  if (!chartContainer.value || !zoomBehavior) return
-  const svg = select(chartContainer.value).select('svg')
-  svg.transition().duration(300).call(zoomBehavior.scaleBy, 1.5)
-}
-
-const zoomOut = () => {
-  if (!chartContainer.value || !zoomBehavior) return
-  const svg = select(chartContainer.value).select('svg')
-  svg.transition().duration(300).call(zoomBehavior.scaleBy, 0.67)
-}
-
-const resetZoom = () => {
-  if (!chartContainer.value || !zoomBehavior) return
-  const svg = select(chartContainer.value).select('svg')
-  svg.transition().duration(300).call(zoomBehavior.transform, zoomIdentity)
-}
 
 // Build variant tooltip content as safe DOM nodes (for both hover and pinned)
 const buildVariantTooltip = (variants, position, pinned = false) =>
@@ -346,7 +262,7 @@ const renderChart = () => {
 
   // Close any pinned tooltip on re-render
   unpinTooltip()
-  colorCache.clear()
+  clearPlotColors()
   colors = palette()
 
   // Clear previous chart
@@ -813,7 +729,7 @@ const renderChart = () => {
   updatePlot(xScaleZoomed)
 
   // Setup zoom behavior
-  zoomBehavior = zoom()
+  zoomBehavior.value = zoom()
     .scaleExtent([1, 20])
     .translateExtent([
       [0, 0],
@@ -838,11 +754,11 @@ const renderChart = () => {
     })
 
   // Apply zoom to SVG
-  svg.call(zoomBehavior)
+  svg.call(zoomBehavior.value)
 
   // Apply existing transform if any
   if (currentTransform !== zoomIdentity) {
-    svg.call(zoomBehavior.transform, currentTransform)
+    svg.call(zoomBehavior.value.transform, currentTransform)
     if (zoomRafId !== null) {
       window.cancelAnimationFrame(zoomRafId)
       zoomRafId = null

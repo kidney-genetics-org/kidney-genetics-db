@@ -84,6 +84,11 @@ vi.mock('@/api/reviews', async importOriginal => {
   }
 })
 
+vi.mock('@/api/admin/reviewAssignments', () => ({
+  listOpenAssignments: vi.fn(async () => ({ data: [] })),
+  releaseAssignment: vi.fn()
+}))
+
 vi.mock('vue-sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }
 }))
@@ -545,5 +550,53 @@ describe('AdminReview', () => {
     await flushPromises()
     expect(writeText).toHaveBeenCalledWith('https://gc.example/set-password?token=gc456')
     expect(copyBtn.textContent).toContain('Copied')
+  })
+
+  it('warns when the invited person still has to link the Gene Curator account', async () => {
+    const detail = 'It is not linked to KGDB yet: they link it from their profile.'
+    vi.mocked(reviewsApi.getAdminOverview).mockResolvedValue(makeOverview())
+    vi.mocked(reviewsApi.inviteReviewer).mockResolvedValueOnce({
+      user_id: 57,
+      email: 'gc-reviewer@example.org',
+      username: 'gcreviewer',
+      full_name: 'GC Reviewer',
+      role: 'reviewer',
+      orcid: null,
+      affiliation: null,
+      clinical_groups: [],
+      created: true,
+      invite_url: null,
+      gene_curator_status: 'link_required',
+      gene_curator_user_id: null,
+      gene_curator_setup_url: null,
+      gene_curator_detail: detail
+    } as never)
+    const w = await mountView()
+    await w
+      .findAll('button')
+      .find(b => b.text().includes('Invite reviewer'))!
+      .trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    for (const [id, value] of [
+      ['#invite-full-name', 'GC Reviewer'],
+      ['#invite-email', 'gc-reviewer@example.org']
+    ] as const) {
+      const input = dialog.querySelector(id) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    ;(dialog.querySelector('#invite-group-cyst_cilio') as HTMLInputElement).click()
+    await flushPromises()
+    dialog
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    const result = document.body.querySelector('[data-testid="gc-provision-status"]')!
+    expect(result.getAttribute('role')).toBe('alert')
+    expect(result.className).toContain('warning')
+    expect(result.textContent).toContain('Action needed')
+    expect(result.textContent).toContain(detail)
   })
 })

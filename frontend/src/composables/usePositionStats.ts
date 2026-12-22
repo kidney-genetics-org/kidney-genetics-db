@@ -1,6 +1,7 @@
 import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { geneApi } from '@/api/genes'
 import type { PositionStatistics } from '@/types/positionStats'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 type Status = 'idle' | 'loading' | 'ready' | 'error' | 'withheld' | 'too-few'
 
@@ -38,12 +39,7 @@ export function usePositionStats(input: { symbol: Ref<string> }) {
       status.value = r.status
     } catch (e) {
       if (disposed || my !== gen) return
-      // The global error handler wraps as {error: {detail}}; plain FastAPI errors use top-level detail
-      const data = (
-        e as { response?: { data?: { detail?: unknown; error?: { detail?: unknown } } } }
-      ).response?.data
-      const detail = data?.error?.detail ?? data?.detail
-      message.value = typeof detail === 'string' ? detail : 'Could not load statistics'
+      message.value = getApiErrorMessage(e, 'Could not load statistics')
       status.value = 'error'
     }
   }

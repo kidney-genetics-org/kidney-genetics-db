@@ -23,18 +23,6 @@ export interface NetworkSearchReturn {
   hasPattern: ComputedRef<boolean>
   searchNodes: (_cyInstance: cytoscape.Core | null, _pattern: string) => cytoscape.NodeSingular[]
   clearSearch: () => void
-  isNodeMatched: (_nodeId: string) => boolean
-  getSearchStats: () => SearchStats
-}
-
-/** Search statistics */
-interface SearchStats {
-  pattern: string
-  matchCount: number
-  hasMatches: boolean
-  hasPattern: boolean
-  isSearching: boolean
-  error: string | null
 }
 
 /**
@@ -155,32 +143,6 @@ export function useNetworkSearch(): NetworkSearchReturn {
     }
   }
 
-  /**
-   * Check if a specific node ID is in the current search results
-   *
-   * @param nodeId - Cytoscape node ID
-   * @returns True if node is in search results
-   */
-  function isNodeMatched(nodeId: string): boolean {
-    return matchedNodeIds.value.has(nodeId)
-  }
-
-  /**
-   * Get statistics about current search
-   *
-   * @returns Search statistics
-   */
-  function getSearchStats(): SearchStats {
-    return {
-      pattern: searchPattern.value,
-      matchCount: matchCount.value,
-      hasMatches: hasMatches.value,
-      hasPattern: hasPattern.value,
-      isSearching: isSearching.value,
-      error: searchError.value
-    }
-  }
-
   return {
     // State
     searchPattern,
@@ -195,9 +157,7 @@ export function useNetworkSearch(): NetworkSearchReturn {
 
     // Methods
     searchNodes,
-    clearSearch,
-    isNodeMatched,
-    getSearchStats
+    clearSearch
   }
 }
 

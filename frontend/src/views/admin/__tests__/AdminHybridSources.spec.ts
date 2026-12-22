@@ -103,3 +103,44 @@ describe('AdminHybridSources upload', () => {
     )
   })
 })
+
+describe('AdminHybridSources lists', () => {
+  it('never shows the rows of the other source', async () => {
+    const answers: Record<string, (_v: never) => void> = {}
+    vi.mocked(ingestionApi.listIdentifiers).mockImplementation(
+      source => new Promise(resolve => (answers[source] = resolve))
+    )
+    const answer = async (source: string) => {
+      answers[source]!({
+        data: { data: { identifiers: [{ identifier: `${source}-row` }] } }
+      } as never)
+      await flushPromises()
+    }
+    wrapper = mount(() => h(TooltipProvider, () => h(AdminHybridSources)), {
+      global: { stubs: { AdminHeader: true, AdminStatsCard: true } },
+      attachTo: document.body
+    })
+    await flushPromises()
+    const choose = async (role: string, text: string) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(`[role="${role}"]`)].find(t =>
+        t.textContent?.includes(text)
+      )!
+      tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      tab.click()
+      await flushPromises()
+    }
+    await choose('tab', 'Manage')
+    await answer('DiagnosticPanels')
+    expect(document.body.textContent).toContain('DiagnosticPanels-row')
+
+    // The old rows go at once: deleting one now would act on the new source
+    await choose('tab', 'Literature')
+    expect(document.body.textContent).not.toContain('DiagnosticPanels-row')
+
+    await choose('tab', 'Diagnostic')
+    await answer('DiagnosticPanels')
+    await answer('Literature')
+    expect(document.body.textContent).toContain('DiagnosticPanels-row')
+    expect(document.body.textContent).not.toContain('Literature-row')
+  })
+})
