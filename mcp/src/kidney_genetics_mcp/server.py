@@ -67,7 +67,7 @@ Workflow primer:
      `get_release_citation`.
   5. `list_curated_associations` returns published expert-reviewed
      gene-disease associations; they are separate from the evidence score.
-  5. Use `response_mode` (minimal | compact | standard | full) to control token
+  6. Use `response_mode` (minimal | compact | standard | full) to control token
      cost; start compact and widen only if needed.
 
 Citation contract: every factual claim derived from a record MUST cite the
