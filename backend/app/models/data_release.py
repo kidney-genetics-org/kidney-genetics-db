@@ -22,7 +22,7 @@ class DataRelease(Base, TimestampMixin):
     __tablename__ = "data_releases"
 
     # Primary fields
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     version = Column(String(20), unique=True, nullable=False, index=True)  # "2025.10"
     release_date = Column(DateTime(timezone=True), nullable=True)
     status = Column(String(20), default="draft", nullable=False, index=True)  # draft, published

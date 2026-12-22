@@ -4,12 +4,19 @@ Revision ID: 0035
 Revises: 0034
 Create Date: 2026-12-22
 
-Every source writes one gene_evidence row per gene, but the unique key included
+Every source means to keep one gene_evidence row per gene, but the unique key included
 source_detail, which changes between runs ("PubTator: 12 publications") and may be
-NULL, so two concurrent runs could store a gene twice. The key is now
-(gene_id, source_name). Where duplicates exist, the most recently updated row stays
-and the others move, unchanged, to gene_evidence_duplicates (kept_id names the row
-that stayed); the score matviews are then refreshed.
+NULL, so concurrent runs or uploads could store a gene twice. The key is now
+(gene_id, source_name). Where duplicates exist, the most recently updated row stays:
+
+- DiagnosticPanels and Literature rows come from uploaded files that nothing fetches
+  again, and duplicates complement each other. The other rows are merged into the one
+  that stays, as if the files had been uploaded one after the other.
+- Rows of fetched sources are not merged; the next run rebuilds them.
+
+The removed rows, and the originals of merged ones, are kept unchanged in
+gene_evidence_duplicates (kept_id names the row that stayed). The score matviews are
+then refreshed.
 
 Also dropped: indexes whose columns are the leading columns of another index
 (mostly "ix_<table>_id" next to the primary key), and nine views nothing reads,
@@ -17,10 +24,14 @@ left over from endpoints that now query the tables. A view that something else i
 the database depends on is left in place.
 
 Downgrade restores the archived rows, except those of since-deleted genes, and
-refuses if one no longer fits the old key.
+refuses if one no longer fits the old key. A merged row that was updated after the
+upgrade keeps its current content, which already includes the other rows.
 """
 
+import json
 import logging
+from itertools import groupby
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
@@ -42,11 +53,15 @@ ROW = (
 REDUNDANT_INDEXES = {
     "ix_annotation_history_id": ("annotation_history", "id"),
     "ix_annotation_sources_id": ("annotation_sources", "id"),
+    "ix_backup_jobs_id": ("backup_jobs", "id"),
     "ix_cache_entries_id": ("cache_entries", "id"),
+    "ix_data_releases_id": ("data_releases", "id"),
     "ix_data_source_progress_id": ("data_source_progress", "id"),
     "ix_gene_annotations_id": ("gene_annotations", "id"),
     "ix_gene_curations_id": ("gene_curations", "id"),
     "ix_gene_evidence_id": ("gene_evidence", "id"),
+    "ix_gene_normalization_log_id": ("gene_normalization_log", "id"),
+    "ix_gene_normalization_staging_id": ("gene_normalization_staging", "id"),
     "ix_genes_id": ("genes", "id"),
     "ix_pipeline_runs_id": ("pipeline_runs", "id"),
     "ix_schema_versions_id": ("schema_versions", "id"),
@@ -55,6 +70,7 @@ REDUNDANT_INDEXES = {
     "ix_static_sources_id": ("static_sources", "id"),
     "ix_system_logs_id": ("system_logs", "id"),
     "ix_system_settings_id": ("system_settings", "id"),
+    "ix_users_id": ("users", "id"),
     # Leading column of unique_gene_source and idx_cache_entries_namespace_key
     "ix_gene_annotations_gene_id": ("gene_annotations", "gene_id"),
     "idx_cache_entries_namespace": ("cache_entries", "namespace"),
@@ -189,6 +205,136 @@ UNUSED_VIEWS = {
 }
 
 
+def _texts(value: Any) -> set[str]:
+    """The entries of a JSON array as text; empty for null or a missing key."""
+    entries = value if isinstance(value, list) else []
+    return {str(v) for v in entries if v is not None and v != ""}
+
+
+def _object(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _attribution(data: dict[str, Any]) -> tuple[dict[str, set[str]], set[str], set[str]]:
+    """Panels per provider, then the providers and panels an old row does not attribute."""
+    attributed = {k: _texts(v) for k, v in _object(data.get("provider_panels")).items()}
+    providers = _texts(data.get("providers")) - set(attributed)
+    panels = _texts(data.get("panels")).difference(*attributed.values())
+    if len(providers) == 1:  # the only candidate for the remaining panels
+        attributed[providers.pop()] = panels
+        panels = set()
+    return attributed, providers, panels
+
+
+def _merge_panels(older: dict[str, Any], newer: dict[str, Any]) -> dict[str, Any]:
+    """Same result as DiagnosticPanelsSource.merge_provider_panels for the newer upload."""
+    attributed, providers, panels = _attribution(older)
+    new_attributed, new_providers, new_panels = _attribution(newer)
+    if providers and providers <= set(new_attributed):
+        panels = set()  # the newer row says which panels those providers have
+    for provider, provider_panels in new_attributed.items():
+        attributed[provider] = attributed.get(provider, set()) | provider_panels
+    all_panels = set().union(panels, new_panels, *attributed.values())
+    all_providers = providers | new_providers | set(attributed)
+    return {
+        **older,
+        **newer,
+        "provider_panels": {k: sorted(v) for k, v in sorted(attributed.items())},
+        "panels": sorted(all_panels),
+        "providers": sorted(all_providers),
+        "panel_count": len(all_panels),
+        "provider_count": len(all_providers),
+        "hgnc_ids": sorted(_texts(older.get("hgnc_ids")) | _texts(newer.get("hgnc_ids"))),
+    }
+
+
+def _merge_publications(older: dict[str, Any], newer: dict[str, Any]) -> dict[str, Any]:
+    publications = _texts(older.get("publications")) | _texts(newer.get("publications"))
+    details = dict(_object(older.get("publication_details")))
+    for publication, detail in _object(newer.get("publication_details")).items():
+        details[publication] = detail or details.get(publication, detail)
+    # Older uploads stored an empty HGNC cell as "nan"
+    hgnc_ids = (_texts(older.get("hgnc_ids")) | _texts(newer.get("hgnc_ids"))) - {"nan"}
+    return {
+        **older,
+        **newer,
+        "publications": sorted(publications),
+        "publication_count": len(publications),
+        "publication_details": details,
+        "hgnc_ids": sorted(hgnc_ids),
+    }
+
+
+def _panels_detail(data: dict[str, Any]) -> str:
+    providers = data["providers"]
+    if not providers:
+        return f"DiagnosticPanels: {data['panel_count']} panels, 0 providers"
+    more = f" (+{len(providers) - 3} more)" if len(providers) > 3 else ""
+    return f"DiagnosticPanels: {data['panel_count']} panels from {', '.join(providers[:3])}{more}"
+
+
+def _publications_detail(data: dict[str, Any]) -> str:
+    publications = data["publications"]
+    detail = data["publication_details"].get(publications[0]) if len(publications) == 1 else None
+    if isinstance(detail, dict):
+        title = str(detail.get("title") or "Unknown")
+        return f"Literature: {title[:50]}... ({detail.get('journal') or 'Unknown Journal'})"
+    return f"Literature: {len(publications)} publications"
+
+
+# Sources fed by uploads: how to merge two rows, and the source_detail of the result
+UPLOADED = {
+    "DiagnosticPanels": (_merge_panels, _panels_detail),
+    "Literature": (_merge_publications, _publications_detail),
+}
+
+
+def _merge_uploaded_duplicates() -> None:
+    """Merge the rows of a gene into the one that stays, after archiving its original."""
+    bind = op.get_bind()
+    rows = bind.execute(
+        sa.text(
+            """
+            SELECT e.id, e.gene_id, e.source_name, e.evidence_data, g.approved_symbol
+            FROM gene_evidence e JOIN genes g ON g.id = e.gene_id
+            WHERE e.source_name IN ('DiagnosticPanels', 'Literature')
+              AND (SELECT count(*) FROM gene_evidence d
+                   WHERE d.gene_id = e.gene_id AND d.source_name = e.source_name) > 1
+            ORDER BY e.gene_id, e.source_name, e.updated_at, e.id
+            """
+        )
+    ).all()
+    for (_, source), group in groupby(rows, key=lambda r: (r.gene_id, r.source_name)):
+        duplicates = list(group)
+        kept = duplicates[-1]  # the newest, as in the ranking that removes the others
+        merge, describe = UPLOADED[source]
+        data = _object(duplicates[0].evidence_data)
+        for row in duplicates[1:]:
+            data = merge(data, _object(row.evidence_data))
+        bind.execute(
+            sa.text(
+                f"INSERT INTO gene_evidence_duplicates ({ROW}, kept_id) "
+                f"SELECT {ROW}, id FROM gene_evidence WHERE id = :id"
+            ),
+            {"id": kept.id},
+        )
+        # updated_at stays: downgrade sees by it whether the row changed since
+        bind.execute(
+            sa.text(
+                "UPDATE gene_evidence SET evidence_data = CAST(:data AS jsonb), "
+                "source_detail = :detail WHERE id = :id"
+            ),
+            {"data": json.dumps(data), "detail": describe(data)[:255], "id": kept.id},
+        )
+        logger.warning(
+            "0035: merged %s %s rows of gene %s into row %s",
+            len(duplicates),
+            source,
+            kept.approved_symbol,
+            kept.id,
+        )
+
+
 def _refresh_scores() -> None:
     op.execute("REFRESH MATERIALIZED VIEW gene_scores")
     op.execute("REFRESH MATERIALIZED VIEW source_overlap_statistics")
@@ -212,6 +358,7 @@ def upgrade() -> None:
             "archived_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
     )
+    _merge_uploaded_duplicates()
     moved = op.get_bind().execute(
         sa.text(
             f"""
@@ -259,7 +406,21 @@ def downgrade() -> None:
     op.create_unique_constraint(
         "gene_evidence_source_idx", "gene_evidence", ["gene_id", "source_name", "source_detail"]
     )
-    restorable = "FROM gene_evidence_duplicates WHERE gene_id IN (SELECT id FROM genes)"
+    # Merged rows get their original back, unless they were updated since the upgrade
+    unmerged = bind.execute(
+        sa.text(
+            """
+            UPDATE gene_evidence e
+            SET evidence_data = d.evidence_data, source_detail = d.source_detail
+            FROM gene_evidence_duplicates d
+            WHERE d.id = e.id AND d.updated_at = e.updated_at
+            """
+        )
+    ).rowcount
+    restorable = (
+        "FROM gene_evidence_duplicates WHERE gene_id IN (SELECT id FROM genes) "
+        "AND id NOT IN (SELECT id FROM gene_evidence)"
+    )
     expected = bind.execute(sa.text(f"SELECT count(*) {restorable}")).scalar_one()
     restored = bind.execute(
         sa.text(
@@ -272,7 +433,7 @@ def downgrade() -> None:
             "now equal a current row's gene, source and detail"
         )
     op.drop_table("gene_evidence_duplicates")
-    if restored:
+    if restored or unmerged:
         _refresh_scores()
 
     for index, (table, column) in REDUNDANT_INDEXES.items():

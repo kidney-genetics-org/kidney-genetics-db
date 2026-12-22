@@ -65,7 +65,7 @@ class GeneEvidence(Base, TimestampMixin):
 
     __tablename__ = "gene_evidence"
     __table_args__ = (
-        # Each source writes one row per gene; source_detail is display text that changes
+        # source_detail is display text that changes between runs, so it is not part of the key
         UniqueConstraint("gene_id", "source_name", name="uq_gene_evidence_gene_source"),
         Index(
             "idx_gene_evidence_source_detail",
@@ -102,9 +102,11 @@ class GeneEvidence(Base, TimestampMixin):
 
 
 class GeneEvidenceDuplicate(Base):
-    """Second rows of a gene and source, moved out of gene_evidence by migration 0035.
+    """Original duplicate rows of a gene and source, archived by migration 0035.
 
-    Nothing writes here since; kept_id is the gene_evidence row that stayed.
+    kept_id is the gene_evidence row that stayed. For uploaded sources (DiagnosticPanels,
+    Literature) the others were merged into it and its own original is here too (id = kept_id).
+    Nothing writes here since.
     """
 
     __tablename__ = "gene_evidence_duplicates"
