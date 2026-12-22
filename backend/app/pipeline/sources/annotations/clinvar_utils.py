@@ -15,15 +15,19 @@ _PROTEIN_CHANGE_RE = re.compile(r"\((p\..*?)\)")
 _PROTEIN_POSITION_RE = re.compile(r"[A-Za-z]{3}(\d+)")
 # Stop in the *resulting* protein: after the position, and not itself a position (Ter100Gln)
 _STOP_GAIN_RE = re.compile(r"\d.*(?:Ter|\*)(?!\d)")
-_STOP_LOST_RE = re.compile(r"^p\.\(?(?:Ter|\*)\d+(?!=)")
+_STOP_LOST_RE = re.compile(r"^p\.\(?(?:[A-Z][a-z]{2}\d+_)?(?:Ter|\*)\d+")
 # Met1 replaced, deleted or unknown; p.Met1ext-5 (N-terminal extension) is not a loss
 _START_LOST_RE = re.compile(r"^p\.\(?Met1(?:\?|_\S*del|del|(?!Met)[A-Z][a-z]{2}(?!ext))")
 # Exact c. positions, e.g. c.-15+1G>A, c.318_320+2del, c.*123del. Uncertain breakpoints
 # (c.(12+1_13-1)_(45+1_46-1)del, c.13-?_45+?del) and g./n./chr names do not match.
 _CDNA_POSITION = r"([*-]?)(\d+)(?:([+-])(\d+))?"
 _CDNA_RE = re.compile(
-    rf"c\.{_CDNA_POSITION}(?:_{_CDNA_POSITION})?(delins|del|dup|ins|inv|[A-Z]>|=)([ACGT]*)"
+    rf"c\.{_CDNA_POSITION}(?:_{_CDNA_POSITION})?"
+    r"(del[ACGT]*ins|del|dup|ins|inv|[ACGT]+>|[ACGT]*=|[ACGT]+\[)"
 )
+# The whole inserted sequence, e.g. ACG or A[3]. Anything longer or vaguer (AluY, CTNNNN,
+# G[NC_...], AAAAA(20)) has no known length.
+_INSERTED_RE = re.compile(r"([ACGT]+)(?:\[(\d+)\])?(?=\s|$|\(p\.)")
 
 # Three-letter amino acid codes (for missense detection)
 _AMINO_ACIDS_3 = {
@@ -106,6 +110,14 @@ def parse_protein_position(protein_change: str) -> int | None:
     return None
 
 
+def _adjacent(first: tuple[str, ...], second: tuple[str, ...]) -> bool:
+    """Whether two exonic (UTR prefix, base) positions are neighbours, so one intron apart."""
+    if "*" in (first[0], second[0]) and first[0] != second[0]:
+        return False  # c.50 and c.*1: the name does not say where the coding sequence ends
+    a, b = (-int(base) if prefix == "-" else int(base) for prefix, base in (first, second))
+    return b - a == 1 or (a, b) == (-1, 1)  # there is no c.0
+
+
 def _splice_site(start: tuple[str, ...], end: tuple[str, ...]) -> str | None:
     """The canonical splice site (+1/+2 donor, -1/-2 acceptor) a c. range touches, if any.
 
@@ -118,7 +130,7 @@ def _splice_site(start: tuple[str, ...], end: tuple[str, ...]) -> str | None:
     if sign == "+" and int(offset) <= 2:
         return "donor"
     same_intron = (start_anchor, sign) == (end_anchor, end_sign) or (
-        sign == "+" and end_sign == "-" and int(end[1]) - int(start[1]) <= 1
+        (sign, end_sign) == ("+", "-") and _adjacent(start_anchor, end_anchor)
     )
     if not same_intron or (end_sign == "-" and int(end_offset) <= 2):
         return "acceptor"
@@ -133,7 +145,7 @@ def _consequence_from_cdna(name: str, has_protein: bool) -> tuple[str, str]:
     groups = [g or "" for g in match.groups()]
     start = tuple(groups[0:4])
     end = tuple(groups[4:8]) if groups[5] else start
-    edit, bases = groups[8], groups[9]
+    edit = groups[8]
 
     site = _splice_site(start, end)
     if site:
@@ -151,12 +163,14 @@ def _consequence_from_cdna(name: str, has_protein: bool) -> tuple[str, str]:
 
     # Coding, without a protein change: the length decides the reading frame
     length = int(end[1]) - int(start[1]) + 1
-    if has_protein or edit not in ("del", "dup", "ins", "delins"):
+    if has_protein or not edit.startswith(("del", "dup", "ins")):
         return "other", "other"
-    if edit in ("ins", "delins"):
-        if not bases:
+    if edit.endswith("ins"):
+        inserted = _INSERTED_RE.match(name, match.end())
+        if not inserted:
             return "other", "other"
-        length = len(bases) - (length if edit == "delins" else 0)
+        inserted_length = len(inserted.group(1)) * int(inserted.group(2) or 1)
+        length = inserted_length - (length if edit.startswith("del") else 0)
     if length % 3:
         return "truncating", "frameshift variant"
     return "inframe", "inframe_indel"
