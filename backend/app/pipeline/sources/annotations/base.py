@@ -4,7 +4,7 @@ Base annotation source class for gene annotations.
 
 import asyncio
 from abc import ABC, abstractmethod
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -47,6 +47,14 @@ class BaseAnnotationSource(ABC):
 
     # Rate limiting
     requests_per_second: float = 2.0  # Default 2 req/s
+
+    # Payload fields that change without the source data changing; ignored for history
+    volatile_fields: frozenset[str] = frozenset({"last_updated"})
+
+    # Genes whose latest fetch errored: unknown, unlike genes the source has no data for (#360)
+    failed_gene_ids: frozenset[int] = frozenset()
+    # Genes the source knows it has nothing for, even if an older row exists
+    no_data_gene_ids: frozenset[int] = frozenset()
 
     def __init__(self, session: Session):
         """
@@ -216,6 +224,9 @@ class BaseAnnotationSource(ABC):
 
         Returns:
             Created or updated GeneAnnotation object
+
+        The source's ``next_update`` is not touched: one gene says nothing about the others.
+        Only a pipeline run over all genes makes a source fresh.
         """
         # Check for existing annotation
         existing: GeneAnnotation | None = (
@@ -227,12 +238,13 @@ class BaseAnnotationSource(ABC):
         annotation: GeneAnnotation
         # Track history if updating
         if existing:
-            self._record_history(
-                gene_id=gene.id,
-                operation="update",
-                old_data=existing.annotations,
-                new_data=annotation_data,
-            )
+            if self._payload_changed(existing.annotations, annotation_data):
+                self._record_history(
+                    gene_id=gene.id,
+                    operation="update",
+                    old_data=existing.annotations,
+                    new_data=annotation_data,
+                )
 
             if existing.version != self.version:
                 existing.version = self.version
@@ -266,9 +278,6 @@ class BaseAnnotationSource(ABC):
             # Update timestamp every 10 genes or on first update
             if self._update_count == 1 or self._update_count % 10 == 0:
                 self.source_record.last_update = datetime.utcnow()
-                self.source_record.next_update = datetime.utcnow() + timedelta(
-                    days=self.cache_ttl_days
-                )
                 self.session.commit()
 
         # Invalidate API cache after successful database update
@@ -379,6 +388,16 @@ class BaseAnnotationSource(ABC):
                 f"Failed to invalidate cache for gene {gene_id}: {str(e)}", source=self.source_name
             )
 
+    def _payload_changed(self, old: Any, new: dict[str, Any]) -> bool:
+        """True when the payloads differ in anything but ``volatile_fields``."""
+
+        def stable(payload: Any) -> Any:
+            if not isinstance(payload, dict):
+                return payload
+            return {k: v for k, v in payload.items() if k not in self.volatile_fields}
+
+        return bool(stable(old) != stable(new))
+
     def _record_history(
         self,
         gene_id: int,
@@ -386,7 +405,12 @@ class BaseAnnotationSource(ABC):
         old_data: dict | None = None,
         new_data: dict | None = None,
     ) -> None:
-        """Record annotation change in history."""
+        """Record annotation change in history.
+
+        Only per-gene writes come here. Bulk runs deliberately write no history: they rewrite
+        up to ~5k genes x 11 sources each week, and two full payloads per row would outgrow
+        gene_annotations itself. Published releases are the snapshots of bulk-run states.
+        """
         history = AnnotationHistory(
             gene_id=gene_id,
             source=self.source_name,
@@ -411,6 +435,10 @@ class BaseAnnotationSource(ABC):
         finally:
             self.session.expire_on_commit = expire_on_commit
 
+    def _mark_failed(self, gene: Gene) -> None:
+        """Note that the gene's fetch errored, so "no data" is not mistaken for an answer."""
+        self.failed_gene_ids = self.failed_gene_ids | {gene.id}
+
     async def update_gene(self, gene: Gene) -> bool:
         """
         Update annotations for a single gene with proper retry and cache validation.
@@ -421,6 +449,7 @@ class BaseAnnotationSource(ABC):
         Returns:
             True if successful, False otherwise
         """
+        self.failed_gene_ids = self.failed_gene_ids - {gene.id}
         try:
             cache_service = get_cache_service(self.session)
             cache_key = f"{gene.approved_symbol}:{gene.hgnc_id}"
@@ -470,6 +499,7 @@ class BaseAnnotationSource(ABC):
             return False
 
         except Exception as e:
+            self._mark_failed(gene)
             logger.sync_error(  # Already correct
                 f"Error updating gene {gene.approved_symbol}: {str(e)}",
                 source=self.source_name,
