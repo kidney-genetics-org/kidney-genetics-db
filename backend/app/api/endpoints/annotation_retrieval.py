@@ -5,8 +5,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from app.core.database import get_db
+from app.api.deps import get_db, reject_nul_bytes
 from app.core.dependencies import require_admin
 from app.core.exceptions import GeneNotFoundError
 from app.core.logging import get_logger
@@ -14,8 +15,41 @@ from app.models.gene import Gene
 from app.models.gene_annotation import AnnotationSource, GeneAnnotation
 from app.models.user import User
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
 logger = get_logger(__name__)
+
+
+def _load_gene_annotations(db: Session, gene_id: int, source: str | None) -> dict[str, Any]:
+    gene = db.query(Gene).filter(Gene.id == gene_id).first()
+    if not gene:
+        raise GeneNotFoundError(gene_id)
+
+    # Build query
+    query = db.query(GeneAnnotation).filter(GeneAnnotation.gene_id == gene_id)
+
+    if source:
+        query = query.filter(GeneAnnotation.source == source)
+
+    # Group by source
+    result: dict[str, Any] = {
+        "gene": {"id": gene.id, "symbol": gene.approved_symbol, "hgnc_id": gene.hgnc_id},
+        "annotations": {},
+    }
+
+    for ann in query.all():
+        if ann.source not in result["annotations"]:
+            result["annotations"][ann.source] = []
+
+        result["annotations"][ann.source].append(
+            {
+                "version": ann.version,
+                "data": ann.annotations,
+                "metadata": ann.source_metadata,
+                "updated_at": ann.updated_at.isoformat() if ann.updated_at else None,
+            }
+        )
+
+    return result
 
 
 @router.get("/genes/{gene_id}/annotations")
@@ -49,37 +83,7 @@ async def get_gene_annotations(
         logger.sync_debug(f"Cache hit for gene {gene_id}", source=source)
         return cached
 
-    # Get the gene
-    gene = db.query(Gene).filter(Gene.id == gene_id).first()
-    if not gene:
-        raise GeneNotFoundError(gene_id)
-
-    # Build query
-    query = db.query(GeneAnnotation).filter(GeneAnnotation.gene_id == gene_id)
-
-    if source:
-        query = query.filter(GeneAnnotation.source == source)
-
-    annotations = query.all()
-
-    # Group by source
-    result = {
-        "gene": {"id": gene.id, "symbol": gene.approved_symbol, "hgnc_id": gene.hgnc_id},
-        "annotations": {},
-    }
-
-    for ann in annotations:
-        if ann.source not in result["annotations"]:
-            result["annotations"][ann.source] = []
-
-        result["annotations"][ann.source].append(
-            {
-                "version": ann.version,
-                "data": ann.annotations,
-                "metadata": ann.source_metadata,
-                "updated_at": ann.updated_at.isoformat() if ann.updated_at else None,
-            }
-        )
+    result = await run_in_threadpool(_load_gene_annotations, db, gene_id, source)
 
     # Cache the result
     from app.core.constants import CACHE_TTL_LONG
@@ -92,9 +96,7 @@ async def get_gene_annotations(
 
 
 @router.get("/genes/{gene_id}/annotations/summary")
-async def get_gene_annotation_summary(
-    gene_id: int, db: Session = Depends(get_db)
-) -> dict[str, Any]:
+def get_gene_annotation_summary(gene_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get annotation summary from materialized view for fast access.
 
@@ -105,18 +107,8 @@ async def get_gene_annotation_summary(
     Returns:
         Summary of key annotation fields
     """
-    from app.core.cache_service import get_cache_service
-
-    # Check cache first
-    cache_service = get_cache_service(db)
-    cache_key = f"summary:{gene_id}"
-    cached: dict[str, Any] | None = await cache_service.get(
-        key=cache_key, namespace="annotations", default=None
-    )
-    if cached:
-        logger.sync_debug(f"Cache hit for summary of gene {gene_id}")
-        return cached
-
+    # Not cached: this is one indexed row, and a cached copy could outlive the view refresh at
+    # the end of a pipeline run.
     result = db.execute(
         text("""
         SELECT
@@ -145,7 +137,7 @@ async def get_gene_annotation_summary(
     if not row:
         raise GeneNotFoundError(gene_id)
 
-    summary = {
+    return {
         "gene_id": row.gene_id,
         "symbol": row.approved_symbol,
         "hgnc_id": row.hgnc_id,
@@ -167,18 +159,9 @@ async def get_gene_annotation_summary(
         },
     }
 
-    # Cache the result
-    from app.core.constants import CACHE_TTL_EXTENDED
-
-    await cache_service.set(
-        key=cache_key, value=summary, namespace="annotations", ttl=CACHE_TTL_EXTENDED
-    )
-
-    return summary
-
 
 @router.get("/sources")
-async def get_annotation_sources(
+def get_annotation_sources(
     active_only: bool = Query(True, description="Only return active sources"),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
@@ -222,7 +205,7 @@ async def get_annotation_sources(
 
 
 @router.get("/statistics")
-async def get_annotation_statistics(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_annotation_statistics(db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get statistics about gene annotations.
 
@@ -335,7 +318,7 @@ async def get_scheduled_jobs(
 
 
 @router.post("/batch")
-async def batch_get_annotations(
+def batch_get_annotations(
     gene_ids: list[int],
     sources: list[str] | None = Query(None, description="Filter by sources"),
     db: Session = Depends(get_db),
