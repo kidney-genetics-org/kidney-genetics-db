@@ -34,6 +34,9 @@ datasources:
     # Search configuration
     max_pages: null  # null = unlimited, process all pages
     max_consecutive_failed_pages: 5  # Stop the run after this many failed pages in a row
+    # A full update that would delete more than this share of the PubTator genes deletes none and
+    # warns: the API may serve only a part of its index. Raise it (up to 1.0) if the drop is real.
+    max_prune_share: 0.2
     # Update modes configuration
     smart_update:
       max_pages: 500  # Stop after 500 pages max for smart updates

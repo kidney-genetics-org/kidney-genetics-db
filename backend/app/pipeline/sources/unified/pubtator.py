@@ -79,6 +79,8 @@ PAGE_SIZE = 10  # articles per page, fixed by the API
 MAX_RETRY_ATTEMPTS = 5
 # After this many aborted runs the unreadable pages are left for a retry and the next run goes on
 MAX_ABORTS = 3
+# A full run may always delete this many genes, whatever max_prune_share says
+MIN_PRUNE_ROWS = 20
 
 
 class PubTatorUnavailableError(Exception):
@@ -153,6 +155,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         self.max_consecutive_failures = int(
             get_source_parameter("PubTator", "max_consecutive_failed_pages", 5)
         )
+
+        self.max_prune_share = float(get_source_parameter("PubTator", "max_prune_share", 0.2))
 
         # Run state, set by _start_run
         self.sort_order = SORT_BY_MODE["full"]
@@ -472,7 +476,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         """Fetch a page; None if it failed. Raises once too many pages in a row failed.
 
         A page without articles is a failure too (the API answers some errors with status 200),
-        unless it lies behind the last page: _is_behind_end tells.
+        unless it lies behind the last page: _is_behind_end tells. So is a page that reports a
+        much smaller corpus than the pages before: it comes from another or partial index.
         """
         error = "no usable response"
         response: dict | None
@@ -484,17 +489,21 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         if response:
             total_pages = int(response.get("total_pages") or 0)
-            if response.get("results"):
+            # Articles may be withdrawn during a run, a page's worth at most. After more than that
+            # the run aborts, and the next one takes the new size.
+            if 0 < total_pages < self._page_count - 1:
+                error = f"{total_pages} pages reported, {self._page_count} before"
+            elif response.get("results"):
                 self._page_count = total_pages or self._page_count
                 self._article_count = int(response.get("count") or self._article_count)
                 self._consecutive_failures = 0
                 return response
-            # Articles may be withdrawn during a run, a page's worth at most
-            if page > total_pages > 0 and total_pages >= self._page_count - 1:
+            elif page > total_pages > 0:
                 self._page_count = total_pages
                 self._consecutive_failures = 0
                 return response
-            error = "page without results"
+            else:
+                error = "page without results"
 
         logger.sync_error(f"Failed to fetch page {page} after retries: {error}")
         stats["errors"] += 1
@@ -508,6 +517,15 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                 f"last page {page}: {error}"
             )
         return None
+
+    @staticmethod
+    def _is_short(page: int, response: dict[str, Any]) -> bool:
+        """True if a page before the last one lacks articles."""
+        total_pages = int(response.get("total_pages") or 0)
+        if page >= total_pages:
+            return False
+        size = int(response.get("page_size") or -(-int(response.get("count") or 0) // total_pages))
+        return len(response["results"]) < size
 
     def _is_behind_end(self, page: int) -> bool:
         return 0 < self._page_count < page
@@ -592,7 +610,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                     genes: dict[str, dict[str, Any]] = {}
                     for article in articles:
                         self._accumulate_gene_data(article, genes, page)
-                    stored[page] = not await self._flush_buffers(articles, genes, stats, tracker)
+                    failed = await self._flush_buffers(articles, genes, stats, tracker)
+                    stored[page] = not failed and not self._is_short(page, response)
             last = failed_page + self._shifted_pages(entry.get("count"))
             if self._page_count:
                 last = min(last, self._page_count)
@@ -798,6 +817,8 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
                 results = response["results"]
                 self._articles_read += len(results)
+                if self._is_short(page, response):
+                    self._failed_pages.add(page)  # stored below, but incomplete
 
                 # Update total pages on first response
                 if stats["total_pages"] is None:
@@ -915,14 +936,17 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                 "missing until the next smart update"
             )
         if reached_end and mode == "full":
-            # A few articles may be withdrawn during the run
-            tolerance = max(PAGE_SIZE, self._article_count // 1000)
-            if self._articles_read < self._article_count - tolerance:
-                self._gaps.append(
-                    f"only {self._articles_read} of {self._article_count} articles were read"
-                )
+            # Withdrawn articles move others up, past the page that is read next. A few are normal.
+            expected = max(self._article_count, self._run_start_count)
+            if self._articles_read < expected - max(PAGE_SIZE, expected // 1000):
+                self._gaps.append(f"only {self._articles_read} of {expected} articles were read")
             if self._run_dirty and not self._gaps:
                 self._gaps.append("pages failed before the run was resumed")
+        touched: set[int] = set()
+        if reached_end and self._run_started_at is not None and self.db_session is not None:
+            touched = self._touched_genes(self._run_started_at)
+            if not self._gaps and (excess := self._excessive_prune(touched)):
+                self._gaps.append(excess)
         incomplete = bool(self._gaps)
         if self._gaps:
             stats["warnings"].append("incomplete: " + "; ".join(self._gaps))
@@ -945,28 +969,20 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                         source_name=self.source_name,
                     )
                 elif self.db_session:
-                    touched = {
-                        int(gene_id)
-                        for (gene_id,) in self.db_session.query(GeneEvidence.gene_id).filter(
-                            GeneEvidence.source_name == self.source_name,
-                            GeneEvidence.updated_at >= self._run_started_at,
-                        )
-                    }
                     stats["entries_deleted"] = self._prune_unreported_evidence(
                         self.db_session, touched, stats
                     )
             # The next run starts at page 1 and first repairs the pages that failed.
             await self._clear_checkpoint(query_hash)
 
-        # A full run's rows hold partial data until it completes cleanly; filtering them
-        # earlier would delete genes whose remaining publications are still to come (#291).
-        run_complete = reached_end and not incomplete
+        # A full run's rows hold partial data until it completes cleanly; filtering them earlier,
+        # also by a smart run, would delete genes with publications still to come (#291).
+        if self._run_started_at is not None:
+            data_complete = reached_end and not incomplete
+        else:
+            data_complete = not unread and not self._interrupted_full
         # Apply final filtering if enabled
-        if (
-            self.filtering_enabled
-            and self.filter_after_complete
-            and (self._run_started_at is None or run_complete)
-        ):
+        if self.filtering_enabled and self.filter_after_complete and data_complete:
             logger.sync_info(
                 "Applying final filter to complete PubTator dataset",
                 min_publications=self.min_publications,
@@ -1026,6 +1042,37 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         )
 
         return stats
+
+    def _touched_genes(self, since: datetime) -> set[int]:
+        """Genes whose evidence was written since then."""
+        if self.db_session is None:
+            return set()
+        rows = self.db_session.query(GeneEvidence.gene_id).filter(
+            GeneEvidence.source_name == self.source_name, GeneEvidence.updated_at >= since
+        )
+        return {int(gene_id) for (gene_id,) in rows}
+
+    def _excessive_prune(self, touched: set[int]) -> str | None:
+        """Why this run must not prune, if it would delete more genes than a full run may.
+
+        An API that serves only a part of its index from page 1 on looks like a complete run.
+        """
+        if self.db_session is None:
+            return None
+        total = (
+            self.db_session.query(GeneEvidence.gene_id)
+            .filter(GeneEvidence.source_name == self.source_name)
+            .count()
+        )
+        stale = total - len(touched)
+        if stale <= max(MIN_PRUNE_ROWS, self.max_prune_share * total):
+            return None
+        return (
+            f"{stale} of {total} genes were not found again ({stale / total:.0%}), more than "
+            f"max_prune_share ({self.max_prune_share:.0%}) lets a run delete, so all were kept. "
+            "If PubTator really dropped them, raise PubTator.max_prune_share in "
+            "config/datasources.yaml and run a full update again"
+        )
 
     def _accumulate_gene_data(
         self, article: dict[str, Any], gene_buffer: dict[str, dict[str, Any]], page: int

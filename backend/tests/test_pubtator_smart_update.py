@@ -22,7 +22,7 @@ BY_RELEVANCE = "score desc"
 
 
 class FakePubTator:
-    """Corpus in the order PubMed indexed it, one article per page.
+    """Corpus in the order PubMed indexed it, by default one article per page.
 
     Like the real API, "date desc" sorts by publication date, which may lie months before or
     after the day an article is added. "score desc" serves the index order.
@@ -33,7 +33,8 @@ class FakePubTator:
         self.corpus: list[tuple[str, str, date]] = []
         self.requests: list[tuple[int, str]] = []
         self.failing: set[Any] = set()  # pages, sort orders or (page, sort order)
-        self.answers: dict[int, Any] = {}  # instead of the page
+        self.answers: dict[Any, Any] = {}  # by page or (page, sort order), instead of it
+        self.per_page = 1
         self.clamps = False  # serve the last page for any page behind it
         self.unresolved: dict[str, str] = {}  # symbol -> normaliser status
         self.normalized: list[str] = []
@@ -65,15 +66,17 @@ class FakePubTator:
             sort = source.sort_order
             if {page, sort, (page, sort)} & self.failing:
                 raise TimeoutError("provider down")
-            if page in self.answers:
-                return self.answers[page]
+            if answer := self.answers.get(page) or self.answers.get((page, sort)):
+                return answer
             ordered = self.corpus
             if source.sort_order == NEWEST_FIRST:
                 ordered = sorted(
                     self.corpus, key=lambda a: (a[2], self.corpus.index(a)), reverse=True
                 )
+            size = self.per_page
+            total_pages = -(-len(ordered) // size)
             if self.clamps:
-                page = min(page, len(ordered))
+                page = min(page, total_pages)
             return {
                 "results": [
                     {
@@ -83,10 +86,11 @@ class FakePubTator:
                         "date": f"{published}T00:00:00Z",
                         "text_hl": f"@GENE_{symbol} @GENE_1 @@@{symbol}@@@",
                     }
-                    for pmid, symbol, published in ordered[page - 1 : page]
+                    for pmid, symbol, published in ordered[(page - 1) * size : page * size]
                 ],
                 "count": len(ordered),
-                "total_pages": len(ordered),
+                "page_size": size,
+                "total_pages": total_pages,
             }
 
         source._fetch_page = fetch_page
@@ -619,3 +623,125 @@ async def test_article_without_score_or_date_is_stored(db):
     await api.source(session).update_data(session, None, mode="smart")
 
     assert _stored(session, api) == {"X"}
+
+
+async def _full(session: Any, api: FakePubTator) -> dict[str, Any]:
+    return await api.source(session).update_data(session, None, mode="full")
+
+
+@pytest.mark.asyncio
+async def test_page_that_reports_a_smaller_corpus_does_not_end_a_full_run(db):
+    """One backend with a partial index answers page 4 with articles, but as the last page."""
+    session, api = db
+    api.add(*_names("G", 8))
+    await _full(session, api)
+    article = {"pmid": "1", "text_hl": None}
+    api.answers = {4: {"results": [article], "count": 4, "page_size": 1, "total_pages": 4}}
+
+    stats = await _full(session, api)
+
+    assert _missing(session, api) == set()
+    assert stats["incomplete"] is True
+    assert stats.get("entries_deleted", 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_articles_withdrawn_during_a_full_run_do_not_cost_other_genes(db):
+    """The rest moves up, past the page read next; the next full run settles it."""
+    session, api = db
+    api.per_page = 2
+    api.add(*_names("G", 40))
+    await _full(session, api)
+
+    def withdraw(page: int) -> None:
+        if page == 10 and len(api.corpus) == 40:
+            del api.corpus[:6]
+
+    api.before_page = withdraw
+    for _ in range(3):
+        try:
+            stats = await _full(session, api)
+        except pubtator.PubTatorUnavailableError:
+            continue
+        assert _missing(session, api) == set()
+        if not stats["incomplete"]:
+            break
+
+    assert stats["incomplete"] is False
+    assert _stored(session, api) == set(_names("G", 40)[6:])
+
+
+@pytest.mark.asyncio
+async def test_short_page_is_stored_but_read_again_before_any_prune(db):
+    session, api = db
+    api.per_page = 3
+    api.add(*_names("G", 12))
+    await _full(session, api)
+    short = {"results": [{"pmid": "1", "text_hl": f"@GENE_{api.symbol('S')} @GENE_1 @@@S@@@"}]}
+    api.answers = {(2, BY_RELEVANCE): {**short, "count": 12, "page_size": 3, "total_pages": 4}}
+
+    stats = await _full(session, api)
+
+    assert _missing(session, api) == set()
+    assert "S" in _stored(session, api)
+    assert stats["incomplete"] is True
+    assert _metadata(session)["retry_pages"][0]["pages"] == [2]
+    assert "last_page" not in _metadata(session)  # the run itself ended
+
+    for _ in range(5):  # smart runs give a page up that stays short
+        stats = await api.source(session).update_data(session, None, mode="smart")
+    assert "retry_pages" not in _metadata(session)
+    api.answers = {}
+    stats = await _full(session, api)
+    assert stats["incomplete"] is False
+    assert "S" not in _stored(session, api)
+
+
+@pytest.mark.asyncio
+async def test_full_run_does_not_delete_a_large_share_of_the_genes(db):
+    """An index that is too small from the first page on looks complete."""
+    session, api = db
+    api.add(*_names("G", 60))
+    await _full(session, api)
+    del api.corpus[30:]
+
+    stats = await _full(session, api)
+
+    assert set(_names("G", 60)) <= _stored(session, api)
+    assert stats["incomplete"] is True
+    assert "max_prune_share" in stats["warnings"][0]
+    assert "30 of 60" in stats["warnings"][0]
+
+    source = api.source(session)
+    source.max_prune_share = 1.0  # the drop is real
+    stats = await source.update_data(session, None, mode="full")
+
+    assert stats["incomplete"] is False
+    assert _stored(session, api) == set(_names("G", 30))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unread", ["aborted full run", "failed page"])
+async def test_smart_run_does_not_filter_genes_with_articles_still_to_come(db, unread):
+    session, api = db
+    api.add(*_names("G", 12))
+    api.corpus += [(f"{api.tag}2nd{i}", api.symbol(f"G{i}"), date(1999, 1, 1)) for i in range(12)]
+
+    def source() -> PubTatorUnifiedSource:
+        source = api.source(session)
+        source.filtering_enabled, source.min_publications = True, 2
+        return source
+
+    await source().update_data(session, None, mode="full")
+    assert _stored(session, api) == set(_names("G", 12))
+    if unread == "aborted full run":
+        api.failing = {(page, BY_RELEVANCE) for page in range(9, 25)}
+        with pytest.raises(pubtator.PubTatorUnavailableError):
+            await source().update_data(session, None, mode="full")
+    else:
+        api.failing = {(15, BY_RELEVANCE)}
+        await source().update_data(session, None, mode="full")
+
+    await source().update_data(session, None, mode="smart")
+
+    assert _stored(session, api) == set(_names("G", 12))
