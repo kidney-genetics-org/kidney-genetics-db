@@ -155,3 +155,25 @@ async def test_annotation_summary_is_current_after_a_matview_refresh(async_clien
         {"g": gene_id},
     )
     assert await pli() == 0.75
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_aggregates_without_clingen_counts_are_served_but_not_cached(
+    async_client, db_session
+):
+    _evidence(db_session, _gene(db_session, "ZZPART", 99000941), "ClinGen", '{"validities": []}')
+    db_session.execute(text("REFRESH MATERIALIZED VIEW gene_scores"))
+    complete = datasources._query_evidence_aggregates(db_session)
+
+    async def clingen_metadata() -> dict:
+        response = await async_client.get("/api/datasources/")
+        assert response.status_code == 200
+        sources = {s["name"]: s for s in response.json()["data"]["sources"]}
+        return sources["ClinGen"]["stats"]["metadata"]
+
+    with patch.object(datasources, "_query_evidence_aggregates") as query:
+        query.return_value = {**complete, "ClinGen": None}  # what a failed ClinGen query leaves
+        assert await clingen_metadata() == {}
+        query.return_value = complete
+        assert "expert_panels" in await clingen_metadata()

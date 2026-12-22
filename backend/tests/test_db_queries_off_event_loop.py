@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import event, text
 
+from app.core.dependencies import require_curator
+from app.main import app
+
 HP_JSON = Path(__file__).parent / "fixtures" / "hpo" / "hp_golden_subset.json"
 
 
@@ -111,3 +114,27 @@ async def test_sitemap_xml_is_rendered_off_the_event_loop_thread(async_client, g
     assert b"/genes/ZZOFFLOOP<" in response.content
     assert threads
     assert threading.get_ident() not in threads
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_gene_creation_runs_off_the_event_loop_thread(async_client, test_engine):
+    app.dependency_overrides[require_curator] = lambda: None  # async_client clears the overrides
+    loop_thread, statements = threading.get_ident(), []
+
+    def record(_conn, _cursor, statement, *_args):
+        if "genes" in statement:
+            statements.append((threading.get_ident(), statement))
+
+    event.listen(test_engine, "before_cursor_execute", record)
+    try:
+        response = await async_client.post(
+            "/api/genes/", json={"approved_symbol": "ZZCREATE", "hgnc_id": "HGNC:99000802"}
+        )
+    finally:
+        event.remove(test_engine, "before_cursor_execute", record)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["attributes"]["approved_symbol"] == "ZZCREATE"
+    assert any(sql.startswith("INSERT") for _, sql in statements)
+    assert [sql for thread, sql in statements if thread == loop_thread] == []

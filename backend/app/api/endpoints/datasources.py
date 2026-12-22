@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db, reject_nul_bytes
+from app.api.deps import get_db, reject_nul_bytes, release_connection
 from app.core.background_tasks import task_manager
 from app.core.cache_service import get_cache_service
 from app.core.constants import CACHE_TTL_LONG
@@ -29,8 +29,15 @@ from app.schemas.datasource import DataSource, DataSourceStats
 router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
 logger = get_logger(__name__)
 
-AGGREGATES_CACHE_KEY = "evidence_aggregates"
 AGGREGATES_CACHE_NAMESPACE = "datasources"
+
+
+class _IncompleteAggregatesError(Exception):
+    """The ClinGen counts failed. An exception, because the cache stores every returned value."""
+
+    def __init__(self, aggregates: dict[str, Any]):
+        super().__init__("ClinGen aggregates unavailable")
+        self.aggregates = aggregates
 
 
 def _evidence_version(db: Session) -> str:
@@ -44,6 +51,7 @@ def _evidence_version(db: Session) -> str:
         """
         )
     ).one()
+    release_connection(db)
     return ":".join(map(str, row))
 
 
@@ -187,20 +195,25 @@ def _query_evidence_aggregates(db: Session) -> dict[str, Any]:
 
 async def _evidence_aggregates(db: Session) -> dict[str, Any]:
     """``_query_evidence_aggregates``, cached for as long as gene_evidence is unchanged."""
-    cache = get_cache_service(db)
+
+    def fetch() -> dict[str, Any]:
+        aggregates = _query_evidence_aggregates(db)
+        release_connection(db)
+        if aggregates["ClinGen"] is None:
+            raise _IncompleteAggregatesError(aggregates)
+        return aggregates
+
     # Read the version first: evidence written in between only costs a recomputation
     version = await run_in_threadpool(_evidence_version, db)
-    cached = await cache.get(AGGREGATES_CACHE_KEY, namespace=AGGREGATES_CACHE_NAMESPACE)
-    if cached is not None and cached["version"] == version:
-        return dict(cached["aggregates"])
-
-    aggregates = await run_in_threadpool(_query_evidence_aggregates, db)
-    await cache.set(
-        AGGREGATES_CACHE_KEY,
-        {"version": version, "aggregates": aggregates},
-        namespace=AGGREGATES_CACHE_NAMESPACE,
-        ttl=CACHE_TTL_LONG,
-    )
+    try:
+        aggregates: dict[str, Any] = await get_cache_service(db).get_or_set(
+            f"evidence_aggregates:{version}",
+            lambda: run_in_threadpool(fetch),
+            namespace=AGGREGATES_CACHE_NAMESPACE,
+            ttl=CACHE_TTL_LONG,
+        )
+    except _IncompleteAggregatesError as e:
+        return e.aggregates
     return aggregates
 
 

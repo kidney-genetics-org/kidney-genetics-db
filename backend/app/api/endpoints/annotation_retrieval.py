@@ -7,7 +7,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db, reject_nul_bytes
+from app.api.deps import get_db, reject_nul_bytes, release_connection
+from app.core.cache_service import get_cache_service
+from app.core.constants import CACHE_TTL_LONG
 from app.core.dependencies import require_admin
 from app.core.exceptions import GeneNotFoundError
 from app.core.logging import get_logger
@@ -49,6 +51,7 @@ def _load_gene_annotations(db: Session, gene_id: int, source: str | None) -> dic
             }
         )
 
+    release_connection(db)
     return result
 
 
@@ -71,27 +74,12 @@ async def get_gene_annotations(
     Returns:
         Dictionary with annotations grouped by source
     """
-    from app.core.cache_service import get_cache_service
-
-    # Check cache first
-    cache_service = get_cache_service(db)
-    cache_key = f"{gene_id}:{source or 'all'}"
-    cached: dict[str, Any] | None = await cache_service.get(
-        key=cache_key, namespace="annotations", default=None
+    result: dict[str, Any] = await get_cache_service(db).get_or_set(
+        f"{gene_id}:{source or 'all'}",
+        lambda: run_in_threadpool(_load_gene_annotations, db, gene_id, source),
+        namespace="annotations",
+        ttl=CACHE_TTL_LONG,
     )
-    if cached:
-        logger.sync_debug(f"Cache hit for gene {gene_id}", source=source)
-        return cached
-
-    result = await run_in_threadpool(_load_gene_annotations, db, gene_id, source)
-
-    # Cache the result
-    from app.core.constants import CACHE_TTL_LONG
-
-    await cache_service.set(
-        key=cache_key, value=result, namespace="annotations", ttl=CACHE_TTL_LONG
-    )
-
     return result
 
 
@@ -134,6 +122,7 @@ def get_gene_annotation_summary(gene_id: int, db: Session = Depends(get_db)) -> 
     )
 
     row = result.first()
+    release_connection(db)
     if not row:
         raise GeneNotFoundError(gene_id)
 
@@ -184,7 +173,7 @@ def get_annotation_sources(
     # Order by priority (descending) then by source_name
     sources = query.order_by(AnnotationSource.priority.desc(), AnnotationSource.source_name).all()
 
-    return [
+    result = [
         {
             "source_name": source.source_name,
             "display_name": source.display_name,
@@ -202,6 +191,8 @@ def get_annotation_sources(
         }
         for source in sources
     ]
+    release_connection(db)
+    return result
 
 
 @router.get("/statistics")
@@ -258,6 +249,7 @@ def get_annotation_statistics(db: Session = Depends(get_db)) -> dict[str, Any]:
     """)
     )
     genes_with_both = both_result.scalar()
+    release_connection(db)
 
     return {
         "total_genes_with_annotations": total_genes,
@@ -271,7 +263,7 @@ def get_annotation_statistics(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/pipeline/status")
-async def get_pipeline_status(
+def get_pipeline_status(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -287,7 +279,8 @@ async def get_pipeline_status(
     from app.pipeline.annotation_pipeline import AnnotationPipeline
 
     pipeline = AnnotationPipeline(db)
-    source_status = await pipeline.check_source_status()
+    source_status = pipeline.check_source_status()
+    release_connection(db)
 
     return {
         "sources": source_status,
@@ -368,6 +361,7 @@ def batch_get_annotations(
     # Get gene info
     genes = db.query(Gene).filter(Gene.id.in_(gene_ids)).all()
     gene_info = {g.id: {"symbol": g.approved_symbol, "hgnc_id": g.hgnc_id} for g in genes}
+    release_connection(db)
 
     return {
         "genes": gene_info,

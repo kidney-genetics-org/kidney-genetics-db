@@ -11,7 +11,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db, reject_nul_bytes
+from app.api.deps import get_db, reject_nul_bytes, release_connection
 from app.core.cache_service import get_cache_service
 from app.core.datasource_config import API_DEFAULTS_CONFIG
 from app.core.dependencies import require_curator
@@ -63,12 +63,6 @@ RENAL_NEOPLASIA_SQL = f"""EXISTS (
 
 async def get_filter_metadata(db: Session) -> dict[str, Any]:
     """Get filter metadata with CacheService caching."""
-    cache = get_cache_service(db)
-    cached: dict[str, Any] | None = await cache.get(
-        METADATA_CACHE_KEY, namespace=METADATA_CACHE_NAMESPACE
-    )
-    if cached is not None:
-        return cached
 
     def _fetch_metadata() -> dict[str, Any]:
         max_count_result = db.execute(text("SELECT MAX(evidence_count) FROM gene_scores")).scalar()
@@ -89,6 +83,7 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
                 MIN(percentage_score) DESC
         """)
         tier_results = db.execute(tier_distribution_query).fetchall()
+        release_connection(db)
 
         tier_meta: dict[str, dict[str, int]] = {"well_supported": {}, "emerging_evidence": {}}
         for row in tier_results:
@@ -107,11 +102,9 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
             "tier_distribution": tier_meta,
         }
 
-    metadata = await run_in_threadpool(_fetch_metadata)
-
-    await cache.set(
+    metadata: dict[str, Any] = await get_cache_service(db).get_or_set(
         METADATA_CACHE_KEY,
-        metadata,
+        lambda: run_in_threadpool(_fetch_metadata),
         namespace=METADATA_CACHE_NAMESPACE,
         ttl=METADATA_CACHE_TTL,
     )
@@ -123,10 +116,6 @@ def invalidate_metadata_cache_sync() -> None:
     cache = get_cache_service(None)
     cache.clear_namespace_sync(METADATA_CACHE_NAMESPACE)
     logger.sync_info("Metadata cache invalidated")
-
-
-def clear_gene_ids_cache_sync() -> None:
-    """No-op: nothing is cached under gene IDs. Kept until annotation_pipeline drops its call."""
 
 
 def log_slow_query(
@@ -493,6 +482,7 @@ async def get_genes(
                 "(SELECT 1 FROM gene_evidence ge WHERE ge.gene_id = g.id)"
             )
         ).scalar_one()
+        release_connection(db)
         return total_unfiltered, total_nonzero, rows, int(no_evidence)
 
     total_unfiltered, total_nonzero, results, genes_without_evidence = await run_in_threadpool(
@@ -798,7 +788,7 @@ async def get_position_statistics(
 
 
 @router.post("/", response_model=dict)
-async def create_gene(
+def create_gene(
     gene_in: GeneCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -824,7 +814,7 @@ async def create_gene(
     gene = gene_crud.create(db, gene_in)
 
     # Format as JSON:API
-    return {
+    result = {
         "data": {
             "type": "genes",
             "id": str(gene.id),
@@ -840,6 +830,8 @@ async def create_gene(
             },
         }
     }
+    release_connection(db)  # create() reloads the row after its commit
+    return result
 
 
 @router.post("/hpo-classifications", response_model=HPOClassificationResponse)
@@ -882,86 +874,35 @@ async def get_hpo_classifications(
         cache_key=cache_key,
     )
 
-    # Check CacheService
-    cache = get_cache_service(db)
-    cached_data = await cache.get(cache_key, namespace=HPO_CACHE_NAMESPACE)
-    if cached_data is not None:
-        fetch_time_ms = round((time.time() - start_time) * 1000, 2)
-        await logger.info(
-            "HPO classifications cache HIT",
-            fetch_time_ms=fetch_time_ms,
+    cached = True
+
+    def _fetch_classifications() -> list[dict[str, Any]]:
+        nonlocal cached
+        cached = False
+        result = db.execute(
+            text("""
+                SELECT
+                    gene_id,
+                    gene_symbol,
+                    clinical_group,
+                    onset_group,
+                    is_syndromic
+                FROM gene_hpo_classifications
+                WHERE gene_id = ANY(:gene_ids)
+            """),
+            {"gene_ids": request.gene_ids},
         )
-        # Reconstruct Pydantic models from cached dicts
-        classifications = [
-            HPOClassificationData(**item) if isinstance(item, dict) else item
-            for item in cached_data
-        ]
-        return {
-            "data": classifications,
-            "metadata": {
-                "cached": True,
-                "gene_count": len(classifications),
-                "fetch_time_ms": fetch_time_ms,
-            },
-        }
+        rows = [dict(row) for row in result.mappings()]
+        release_connection(db)
+        return rows
 
-    await logger.debug("HPO classifications cache MISS - fetching from database")
-
-    # Fetch from database view
     try:
-        query = text("""
-            SELECT
-                gene_id,
-                gene_symbol,
-                clinical_group,
-                onset_group,
-                is_syndromic
-            FROM gene_hpo_classifications
-            WHERE gene_id = ANY(:gene_ids)
-        """)
-
-        result = await run_in_threadpool(
-            lambda: db.execute(query, {"gene_ids": request.gene_ids}).fetchall()
-        )
-
-        # Convert to response format
-        classifications = [
-            HPOClassificationData(
-                gene_id=row.gene_id,
-                gene_symbol=row.gene_symbol,
-                clinical_group=row.clinical_group,
-                onset_group=row.onset_group,
-                is_syndromic=row.is_syndromic,
-            )
-            for row in result
-        ]
-
-        fetch_time_ms = round((time.time() - start_time) * 1000, 2)
-
-        await logger.info(
-            "Fetched HPO classifications from database",
-            requested_genes=len(request.gene_ids),
-            returned_classifications=len(classifications),
-            fetch_time_ms=fetch_time_ms,
-        )
-
-        # Store in CacheService (serialize Pydantic models to dicts)
-        await cache.set(
+        rows = await get_cache_service(db).get_or_set(
             cache_key,
-            [c.model_dump() if hasattr(c, "model_dump") else c.dict() for c in classifications],
+            lambda: run_in_threadpool(_fetch_classifications),
             namespace=HPO_CACHE_NAMESPACE,
             ttl=HPO_CACHE_TTL,
         )
-
-        return {
-            "data": classifications,
-            "metadata": {
-                "cached": False,
-                "gene_count": len(classifications),
-                "fetch_time_ms": fetch_time_ms,
-            },
-        }
-
     except Exception as e:
         await logger.error(
             "Failed to fetch HPO classifications",
@@ -969,3 +910,21 @@ async def get_hpo_classifications(
             gene_count=len(request.gene_ids),
         )
         raise
+
+    classifications = [HPOClassificationData(**row) for row in rows]
+    fetch_time_ms = round((time.time() - start_time) * 1000, 2)
+    await logger.info(
+        "Fetched HPO classifications",
+        cached=cached,
+        requested_genes=len(request.gene_ids),
+        returned_classifications=len(classifications),
+        fetch_time_ms=fetch_time_ms,
+    )
+    return {
+        "data": classifications,
+        "metadata": {
+            "cached": cached,
+            "gene_count": len(classifications),
+            "fetch_time_ms": fetch_time_ms,
+        },
+    }

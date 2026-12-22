@@ -3,11 +3,23 @@ API dependencies
 """
 
 from fastapi import Request
+from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.exceptions import ValidationError
 
-__all__ = ["get_db", "reject_nul_bytes"]
+__all__ = ["get_db", "reject_nul_bytes", "release_connection"]
+
+
+def release_connection(db: Session) -> None:
+    """Return the request's connection to the pool; call it once the queries of a thread job ran.
+
+    Whatever follows in another thread (validating a sync handler's response, a cache write, the
+    next query) waits for a free worker thread. Requests that wait while holding a connection,
+    and threads that wait for one, block each other until the pool times out with a 503. Loaded
+    ORM objects are expired, so build the response first; a later query just reconnects.
+    """
+    db.commit()
 
 
 async def reject_nul_bytes(request: Request) -> None:

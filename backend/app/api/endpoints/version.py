@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.deps import get_db, release_connection
 from app.core.logging import get_logger
 from app.core.version import get_all_versions
 
@@ -47,6 +47,7 @@ def get_version(db: Session = Depends(get_db)) -> dict[str, Any]:
     logger.sync_info("Version information requested")
 
     versions = get_all_versions(db)
+    release_connection(db)
 
     logger.sync_debug(
         "Version info returned",
