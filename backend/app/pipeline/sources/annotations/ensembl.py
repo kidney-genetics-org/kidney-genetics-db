@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.models.gene import Gene
+from app.models.gene_annotation import GeneAnnotation
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
 from app.pipeline.sources.unified.bulk_mixin import BulkDataSourceMixin, gunzip_to_sibling
 
@@ -67,7 +68,7 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     source_name = "ensembl"
     display_name = "Ensembl"
-    version = "2.0"
+    version = "2.1"  # 2.1: loci keyed by Ensembl gene ID
 
     # GTF bulk file (replaces REST API)
     # Pinned release: "current_gtf" moves on and the release-numbered filename then 404s
@@ -87,6 +88,9 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     # Batch size for fetch_batch (dict lookups, so can be large)
     batch_size = 1000
+
+    # The same records as _bulk_data (symbol -> preferred locus), for every locus by gene ID
+    _loci_by_gene_id: dict[str, dict[str, Any]] = {}
 
     def __init__(self, session: Session) -> None:
         """Initialize the Ensembl annotation source."""
@@ -114,7 +118,11 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
     # ------------------------------------------------------------------
 
     def parse_bulk_file(self, path: Path) -> dict[str, dict[str, Any]]:
-        """Parse the Ensembl GTF file into a gene-keyed annotation dict.
+        """Parse the Ensembl GTF file into a symbol-keyed annotation dict.
+
+        Several loci can share a gene name (e.g. a readthrough or a pseudogene copy), so each
+        Ensembl gene ID is built on its own and kept in ``_loci_by_gene_id``. The returned dict
+        holds the preferred locus per name, see ``_locus_preference``.
 
         Streams the GTF line-by-line, collecting gene, transcript, and
         exon features.  Selects a canonical transcript per gene using:
@@ -129,11 +137,11 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
             Dict keyed by gene symbol → annotation data.
         """
         # Intermediate storage during parsing
-        genes: dict[str, dict[str, Any]] = {}  # gene_name → gene info
+        genes: dict[str, dict[str, Any]] = {}  # gene_id → gene info
         transcripts: dict[str, dict[str, Any]] = {}  # transcript_id → transcript info
         # Compact 4-tuples (exon_id, exon_number, start, end) to cut peak RAM (~85%)
         transcript_exons: dict[str, list[tuple[str, int, int, int]]] = {}
-        gene_transcripts: dict[str, list[str]] = {}  # gene_name → [transcript_ids]
+        gene_transcripts: dict[str, list[str]] = {}  # gene_id → [transcript_ids]
 
         line_count = 0
         with open(path) as fh:
@@ -151,28 +159,25 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
                     continue
 
                 attrs, tags = _parse_gtf_attributes(attr_str)
-                if attrs.get("gene_id", "").endswith("_PAR_Y"):
+                gene_id = attrs.get("gene_id", "")
+                if gene_id.endswith("_PAR_Y"):
                     continue
 
                 if feature == "gene":
                     gene_name = attrs.get("gene_name", "")
                     if not gene_name:
                         continue
-                    genes[gene_name] = {
+                    genes[gene_id] = {
+                        "gene_name": gene_name,
                         "chromosome": chrom,
                         "start": int(start),
                         "end": int(end),
                         "strand": "+" if strand == "+" else "-",
-                        "gene_id": attrs.get("gene_id", ""),
                         "biotype": attrs.get("gene_biotype", ""),
                     }
-                    if gene_name not in gene_transcripts:
-                        gene_transcripts[gene_name] = []
-
                 elif feature == "transcript":
-                    gene_name = attrs.get("gene_name", "")
                     transcript_id = attrs.get("transcript_id", "")
-                    if not gene_name or not transcript_id:
+                    if not gene_id or not transcript_id:
                         continue
 
                     is_mane_select = "MANE_Select" in tags
@@ -180,7 +185,6 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
                     transcripts[transcript_id] = {
                         "transcript_id": transcript_id,
-                        "gene_name": gene_name,
                         "biotype": attrs.get("transcript_biotype", ""),
                         "start": int(start),
                         "end": int(end),
@@ -190,9 +194,7 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
                         "length": int(end) - int(start) + 1,
                     }
 
-                    if gene_name not in gene_transcripts:
-                        gene_transcripts[gene_name] = []
-                    gene_transcripts[gene_name].append(transcript_id)
+                    gene_transcripts.setdefault(gene_id, []).append(transcript_id)
 
                 elif feature == "exon":
                     transcript_id = attrs.get("transcript_id", "")
@@ -215,10 +217,12 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
             transcript_count=len(transcripts),
         )
 
-        # Build final annotation dict keyed by gene symbol
-        result: dict[str, dict[str, Any]] = {}
-        for gene_name, gene_info in genes.items():
-            tx_ids = gene_transcripts.get(gene_name, [])
+        # Build one annotation per locus, and the preferred locus per gene symbol
+        loci: dict[str, dict[str, Any]] = {}
+        preferred: dict[str, tuple[tuple[bool, bool, bool, str], str]] = {}
+        for gene_id, gene_info in genes.items():
+            gene_name = gene_info["gene_name"]
+            tx_ids = gene_transcripts.get(gene_id, [])
             if not tx_ids:
                 continue
 
@@ -250,8 +254,12 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
             gene_length = gene_info["end"] - gene_info["start"] + 1
 
-            result[gene_name] = {
-                "gene_id": gene_info["gene_id"],
+            preference = self._locus_preference(gene_id, gene_info, canonical)
+            if gene_name not in preferred or preference < preferred[gene_name][0]:
+                preferred[gene_name] = (preference, gene_id)
+
+            loci[gene_id] = {
+                "gene_id": gene_id,
                 "gene_symbol": gene_name,
                 "display_name": gene_name,
                 "description": None,
@@ -278,11 +286,27 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
                 "last_updated": datetime.now(timezone.utc).isoformat(),
             }
 
+        self._loci_by_gene_id = loci
         logger.sync_info(
             "GTF annotation dict built",
-            genes_with_annotations=len(result),
+            genes_with_annotations=len(loci),
         )
-        return result
+        return {name: loci[gene_id] for name, (_, gene_id) in preferred.items()}
+
+    @staticmethod
+    def _locus_preference(
+        gene_id: str, gene_info: dict[str, Any], canonical: dict[str, Any]
+    ) -> tuple[bool, bool, bool, str]:
+        """Sort key among loci of one name: protein-coding, then MANE Select, then canonical.
+
+        The lowest gene ID settles the rest, so the choice never depends on the file order.
+        """
+        return (
+            gene_info["biotype"] != "protein_coding",
+            not canonical["is_mane_select"],
+            not canonical["is_canonical"],
+            gene_id,
+        )
 
     @staticmethod
     def _select_canonical_transcript(
@@ -455,7 +479,7 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         # 3. Cross-reference: attach RefSeq IDs to canonical transcripts
         refseq_matches = 0
-        for _symbol, annotation in self._bulk_data.items():
+        for annotation in self._loci_by_gene_id.values():
             canonical = annotation.get("canonical_transcript")
             if not canonical:
                 continue
@@ -468,7 +492,7 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         logger.sync_info(
             "Cross-referenced GTF with MANE",
-            total_genes=len(self._bulk_data),
+            total_genes=len(self._loci_by_gene_id),
             refseq_matches=refseq_matches,
         )
 
@@ -495,6 +519,25 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
     # Fetch methods (pure dict lookups, no API calls)
     # ------------------------------------------------------------------
 
+    def _hgnc_ensembl_ids(self, genes: list[Gene]) -> dict[int, str]:
+        """The Ensembl gene ID that HGNC gives for each gene, where we have its annotation."""
+        rows = (
+            self.session.query(
+                GeneAnnotation.gene_id, GeneAnnotation.annotations["ensembl_gene_id"].astext
+            )
+            .filter(
+                GeneAnnotation.source == "hgnc", GeneAnnotation.gene_id.in_([g.id for g in genes])
+            )
+            .all()
+        )
+        self._release_transaction()
+        return {gene_id: ensembl_id for gene_id, ensembl_id in rows if ensembl_id}
+
+    def _find_locus(self, gene: Gene, ensembl_ids: dict[int, str]) -> dict[str, Any] | None:
+        """The locus HGNC names for the gene, else the preferred locus of its symbol."""
+        by_id = self._loci_by_gene_id.get(ensembl_ids.get(gene.id, ""))
+        return by_id or self.lookup_gene(gene.approved_symbol)
+
     async def fetch_annotation(self, gene: Gene) -> dict[str, Any] | None:
         """Fetch Ensembl annotation for a single gene via GTF lookup.
 
@@ -506,7 +549,7 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         """
         await self.ensure_bulk_data_loaded()
 
-        annotation = self.lookup_gene(gene.approved_symbol)
+        annotation = self._find_locus(gene, self._hgnc_ensembl_ids([gene]))
         if not annotation:
             logger.sync_debug(
                 "Gene not found in GTF data",
@@ -536,9 +579,10 @@ class EnsemblAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         await self.ensure_bulk_data_loaded()
 
+        ensembl_ids = self._hgnc_ensembl_ids(genes)
         results: dict[int, dict[str, Any]] = {}
         for gene in genes:
-            annotation = self.lookup_gene(gene.approved_symbol)
+            annotation = self._find_locus(gene, ensembl_ids)
             if annotation:
                 results[gene.id] = annotation
 
