@@ -637,9 +637,7 @@ class BackupService:
             finally:
                 # Values cached from a replaced database are stale; it may be replaced even
                 # after an error
-                cache = get_cache_service()
-                with cache._memory_lock:
-                    cache.memory_cache.clear()
+                get_cache_service()._drop_from_memory()
 
     def _schema_revision(self) -> str | None:
         """Alembic revision of the database (sync, runs in thread pool)"""

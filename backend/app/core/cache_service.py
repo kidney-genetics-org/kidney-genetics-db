@@ -486,10 +486,11 @@ class CacheService:
             )
             for namespace, token, age in rows:
                 if self._versions.get(namespace) != token:
-                    self._versions[namespace] = token
+                    # Drop first: a thread that finds the token recorded relies on the drop
                     self._drop_from_memory(
                         None if namespace == _ALL_NAMESPACES else namespace, seconds_ago=age
                     )
+                    self._versions[namespace] = token
         except Exception as e:
             logger.sync_debug("Could not check cache versions", error=str(e))
 

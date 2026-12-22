@@ -58,6 +58,7 @@ from app.core.exceptions import (
 )
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.core.logging import configure_logging, get_logger
+from app.core.logging.database_logger import get_database_logger
 from app.core.logging.maintenance import setup_log_maintenance, shutdown_log_maintenance
 from app.core.rate_limit import (
     RateLimitMiddleware,
@@ -105,14 +106,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.sync_info("Starting event bus for optimized WebSocket communication...")
     await event_bus.start()
 
-    logger.sync_info("Starting background task manager...")
-
-    # Set up broadcast callback for WebSocket updates (now uses event bus internally)
-    from app.api.endpoints.progress import get_connection_manager
-
-    manager = get_connection_manager()
-    task_manager.set_broadcast_callback(manager.broadcast)
-
     # Start annotation scheduler (cron-based maintenance updates; off with AUTO_UPDATE_ENABLED=false)
     logger.sync_info("Starting annotation scheduler...")
     from app.core.scheduler import annotation_scheduler
@@ -153,6 +146,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.sync_info("Closing cached HTTP client...")
     await close_cached_http_client()
+
+    # Last, so that the messages above are stored too. Short: uvicorn's drain and the task
+    # shutdown have used most of the container's 40 s stop grace
+    await asyncio.to_thread(get_database_logger().flush, 1)
 
 
 # Create FastAPI app

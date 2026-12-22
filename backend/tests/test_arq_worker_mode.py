@@ -17,7 +17,7 @@ from sqlalchemy import text
 from app.core import arq_client, arq_tasks, background_tasks, startup, task_decorator
 from app.core.arq_worker import WorkerSettings
 from app.core.background_tasks import BackgroundTaskManager
-from app.core.cache_service import get_cache_service
+from app.core.cache_service import CacheEntry, get_cache_service
 from app.core.config import settings
 from app.core.exceptions import ResourceConflictError
 from app.core.pipeline_orchestrator import PipelineOrchestrator, PipelineStage
@@ -138,7 +138,7 @@ async def test_completion_starts_annotations_and_drops_web_caches(arq_mode, monk
         stub_source(monkeypatch, name, work)
         await manager.run_source(name)
     cache = get_cache_service()
-    cache.memory_cache["stale"] = MagicMock()
+    cache.memory_cache["stale"] = CacheEntry("stale", "test", None)
     await run_worker()
     await until(lambda: annotate.await_count)
 

@@ -9,7 +9,7 @@ Set USE_ARQ_WORKER=true in environment to use ARQ mode.
 """
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -60,9 +60,7 @@ def _drop_in_process_caches() -> None:
     from app.services.network_analysis_service import network_service
 
     network_service.clear_cache()
-    cache = get_cache_service()
-    with cache._memory_lock:
-        cache.memory_cache.clear()
+    get_cache_service()._drop_from_memory()
 
 
 class BackgroundTaskManager(TaskMixin):
@@ -78,9 +76,6 @@ class BackgroundTaskManager(TaskMixin):
         self._background: set[asyncio.Task[Any]] = set()
         self._followed_jobs: set[str] = set()
         self._arq_enqueue_lock = asyncio.Lock()
-
-    def set_broadcast_callback(self, callback: Callable[..., Any]) -> None:
-        """Unused: progress reaches WebSocket clients through the event bus."""
 
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Run a helper coroutine in the background until shutdown."""

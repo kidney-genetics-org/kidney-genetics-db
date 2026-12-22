@@ -462,8 +462,3 @@ async def get_dashboard_data(db: Session = Depends(get_db)) -> dict[str, Any]:
     return ResponseBuilder.build_success_response(
         data=dashboard_data, meta={"last_update": datetime.utcnow().isoformat()}
     )
-
-
-# Export the connection manager for use by background tasks
-def get_connection_manager() -> ConnectionManager:
-    return manager
