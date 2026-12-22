@@ -180,6 +180,12 @@ def _match_unlinked_account(
     raise ValueError(_SIGN_IN_AND_LINK)
 
 
+def _keep_opening_mark(link: UserIdentity, meta: dict[str, Any]) -> dict[str, Any]:
+    key = user_invites.OPENED_WITH_EMAIL
+    old = link.external_metadata or {}
+    return {**meta, key: old[key]} if key in old else meta
+
+
 def _resolve_or_create_user(
     db: Session,
     *,
@@ -230,7 +236,7 @@ def _resolve_or_create_user(
             )
         else:
             existing_link.email = email or existing_link.email
-            existing_link.external_metadata = meta
+            existing_link.external_metadata = _keep_opening_mark(existing_link, meta)
         if orcid and not target.orcid:
             target.orcid = orcid
         if affiliation and not target.affiliation:
@@ -245,7 +251,7 @@ def _resolve_or_create_user(
         user = db.query(User).filter(User.id == existing_link.user_id).first()
         if user is not None:
             existing_link.email = email or existing_link.email
-            existing_link.external_metadata = meta
+            existing_link.external_metadata = _keep_opening_mark(existing_link, meta)
 
     # 2. Verified email match against an existing KGDB account without a staff role
     email_verified = userinfo.get("email_verified") is True
@@ -270,6 +276,8 @@ def _resolve_or_create_user(
         )
         db.add(user)
         db.flush()
+        if not email_verified:
+            meta[user_invites.OPENED_WITH_EMAIL] = email
 
     if not user.is_active:
         raise ValueError("This KGDB account is inactive")

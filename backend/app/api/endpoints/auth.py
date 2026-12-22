@@ -44,7 +44,7 @@ from app.schemas.auth import (
     UserUpdate,
 )
 from app.services.settings_service import runtime_int
-from app.services.user_invites import refuse_unproven_account
+from app.services.user_invites import refuse_unproven_account, release_disowned_identity
 
 logger = get_logger(__name__)
 
@@ -702,6 +702,7 @@ async def update_user(
     if user_update.is_verified is not None:
         user.is_verified = user_update.is_verified
 
+    release_disowned_identity(db, user)
     db.commit()
     db.refresh(user)
 

@@ -33,11 +33,46 @@ def unique_username(db: Session, email: str, fallback: str = "curator") -> str:
     return name
 
 
+# Key in UserIdentity.external_metadata: the unproven address a sign-in opened the account with.
+# It outlives later sign-ins, and its holder cannot remove it.
+OPENED_WITH_EMAIL = "opened_with_unverified_email"
+
+
+def _opening_identity(db: Session, user: User) -> UserIdentity | None:
+    identity: UserIdentity | None = (
+        db.query(UserIdentity)
+        .filter(
+            UserIdentity.user_id == user.id,
+            UserIdentity.external_metadata.has_key(OPENED_WITH_EMAIL),
+        )
+        .first()
+    )
+    return identity
+
+
 def opened_on_unverified_email(db: Session, user: User) -> bool:
     """True for an account a Gene Curator sign-in opened without proving the email address."""
-    return not user.is_verified and (
-        db.query(UserIdentity.id).filter(UserIdentity.user_id == user.id).first() is not None
-    )
+    return _opening_identity(db, user) is not None
+
+
+def release_disowned_identity(db: Session, user: User) -> None:
+    """Free the Gene Curator subject once an admin separated this account from the address.
+
+    That is, deactivated it and changed its email: the address's owner can then link the same
+    Gene Curator account to a new KGDB account. Deactivating alone keeps the subject, so a
+    blocked person cannot sign in to a fresh account. The row stays and marks the account.
+    """
+    identity = _opening_identity(db, user)
+    if identity is None or user.is_active:
+        return
+    released = f"released:{identity.id}"
+    if identity.subject == released or user.email == identity.external_metadata[OPENED_WITH_EMAIL]:
+        return
+    identity.external_metadata = {
+        **identity.external_metadata,
+        "released_subject": identity.subject,
+    }
+    identity.subject = released
 
 
 def refuse_unproven_account(db: Session, user: User) -> None:

@@ -349,3 +349,103 @@ async def test_an_account_opened_on_an_unverified_email_is_never_promoted(
     assert (user.role, created) == ("reviewer", True)
     assert invite_token
     assert _linked_to(db_session, "gc-squat") is None
+
+
+@pytest.mark.integration
+async def test_other_unverified_accounts_can_be_verified_and_promoted(
+    async_client: AsyncClient, db_session: Session
+) -> None:
+    """Only accounts that a sign-in opened are suspect, not every unverified linked one."""
+    admin = _user(db_session, "link_oadm", "admin")
+    for account in (_user(db_session, "link_ocur", "curator"), admin):
+        account.is_verified = False
+        db_session.add(
+            UserIdentity(user_id=account.id, provider="gene_curator", subject=str(account.id))
+        )
+        db_session.commit()
+        resp = await async_client.put(
+            f"/api/auth/users/{account.id}", json={"is_verified": True}, headers=_bearer(admin)
+        )
+        assert resp.status_code == 200, resp.text
+
+    own = _user(db_session, "link_oself", "viewer")
+    own.is_verified = False
+    db_session.commit()
+    begun = await async_client.post(
+        "/api/auth/oauth/gene-curator/link", headers=_bearer(own), json={}
+    )
+    await _callback(async_client, begun, {"sub": "gc-own", "email": own.email})
+    assert _linked_to(db_session, "gc-own") == own.id
+    resp = await async_client.put(
+        f"/api/auth/users/{own.id}", json={"role": "reviewer"}, headers=_bearer(admin)
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.integration
+async def test_the_mark_of_an_unproven_account_survives_sign_ins_and_relinking(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session
+) -> None:
+    admin = _user(db_session, "link_madm", "admin")
+    await sign_in({"sub": "gc-mark", "email": "marked@example.org"})
+    account = db_session.query(User).filter(User.email == "marked@example.org").one()
+
+    async def link(sub: str) -> None:
+        begun = await async_client.post(
+            "/api/auth/oauth/gene-curator/link", headers=_bearer(account), json={}
+        )
+        await _callback(async_client, begun, {"sub": sub, "email": "marked@example.org"})
+        assert _linked_to(db_session, sub) == account.id
+
+    await sign_in({"sub": "gc-mark", "email": "marked@example.org", "email_verified": True})
+    await link("gc-mark")
+    await link("gc-mark-2")
+    unlink = await async_client.delete(
+        "/api/auth/oauth/identities/gene_curator", headers=_bearer(account)
+    )
+    assert unlink.status_code == 409
+    resp = await async_client.put(
+        f"/api/auth/users/{account.id}", json={"is_verified": True}, headers=_bearer(admin)
+    )
+    assert resp.status_code == 409
+
+
+@pytest.mark.integration
+async def test_the_right_person_can_link_after_the_account_was_separated_from_the_address(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session
+) -> None:
+    admin = _user(db_session, "link_sadm", "admin")
+    claims = {"sub": "gc-sep", "email": "sep@example.org"}
+    await sign_in(claims)
+    account_id = _linked_to(db_session, "gc-sep")
+
+    async def put(change: dict[str, Any]) -> None:
+        resp = await async_client.put(
+            f"/api/auth/users/{account_id}", json=change, headers=_bearer(admin)
+        )
+        assert resp.status_code == 200, resp.text
+
+    # Deactivating alone keeps the subject: a blocked person gets no fresh account
+    await put({"is_active": False})
+    assert _linked_to(db_session, "gc-sep") == account_id
+    assert "inactive" in (await sign_in({**claims, "email": "x@example.org"}))["oauth_error"][0]
+
+    await put({"email": "separated@example.org"})
+    assert _linked_to(db_session, "gc-sep") is None
+    invited, _, created = user_invites.create_or_update_invited_user(
+        db_session, email="sep@example.org", full_name="Dr. Sep", role="reviewer"
+    )
+    assert created
+    begun = await async_client.post(
+        "/api/auth/oauth/gene-curator/link", headers=_bearer(invited), json={}
+    )
+    await _callback(async_client, begun, claims)
+    assert _linked_to(db_session, "gc-sep") == invited.id
+    assert "oauth_code" in await sign_in(claims)
+
+    # The old account stays suspect if someone reactivates it
+    await put({"is_active": True})
+    resp = await async_client.put(
+        f"/api/auth/users/{account_id}", json={"role": "reviewer"}, headers=_bearer(admin)
+    )
+    assert resp.status_code == 409
