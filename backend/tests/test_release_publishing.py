@@ -360,6 +360,37 @@ async def test_draft_with_unclear_deposition_cannot_be_deleted(
 
 
 @pytest.mark.integration
+async def test_delete_notices_a_publish_attempt_during_its_zenodo_check(real_app, zenodo, exports):
+    """Another admin's attempt on the same deposition makes Zenodo's answer worthless."""
+    _, _, release_id = real_app
+    with rs.SessionLocal() as db:
+        db.execute(
+            text(
+                "UPDATE data_releases SET zenodo_deposition_id = 77,"
+                " updated_at = now() - interval '9 days' WHERE id = :id"
+            ),
+            {"id": release_id},
+        )
+        db.commit()
+
+    real = zenodo.get_deposition
+
+    async def answer_then_other_attempt(deposition_id):
+        answer = await real(deposition_id)
+        with rs.SessionLocal() as other:
+            for status in ("publishing", "draft"):  # claimed, then outcome unknown
+                other.get(DataRelease, release_id).status = status
+                other.commit()
+        return answer
+
+    zenodo.get_deposition = answer_then_other_attempt
+    with rs.SessionLocal() as db:
+        with pytest.raises(ResourceConflictError):
+            await ReleaseService(db).delete_release(release_id)
+        assert db.get(DataRelease, release_id) is not None
+
+
+@pytest.mark.integration
 async def test_zenodo_failure_before_minting_does_not_block_publishing(
     db_session, draft, exports, zenodo
 ):

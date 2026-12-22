@@ -804,10 +804,11 @@ class ReleaseService:
             ValueError: If release not found or not a draft without a DOI
             ReleasePublishError: If the release may have a DOI that is not known yet
         """
-        # Ask Zenodo before taking the lock; another attempt since then changes the deposition
+        # Ask Zenodo before taking the lock. Another publish attempt since then changes the
+        # deposition or at least updated_at, and makes the answer worthless.
         checked = self.db.get(DataRelease, release_id, populate_existing=True)
         checked_id = checked.zenodo_deposition_id if checked and not checked.doi else None
-        settled_at = checked.updated_at + ZENODO_SETTLE_TIME if checked else None
+        checked_at = checked.updated_at if checked else None
         self.db.commit()
         if checked_id:
             zenodo = self._get_zenodo_service()
@@ -821,7 +822,8 @@ class ReleaseService:
                     f"Cannot delete: Zenodo has minted DOI {deposition['doi']} for this release. "
                     "Publish it again to complete it"
                 )
-            if deposition and settled_at and datetime.now(timezone.utc) < settled_at:
+            settled_at = cast(datetime, checked_at) + ZENODO_SETTLE_TIME
+            if deposition and datetime.now(timezone.utc) < settled_at:
                 raise ReleasePublishError(
                     "Cannot delete yet: Zenodo may still mint the DOI of the last publish "
                     f"attempt. Publish again, or delete after {settled_at:%Y-%m-%d %H:%M} UTC"
@@ -837,7 +839,9 @@ class ReleaseService:
                 raise ValueError("Cannot delete a release while it is being published")
             if release.doi:
                 raise ValueError(f"Cannot delete a release with a DOI ({release.doi}); publish it")
-            if release.zenodo_deposition_id != checked_id:
+            if release.zenodo_deposition_id != checked_id or (
+                checked_id and release.updated_at != checked_at
+            ):
                 raise ResourceConflictError("Release", "it has just been sent to Zenodo")
             self.db.delete(release)
 
