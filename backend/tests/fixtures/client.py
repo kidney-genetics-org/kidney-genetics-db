@@ -10,7 +10,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
-from app.core.security import create_access_token
 from app.main import app
 
 
@@ -33,40 +32,3 @@ async def async_client(db_session: Session) -> AsyncGenerator[AsyncClient, None]
 
     # Clean up overrides after test
     app.dependency_overrides.clear()
-
-
-@pytest.fixture
-async def authenticated_client(async_client: AsyncClient, test_user) -> AsyncClient:
-    """
-    Client with authentication headers for testing protected endpoints.
-    Requires a test_user fixture to be defined.
-    """
-    # Create access token for test user
-    token = create_access_token({"sub": test_user.username, "role": test_user.role})
-
-    # Add authorization header
-    async_client.headers["Authorization"] = f"Bearer {token}"
-
-    return async_client
-
-
-@pytest.fixture
-async def admin_client(async_client: AsyncClient, admin_user) -> AsyncClient:
-    """
-    Client authenticated as admin for testing admin endpoints.
-    """
-    token = create_access_token({"sub": admin_user.username, "role": "admin"})
-    async_client.headers["Authorization"] = f"Bearer {token}"
-
-    return async_client
-
-
-@pytest.fixture
-async def curator_client(async_client: AsyncClient, curator_user) -> AsyncClient:
-    """
-    Client authenticated as curator for testing curator-level access.
-    """
-    token = create_access_token({"sub": curator_user.username, "role": "curator"})
-    async_client.headers["Authorization"] = f"Bearer {token}"
-
-    return async_client
