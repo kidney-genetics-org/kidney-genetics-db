@@ -8,7 +8,7 @@
  * Every successful step resets the state that depended on the previous result.
  */
 
-import { ref, computed, watch, onUnmounted, getCurrentInstance } from 'vue'
+import { ref, shallowRef, computed, watch, onUnmounted, getCurrentInstance } from 'vue'
 import { toast } from 'vue-sonner'
 import { geneApi } from '@/api/genes'
 import { networkApi } from '@/api/network'
@@ -20,6 +20,7 @@ import type {
 } from '@/api/network'
 import type { HPOClassificationsResult } from '@/api/genes'
 import type { Gene } from '@/types/gene'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { networkAnalysisConfig } from '@/config/networkAnalysis'
 import { clusterStyle } from '@/components/network/clusterPalette'
 
@@ -129,11 +130,6 @@ export function pickClusterLabel(
   return best
 }
 
-const errorMessage = (error: unknown, fallback: string): string =>
-  (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail?.toString() ||
-  (error as Error)?.message ||
-  fallback
-
 /**
  * Coerce a numeric input to [min, max]; empty or invalid input falls back. Warns when the value
  * had to change, so a cleared field never silently becomes 0.
@@ -180,8 +176,9 @@ export function useNetworkAnalysis() {
 
   const buildingNetwork = ref(false)
   const clustering = ref(false)
-  const networkData = ref<NetworkBuildResponse | null>(null)
-  const clusterData = ref<NetworkClusterResponse | null>(null)
+  // Whole graphs, only ever replaced: shallow, so reading thousands of elements needs no proxies
+  const networkData = shallowRef<NetworkBuildResponse | null>(null)
+  const clusterData = shallowRef<NetworkClusterResponse | null>(null)
   const clusterStats = ref<ClusterStats | null>(null)
   const networkError = ref<string | null>(null)
   /** Genes and parameters the current network was built from (the share URL encodes these) */
@@ -423,7 +420,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to fetch genes:', error)
-      toast.error(`Could not load genes: ${errorMessage(error, 'request failed')}`)
+      toast.error(`Could not load genes: ${getApiErrorMessage(error, 'request failed')}`)
     } finally {
       finish('genes', controller)
     }
@@ -516,7 +513,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to build network:', error)
-      networkError.value = errorMessage(error, 'Failed to build network')
+      networkError.value = getApiErrorMessage(error, 'Failed to build network')
     } finally {
       finish('build', controller)
     }
@@ -568,7 +565,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to cluster network:', error)
-      networkError.value = errorMessage(error, 'Failed to cluster network')
+      networkError.value = getApiErrorMessage(error, 'Failed to cluster network')
     } finally {
       finish('cluster', controller)
     }
@@ -624,7 +621,7 @@ export function useNetworkAnalysis() {
     } catch (error) {
       if (controller.signal.aborted) return
       window.logService?.error('Failed to run enrichment:', error)
-      enrichmentError.value = errorMessage(error, 'Failed to run enrichment analysis')
+      enrichmentError.value = getApiErrorMessage(error, 'Failed to run enrichment analysis')
     } finally {
       finish('enrich', controller)
     }
