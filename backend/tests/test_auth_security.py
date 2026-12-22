@@ -20,9 +20,8 @@ class TestPasswordResetSecurity:
 
     def test_forgot_password_has_rate_limit(self):
         """forgot_password must have rate limiting."""
-        from app.api.endpoints import auth
+        from app.api.endpoints.auth import forgot_password
+        from app.core.rate_limit import limiter
 
-        module_source = inspect.getsource(auth)
-        idx = module_source.index("async def forgot_password")
-        preceding = module_source[max(0, idx - 200) : idx]
-        assert "limiter.limit" in preceding
+        (limit,) = limiter._route_limits[f"{forgot_password.__module__}.{forgot_password.__name__}"]
+        assert str(limit.limit) == "3 per 1 hour"
