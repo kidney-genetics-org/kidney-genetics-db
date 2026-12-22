@@ -253,6 +253,7 @@ _TRANSCRIPT = r"(?:AS|IT|OT|DT)\d*(?![A-Z0-9])"
 _END = r"(?![A-Za-z0-9_])"
 _SYMBOL_IN_TEXT = re.compile(
     r"(?<![A-Za-z0-9_])"
+    r"(?<!\b[A-Z]-)"  # "MAIL" in "E-MAIL"
     rf"(?!(?<=-){_TRANSCRIPT})"  # "AS1" cut from "x-AS1" is no symbol
     rf"(?:(?:MT|HLA)-[A-Z0-9]+|TR[A-Z]-[A-Z]{{3}}\d+-\d+|{_BASE}){_END}"
     rf"(?:-(?:\d[A-Z0-9]*|{_TRANSCRIPT}){_END})*"
@@ -270,15 +271,23 @@ _HYPHENS = str.maketrans(
 
 
 def drop_footnote_marks(soup: Any) -> None:
-    """Remove superscripts from a parsed page, in place.
+    """Remove superscript footnote marks from a parsed page, in place.
 
     ``get_text()`` would join PKD1<sup>1</sup> to PKD11, which is not the listed gene.
+    Other superscripts, such as a gene or the rest of the page after an unclosed tag, are
+    kept and only set apart with spaces.
 
     Args:
         soup: BeautifulSoup document
     """
     for mark in soup.find_all("sup"):
-        mark.replace_with(" ")
+        text = mark.get_text()
+        has_gene = any(re.search(r"\d", symbol) for symbol in find_gene_symbols(text))
+        if len(text.strip()) <= 5 and not has_gene:
+            mark.replace_with(" ")
+        else:
+            mark.insert_before(" ")
+            mark.insert_after(" ")
 
 
 def clean_gene_symbol(symbol: str) -> str:

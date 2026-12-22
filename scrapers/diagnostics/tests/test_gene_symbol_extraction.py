@@ -87,6 +87,12 @@ def test_words_joined_by_a_hyphen_are_separate_candidates(text, expected):
     assert find_gene_symbols(text) == expected
 
 
+def test_word_with_a_one_letter_prefix_is_not_read_as_its_tail():
+    # MAIL is an HGNC alias of NFKBIZ, so it would become evidence for that gene.
+    assert find_gene_symbols("E-MAIL T-BOX X-LINKED") == []
+    assert find_gene_symbols("non-PKD2, H1-4, PKD1-WT1") == ["PKD2", "H1-4", "PKD1", "WT1"]
+
+
 REAL_GENES = [f"METTL{i}" for i in (*range(14, 19), *range(22, 28))] + ["KIDINS220", "CILK1"]
 PANEL_CODES = ["KID01", "KID-01", "KID21", "BRN07", "CIL03", "NEU01", "MET01", "IMM01", "IMM123"]
 
@@ -189,6 +195,20 @@ FOOTNOTED_ROWS = "".join(
 def test_footnote_marks_are_not_read_as_part_of_a_symbol(make, cls, provider_id, method, html):
     genes = getattr(make(cls, provider_id), method)(f"<html><body>{html}</body></html>")
     assert sorted(genes) == ["NKX2-5", "PKD1", "PKD2"]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("PKD1<sup>1</sup>, PKD2<sup>1,2</sup>, UMOD<sup>AD</sup>", ["PKD1", "PKD2", "UMOD"]),
+        ("PKD1<sup>1, PKD2, UMOD", ["PKD1", "PKD2", "UMOD"]),  # never closed
+        ("PKD1<sup>1, WT1", ["PKD1", "WT1"]),
+        ("PKD1<sup>PKD2</sup>, <sup>WT1</sup>", ["PKD1", "PKD2", "WT1"]),
+    ],
+)
+def test_only_footnote_marks_are_dropped_from_superscripts(make, html, expected):
+    page = f"<html><body><div class='gene-list'>{html}</div></body></html>"
+    assert sorted(make(CentogeneScraper, "centogene").extract_genes(page)) == sorted(expected)
 
 
 def test_natera_api_rows_yield_whole_symbols_only(make):
