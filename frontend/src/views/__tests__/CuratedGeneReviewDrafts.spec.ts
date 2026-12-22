@@ -185,8 +185,11 @@ describe('CuratedGene review drafts', () => {
     expect(box.checked).toBe(true)
   })
 
-  it('keeps the input through a 409 reload and says that the record changed', async () => {
+  it('decides nothing on a changed record until the reviewer has seen the change', async () => {
     const { w, button, comment, score } = await mountGene()
+    const ticked = () => w.findAll('aside input:checked').length
+    await button('Check all 6').trigger('click')
+    expect(ticked()).toBe(6)
     await score(8).trigger('click')
     await w.get('#review-comment').setValue('Points look right')
     mockSubmit.mockRejectedValueOnce({ response: { status: 409 } })
@@ -207,18 +210,95 @@ describe('CuratedGene review drafts', () => {
     expect(w.find('aside [role="alert"]').exists()).toBe(false)
     expect(comment()).toBe('Points look right')
     expect(score(8).attributes('aria-checked')).toBe('true')
-    expect(w.get('[data-testid="record-changed-notice"]').text()).toContain('This record changed')
+    // The notice is where the decision is made; the ticks were for the old content
+    const notice = w.get(
+      '[data-testid="review-decision-footer"] [data-testid="record-changed-notice"]'
+    )
+    expect(notice.text()).toContain('This record changed')
+    expect(ticked()).toBe(0)
+    for (const text of ['Release', 'minor edits', 'Do not release', 'Outside my expertise']) {
+      expect(button(text).attributes('disabled'), text).toBeDefined()
+      button(text).element.dispatchEvent(new Event('click'))
+    }
+    await flushPromises()
+    expect(mockSubmit).toHaveBeenCalledTimes(1)
 
-    // The reviewer confirms, and the next submit is for the version now shown
-    await button('Got it').trigger('click')
+    // The reviewer confirms, and the next submit is for the version and checks now shown
+    await button('I have seen the change').trigger('click')
     expect(w.find('[data-testid="record-changed-notice"]').exists()).toBe(false)
     expect(comment()).toBe('Points look right')
+    expect(ticked()).toBe(0)
+    await w.findAll('aside input[type="checkbox"]')[0]!.setValue(true)
     mockSubmit.mockResolvedValueOnce(submitted(1, 'release'))
     await button('Release').trigger('click')
     expect(mockSubmit).toHaveBeenLastCalledWith(
       1,
-      expect.objectContaining({ expected_updated_at: '2026-10-05T00:00:00Z' })
+      expect.objectContaining({
+        expected_updated_at: '2026-10-05T00:00:00Z',
+        checks: expect.objectContaining({ entity: true, evidence: false })
+      })
     )
+  })
+
+  it('moves focus to the change notice after "Reload record", and fetches the comments again', async () => {
+    const { w, button, score } = await mountGene()
+    document.body.append(w.element)
+    await score(8).trigger('click')
+    mockSubmit.mockRejectedValueOnce({ response: { status: 409 } })
+    await button('Release').trigger('click')
+    await flushPromises()
+    expect(reviewsApi.listComments).toHaveBeenCalledTimes(1)
+    mockList.mockResolvedValue(list(association(1, { updated_at: '2026-10-05T00:00:00Z' })))
+    await button('Reload record').trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('record-changed-notice')
+    expect(reviewsApi.listComments).toHaveBeenCalledTimes(2)
+    await button('I have seen the change').trigger('click')
+    expect(document.activeElement?.textContent).toContain('Check all 6')
+    w.unmount()
+  })
+
+  it('still offers "Reload record" when the conflict arrived while another record was open', async () => {
+    mockList.mockResolvedValue(
+      list(association(1), association(2, { updated_at: '2026-10-03T00:00:00Z' }))
+    )
+    const { w, button, score } = await mountGene()
+    await score(9).trigger('click')
+    const answer = deferred<SubmittedReviewResponse>()
+    mockSubmit.mockReturnValueOnce(answer.promise)
+    await button('Release').trigger('click')
+    await button('Disease 2').trigger('click')
+    answer.reject({ response: { status: 409 } })
+    await flushPromises()
+    expect(button('Reload record')).toBeUndefined()
+    await button('Disease 1').trigger('click')
+    expect(w.get('aside [role="alert"]').text()).toContain('This record changed')
+    // Looking at the other one again does not lose it either
+    await button('Disease 2').trigger('click')
+    await button('Disease 1').trigger('click')
+    expect(button('Reload record')).toBeDefined()
+  })
+
+  it('freezes the form while the decision is being sent', async () => {
+    const { w, button, comment, score } = await mountGene()
+    await score(9).trigger('click')
+    await w.get('#review-comment').setValue('As sent')
+    const answer = deferred<SubmittedReviewResponse>()
+    mockSubmit.mockReturnValueOnce(answer.promise)
+    await button('Release').trigger('click')
+    const inputs = w.findAll('aside input, #review-comment, aside [role="radio"]')
+    expect(inputs).toHaveLength(6 + 1 + 11)
+    expect(inputs.filter(i => i.attributes('disabled') === undefined)).toHaveLength(0)
+
+    // Another association can be reviewed meanwhile, just not submitted yet
+    await button('Disease 2').trigger('click')
+    await w.get('#review-comment').setValue('On 2')
+    expect(comment()).toBe('On 2')
+    await button('Disease 1').trigger('click')
+    answer.reject({ response: { status: 503 } })
+    await flushPromises()
+    expect(w.get('#review-comment').attributes('disabled')).toBeUndefined()
+    expect(comment()).toBe('As sent')
   })
 
   it('shows the unsent comment when a reload finds the assignment closed', async () => {
@@ -284,6 +364,7 @@ describe('CuratedGene review drafts', () => {
     await w.get('#review-comment').setValue('Unsent note')
     expect(JSON.stringify({ ...window.sessionStorage })).toContain('Unsent note')
     auth.user = null
+    window.dispatchEvent(new CustomEvent('auth:signed-out'))
     expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('Unsent note')
   })
 
