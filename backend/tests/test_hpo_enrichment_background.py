@@ -4,9 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from scipy.stats import fisher_exact
 
-from app.services.enrichment_service import EnrichmentService
+from app.services.enrichment_service import EnrichmentService, fisher_greater
 
 # Synthetic HPO term -> gene symbol annotations (test fixture, not real data).
 # G1-G4 are annotated; G5-G7 have no HPO annotation.
@@ -60,12 +59,12 @@ async def test_custom_backgrounds_change_the_p_value():
 async def test_out_of_universe_cluster_genes_are_excluded_and_cells_never_negative():
     tables = []
 
-    def recording_fisher(table, alternative):
-        tables.append(table)
-        return fisher_exact(table, alternative=alternative)
+    def recording_fisher(batch):
+        tables.extend(batch)
+        return fisher_greater(batch)
 
     service = _service()
-    with patch("app.services.enrichment_service.fisher_exact", side_effect=recording_fisher):
+    with patch("app.services.enrichment_service.fisher_greater", side_effect=recording_fisher):
         # G5-G7 unannotated, G2 outside the custom background, 99 unknown
         results, excluded = await service.enrich_hpo_terms(
             [1, 2, 5, 6, 7, 99], _session(), background_genes=[1, 3, 4, 5], fdr_threshold=ALL
@@ -85,14 +84,14 @@ async def test_out_of_universe_cluster_genes_are_excluded_and_cells_never_negati
     assert default[0]["p_value"] == pytest.approx(1 / 2)
     assert batch_excluded == [[5, 6, 7], []]
     assert batch[0][0]["p_value"] == pytest.approx(1 / 2)
-    assert tables and all(cell >= 0 for t in tables for row in t for cell in row)
+    assert tables and all(cell >= 0 for table in tables for cell in table)
 
 
 @pytest.mark.unit
 def test_negative_cell_is_rejected_before_fisher():
     # Cluster gene outside the universe would make d negative; must never reach Fisher
     with (
-        patch("app.services.enrichment_service.fisher_exact") as fisher,
+        patch("app.services.enrichment_service.fisher_greater") as fisher,
         pytest.raises(ValueError),
     ):
         EnrichmentService._hpo_fisher_tests({"G1", "G9"}, {"HP:X": {"G1", "G2"}}, 2)

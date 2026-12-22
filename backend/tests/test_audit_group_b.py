@@ -823,14 +823,14 @@ class TestEnrichmentAndNetworkSchemaFixes:
         assert req.background_genes == [2, 5]
 
     def test_enrichment_sanitizes_nan_and_inf(self):
-        with patch(
-            "app.services.enrichment_service.fisher_exact",
-            return_value=(float("nan"), 0.01),
-        ):
-            out = EnrichmentService._hpo_fisher_tests({"G1"}, {"HP:0000107": {"G1", "G2"}}, 10)
+        # Term covers the whole universe: the sample odds ratio is NaN
+        out = EnrichmentService._hpo_fisher_tests({"G1"}, {"HP:0000107": {"G1", "G2"}}, 2)
         assert len(out) == 1
         assert out[0]["odds_ratio"] == 0.0
         assert not math.isnan(out[0]["odds_ratio"])
+        # Every cluster gene has the term: infinite, capped for JSON
+        out = EnrichmentService._hpo_fisher_tests({"G1"}, {"HP:0000107": {"G1", "G2"}}, 10)
+        assert out[0]["odds_ratio"] == 1000.0
 
     @pytest.mark.asyncio
     async def test_go_enrichment_sanitizes_nan_and_raises_on_timeout(self):
@@ -850,7 +850,7 @@ class TestEnrichmentAndNetworkSchemaFixes:
         )
         fake_session = MagicMock()
         fake_session.query.return_value.filter.return_value.all.return_value = [
-            SimpleNamespace(approved_symbol="PKD1")
+            SimpleNamespace(id=1, approved_symbol="PKD1")
         ]
         fake_enr = MagicMock(results=df)
         with patch.object(svc, "_run_gseapy_enrichr_safe", return_value=fake_enr):
