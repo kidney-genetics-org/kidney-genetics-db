@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -122,6 +122,36 @@ async def test_deleting_a_user_with_backups_is_a_conflict(
 
     resp = await async_client.delete(f"/api/auth/users/{free_id}", headers=_bearer(admin))
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.integration
+async def test_deleting_a_user_does_not_load_their_log_rows(db_session: Session) -> None:
+    user = get_or_create_user(db_session, "del_logs", "del_logs@example.org", PASSWORD, "viewer")
+    log_id = db_session.execute(
+        text(
+            "INSERT INTO system_logs (timestamp, level, message, logger, user_id)"
+            " VALUES (now(), 'INFO', 'm', 'l', :u) RETURNING id"
+        ),
+        {"u": user.id},
+    ).scalar_one()
+    db_session.commit()
+    db_session.refresh(user)
+
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        statements.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        db_session.delete(user)
+        db_session.commit()
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    assert not [s for s in statements if "system_logs" in s]
+    left = text("SELECT user_id FROM system_logs WHERE id = :i")
+    assert db_session.execute(left, {"i": log_id}).scalar_one() is None
 
 
 @pytest.mark.integration

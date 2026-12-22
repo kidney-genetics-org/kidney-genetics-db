@@ -67,7 +67,8 @@ class User(Base, TimestampMixin):
     email_verification_token = Column(String(255), nullable=True)
 
     # Relationships
-    logs = relationship("SystemLog", back_populates="user")
+    # The foreign key is ON DELETE SET NULL: do not load a deleted user's log rows to clear them
+    logs = relationship("SystemLog", back_populates="user", passive_deletes=True)
 
     @validates("email")
     def _lowercase_email(self, _key: str, value: str) -> str:
