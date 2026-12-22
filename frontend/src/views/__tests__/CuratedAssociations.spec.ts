@@ -654,6 +654,17 @@ describe('CuratedAssociations URL', () => {
     expect(at()).toBe(`${LIST}?page=2`)
   })
 
+  it('keeps searching after a link to this list replaced a slow navigation', async () => {
+    const { w, router, at } = await mountRouted(`${LIST}?q=pkd`)
+    void router.push('/slow') // its page never loads
+    await flushPromises()
+    await router.push(LIST)
+    await flushPromises()
+    await w.get(nextPage).trigger('click')
+    await flushPromises()
+    expect(at()).toBe(`${LIST}?page=2`)
+  })
+
   it('follows back, forward and links to the same page', async () => {
     const { w, router, at } = await mountRouted(`${LIST}?q=pkd`)
     await router.push(LIST)

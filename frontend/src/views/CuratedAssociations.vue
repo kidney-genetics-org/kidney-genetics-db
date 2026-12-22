@@ -9,7 +9,13 @@ import {
   watch,
   type ComponentPublicInstance
 } from 'vue'
-import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  RouterLink,
+  useRoute,
+  useRouter
+} from 'vue-router'
 import { useDebounceFn } from '@vueuse/core'
 import {
   ArrowRight,
@@ -184,6 +190,10 @@ const inUrl = (query: PageQuery) =>
 let leavingTo: string | null = null
 onBeforeRouteLeave(to => {
   leavingTo = to.fullPath
+})
+// A link back to this list replaces a navigation that was still loading
+onBeforeRouteUpdate(() => {
+  leavingTo = null
 })
 const stay = (to: { fullPath: string }) => {
   if (to.fullPath === leavingTo) leavingTo = null
