@@ -17,6 +17,7 @@ vi.mock('@/api/auth', () => ({
   getOAuthProviders: vi.fn(),
   exchangeOAuthCode: vi.fn(),
   getLinkedIdentities: vi.fn(),
+  startGeneCuratorLink: vi.fn(),
   unlinkIdentity: vi.fn()
 }))
 
@@ -171,17 +172,47 @@ describe('Profile connected accounts', () => {
     expect(w.text()).toContain('Link Gene Curator account')
   })
 
-  it('shows Link Gene Curator account button with link_token when unlinked and enabled', async () => {
-    vi.mocked(authApi.getLinkedIdentities).mockResolvedValueOnce([])
-    vi.mocked(authApi.getOAuthProviders).mockResolvedValueOnce([GC_PROVIDER])
+  describe('linking', () => {
+    const realLocation = window.location
+    const assign = vi.fn()
 
-    const { wrapper: w } = await mountProfile('/profile', 'my-access-token')
+    beforeEach(() => {
+      vi.stubGlobal('location', { ...realLocation, assign })
+      vi.mocked(authApi.getOAuthProviders).mockResolvedValue([GC_PROVIDER])
+    })
+    afterEach(() => {
+      vi.stubGlobal('location', realLocation)
+    })
 
-    const link = w.find(
-      'a[href="/api/auth/oauth/gene-curator/start?mode=link&next=/profile&link_token=my-access-token"]'
-    )
-    expect(link.exists()).toBe(true)
-    expect(link.text()).toContain('Link Gene Curator account')
+    const linkButton = (w: VueWrapper) =>
+      w.findAll('button').find(b => b.text() === 'Link Gene Curator account')!
+
+    it('opens the authorization page without putting the access token in a URL', async () => {
+      vi.mocked(authApi.startGeneCuratorLink).mockResolvedValue('https://gc.example/authorize?s=1')
+      const { wrapper: w } = await mountProfile('/profile', 'my-access-token')
+      expect(w.html()).not.toContain('my-access-token')
+
+      await linkButton(w).trigger('click')
+      await flushPromises()
+
+      expect(authApi.startGeneCuratorLink).toHaveBeenCalledWith('/profile')
+      expect(assign).toHaveBeenCalledWith('https://gc.example/authorize?s=1')
+      expect(linkButton(w).attributes('disabled')).toBeUndefined()
+    })
+
+    it('shows why linking could not start and allows another try', async () => {
+      vi.mocked(authApi.startGeneCuratorLink).mockRejectedValue({
+        response: { status: 503, data: { error: { detail: 'Gene Curator is not configured' } } }
+      })
+      const { wrapper: w } = await mountProfile('/profile')
+
+      await linkButton(w).trigger('click')
+      await flushPromises()
+
+      expect(assign).not.toHaveBeenCalled()
+      expect(w.get('[role="alert"]').text()).toBe('Gene Curator is not configured')
+      expect(linkButton(w).attributes('disabled')).toBeUndefined()
+    })
   })
 
   it('shows inline confirmation banner for ?oauth_linked=gene_curator and cleans query param', async () => {

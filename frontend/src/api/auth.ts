@@ -205,6 +205,18 @@ export const getLinkedIdentities = async (): Promise<LinkedIdentity[]> => {
   return response.data
 }
 
+/**
+ * Start linking the signed-in account to Gene Curator. The transaction travels in an HttpOnly
+ * cookie, never in the URL; send the browser to the returned authorization page.
+ */
+export const startGeneCuratorLink = async (next: string): Promise<string> => {
+  const response = await apiClient.post<{ authorization_url: string }>(
+    '/api/auth/oauth/gene-curator/link',
+    { next }
+  )
+  return response.data.authorization_url
+}
+
 /** Unlink an external identity provider from the signed-in user. */
 export const unlinkIdentity = async (provider: string): Promise<void> => {
   await apiClient.delete(`/api/auth/oauth/identities/${encodeURIComponent(provider)}`)
@@ -226,5 +238,6 @@ export default {
   getOAuthProviders,
   exchangeOAuthCode,
   getLinkedIdentities,
+  startGeneCuratorLink,
   unlinkIdentity
 }
