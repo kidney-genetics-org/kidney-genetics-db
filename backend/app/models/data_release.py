@@ -25,7 +25,10 @@ class DataRelease(Base, TimestampMixin):
     id = Column(BigInteger, primary_key=True, index=True)
     version = Column(String(20), unique=True, nullable=False, index=True)  # "2025.10"
     release_date = Column(DateTime(timezone=True), nullable=True)
-    status = Column(String(20), default="draft", nullable=False, index=True)  # draft, published
+    status = Column(
+        String(20), default="draft", nullable=False, index=True
+    )  # draft, publishing, published
+    publish_started_at = Column(DateTime(timezone=True), nullable=True)  # while publishing
 
     # Metadata
     published_at = Column(DateTime(timezone=True), nullable=True)
@@ -44,6 +47,7 @@ class DataRelease(Base, TimestampMixin):
     # Citation
     doi = Column(String(100), nullable=True)  # Optional Zenodo DOI
     citation_text = Column(Text, nullable=True)
+    zenodo_deposition_id = Column(BigInteger, nullable=True)  # stored before its DOI is minted
 
     # Notes
     release_notes = Column(Text, nullable=True)
