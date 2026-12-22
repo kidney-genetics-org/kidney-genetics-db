@@ -27,7 +27,7 @@ class DataSourceProgress(Base):
 
     __tablename__ = "data_source_progress"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     source_name = Column(String, unique=True, nullable=False, index=True)
     status = Column(
         Enum(SourceStatus, native_enum=True, name="source_status"),

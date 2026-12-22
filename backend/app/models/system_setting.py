@@ -37,7 +37,7 @@ class SystemSetting(Base, TimestampMixin):
 
     __tablename__ = "system_settings"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     key = Column(String(100), unique=True, nullable=False, index=True)
     value = Column(JSONB, nullable=False)
     # CRITICAL: values_callable ensures PostgreSQL enum uses VALUES ("string") not NAMES (STRING)

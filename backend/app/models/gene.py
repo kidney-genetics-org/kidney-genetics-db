@@ -11,10 +11,12 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -27,8 +29,16 @@ class Gene(Base, TimestampMixin):
     """Gene master table"""
 
     __tablename__ = "genes"
+    __table_args__ = (
+        Index("idx_gene_symbol_upper", text("upper(approved_symbol)")),
+        Index(
+            "idx_genes_valid_time",
+            text("tstzrange(valid_from, valid_to)"),
+            postgresql_using="gist",
+        ),
+    )
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     hgnc_id = Column(String(50), unique=True, index=True)
     approved_symbol = Column(String(100), nullable=False, index=True)
     aliases: Column[list[str] | None] = Column(ARRAY(Text), default=list)
@@ -55,12 +65,29 @@ class GeneEvidence(Base, TimestampMixin):
 
     __tablename__ = "gene_evidence"
     __table_args__ = (
-        UniqueConstraint(
-            "gene_id", "source_name", "source_detail", name="gene_evidence_source_idx"
+        # Each source writes one row per gene; source_detail is display text that changes
+        UniqueConstraint("gene_id", "source_name", name="uq_gene_evidence_gene_source"),
+        Index(
+            "idx_gene_evidence_source_detail",
+            "source_name",
+            "source_detail",
+            postgresql_where=text("source_name IN ('DiagnosticPanels', 'Literature')"),
+        ),
+        Index(
+            "idx_gene_evidence_providers_gin",
+            text("(evidence_data -> 'providers')"),
+            postgresql_using="gin",
+            postgresql_where=text("source_name = 'DiagnosticPanels'"),
+        ),
+        Index(
+            "idx_gene_evidence_publications_gin",
+            text("(evidence_data -> 'publications')"),
+            postgresql_using="gin",
+            postgresql_where=text("source_name = 'Literature'"),
         ),
     )
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     gene_id = Column(BigInteger, ForeignKey("genes.id", ondelete="CASCADE"), nullable=False)
     source_name = Column(String(100), nullable=False, index=True)
     source_detail = Column(String(255))
@@ -74,12 +101,32 @@ class GeneEvidence(Base, TimestampMixin):
         return f"<GeneEvidence(gene_id={self.gene_id}, source='{self.source_name}')>"
 
 
+class GeneEvidenceDuplicate(Base):
+    """Second rows of a gene and source, moved out of gene_evidence by migration 0035.
+
+    Nothing writes here since; kept_id is the gene_evidence row that stayed.
+    """
+
+    __tablename__ = "gene_evidence_duplicates"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=False)
+    gene_id = Column(BigInteger, nullable=False)
+    source_name = Column(String(100), nullable=False)
+    source_detail = Column(String(255))
+    evidence_data = Column(JSONB, nullable=False)
+    evidence_date = Column(Date)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+    kept_id = Column(BigInteger, nullable=False)
+    archived_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class GeneCuration(Base, TimestampMixin):
     """Final curated gene list with aggregated evidence"""
 
     __tablename__ = "gene_curations"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     gene_id = Column(BigInteger, ForeignKey("genes.id"), unique=True, nullable=False)
 
     # Evidence counts
@@ -115,7 +162,7 @@ class PipelineRun(Base, TimestampMixin):
 
     __tablename__ = "pipeline_runs"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     status = Column(String(50), default="running")
     started_at = Column(DateTime(timezone=True))
     completed_at = Column(DateTime(timezone=True))
