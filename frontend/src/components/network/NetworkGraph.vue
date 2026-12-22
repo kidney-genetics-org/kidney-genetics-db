@@ -117,7 +117,7 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div class="space-y-1">
           <label class="text-xs font-medium text-muted-foreground">Layout</label>
-          <Select v-model="layoutType" @update:model-value="applyLayout">
+          <Select v-model="layoutType" @update:model-value="runLayout()">
             <SelectTrigger aria-label="Layout" class="h-9">
               <SelectValue placeholder="Layout" />
             </SelectTrigger>
@@ -563,6 +563,7 @@ import { cyjs, edgesCsv, graphml, nodesCsv } from '@/utils/networkExport'
 import { markOutline } from '../visualizations/chartMarks'
 import { canvasColor, clearCanvasColors } from './canvasColor'
 import { clusterStyle } from './clusterPalette'
+import { LAYOUT_NODE_STYLE, startLayoutJob } from './networkLayout'
 
 import ClusterDetailsDialog from './ClusterDetailsDialog.vue'
 import NetworkNodeTable from './NetworkNodeTable.vue'
@@ -599,11 +600,6 @@ const props = defineProps({
     default: '600px'
   },
   clusterIdMapping: {
-    type: Map,
-    default: () => new Map()
-  },
-  /** Kept for compatibility; cluster colours now come from clusterPalette.ts by size rank */
-  clusterColorsMap: {
     type: Map,
     default: () => new Map()
   },
@@ -683,6 +679,9 @@ let searchDebounceTimer = null
 let clusterIndex = new Map()
 let highlightedCluster
 let currentLayout = null
+let layoutJob = null // the layout running in a worker
+let positioned = false // whether a layout has placed the current elements
+let layoutToken = 0 // bumped by every new layout, which supersedes the previous one
 let renderToken = 0
 let renderedElements = null // the element JSON currently in Cytoscape
 let resizeObserver = null
@@ -1199,14 +1198,12 @@ const buildStylesheet = () => {
     {
       selector: 'node',
       style: {
+        ...LAYOUT_NODE_STYLE,
         'background-color': 'data(color)',
         // Outline keeps light fills (e.g. the yellow series) >= 3:1 on the canvas
-        'border-width': 1,
         'border-color': 'data(outline)',
         shape: 'data(shape)',
         label: 'data(label)',
-        width: 40,
-        height: 40,
         'font-size': 12,
         'text-valign': 'center',
         'text-halign': 'center',
@@ -1274,7 +1271,7 @@ const buildStylesheet = () => {
 }
 
 /** One options object for the first layout and every layout switch */
-const layoutConfig = (name, nodeCount, initial) => {
+const layoutConfig = (name, nodeCount) => {
   const animate = nodeCount <= ANIMATE_MAX_NODES && !prefersReducedMotion()
   return {
     name,
@@ -1286,13 +1283,11 @@ const layoutConfig = (name, nodeCount, initial) => {
       animate: animate ? 'end' : false,
       quality: 'default',
       // Fresh elements sit at the origin; only a layout switch starts from current positions
-      randomize: initial,
+      randomize: !positioned,
       idealEdgeLength: 100,
       edgeElasticity: 0.45,
       nestingFactor: 0.1,
       gravity: 0.25,
-      // Every gene node is the same size: skips per-node intersection maths
-      uniformNodeDimensions: true,
       tile: true,
       tilingPaddingVertical: 10,
       tilingPaddingHorizontal: 10
@@ -1304,26 +1299,69 @@ const layoutConfig = (name, nodeCount, initial) => {
 const afterPaint = () =>
   new Promise(resolve => (window.requestAnimationFrame ?? setTimeout)(() => setTimeout(resolve)))
 
-const runLayout = async (initial = false) => {
+const cancelLayout = () => {
+  layoutToken++
+  layoutJob?.cancel()
+  layoutJob = null
+  const running = currentLayout
+  currentLayout = null // its layoutstop is no longer ours
+  running?.stop()
+  layingOut.value = false
+}
+
+/**
+ * The force-directed layouts take seconds, so a worker computes them and `preset` applies the
+ * result with the same animation and fit. COSE's frame-by-frame animation on small networks stays
+ * here; so does everything else if the worker cannot run.
+ */
+const offMainThread = async (cy, config) => {
+  if (config.name !== 'fcose' && !(config.name === 'cose' && !config.animate)) return config
+  const { animate, animationDuration, fit, padding } = config
+  try {
+    layoutJob = startLayoutJob({
+      nodes: cy.nodes().map(node => ({ id: node.id(), ...node.position() })),
+      edges: cy.edges().map(edge => ({ source: edge.source().id(), target: edge.target().id() })),
+      options: { ...config, boundingBox: { x1: 0, y1: 0, w: cy.width(), h: cy.height() } }
+    })
+    const positions = await layoutJob.positions
+    return {
+      name: 'preset',
+      positions: node => positions[node.id()],
+      animate: !!animate,
+      animationDuration,
+      fit,
+      padding
+    }
+  } catch (error) {
+    window.logService?.warn('[NetworkGraph] Layout worker unavailable, using the main thread', {
+      error: String(error)
+    })
+    return config
+  }
+}
+
+const runLayout = async () => {
   const cy = cyInstance.value
   if (!cy) return
-  currentLayout?.stop()
-  const token = renderToken
+  cancelLayout()
+  const token = layoutToken
   layingOut.value = true
   await afterPaint()
-  if (cy !== cyInstance.value || token !== renderToken || cy.destroyed()) return
-  const layout = cy.layout(layoutConfig(layoutType.value, cy.nodes().length, initial))
+  if (token !== layoutToken) return
+  const config = await offMainThread(cy, layoutConfig(layoutType.value, cy.nodes().length))
+  if (token !== layoutToken) return
+  layoutJob = null
+  const layout = cy.layout(config)
   currentLayout = layout
   layout.one('layoutstop', () => {
     if (currentLayout !== layout) return
     currentLayout = null
+    positioned = true
     layingOut.value = false
     computeClusterCentroids()
   })
   layout.run()
 }
-
-const applyLayout = () => runLayout(false)
 
 const bindEvents = cy => {
   cy.on('tap', 'node', event => {
@@ -1376,8 +1414,9 @@ const renderNetwork = () => {
     })
     bindEvents(cy)
     cyInstance.value = markRaw(cy)
-  } else if (!layingOut.value && isSameGraph(cyInstance.value, styled)) {
-    // Clustering only recolours and drops small clusters: update data, keep every position
+  } else if (!currentLayout && isSameGraph(cyInstance.value, styled)) {
+    // Clustering only recolours and drops small clusters: update data, keep every position (a
+    // layout still being computed places the nodes that remain)
     const cy = cyInstance.value
     const ids = new Set(styled.map(el => el.data.id))
     cy.batch(() => {
@@ -1391,14 +1430,15 @@ const renderNetwork = () => {
     return
   } else {
     const cy = cyInstance.value
-    currentLayout?.stop()
+    cancelLayout()
     cy.batch(() => {
       cy.elements().remove()
       cy.add(styled)
     })
     cy.resize()
   }
-  runLayout(true)
+  positioned = false
+  runLayout()
 }
 
 const scheduleRender = () => {
@@ -1411,9 +1451,7 @@ const scheduleRender = () => {
 }
 
 const destroyCytoscape = () => {
-  currentLayout?.stop()
-  currentLayout = null
-  layingOut.value = false
+  cancelLayout()
   clusterIndex = new Map()
   if (cyInstance.value) {
     const instance = cyInstance.value

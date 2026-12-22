@@ -74,4 +74,28 @@ describe('AdminVolunteerApplications', () => {
       (document.body.querySelector('input[aria-label="Invite link"]') as HTMLInputElement).value
     ).toContain('/reset-password?token=abc')
   })
+
+  it('keeps the dialog open with the reason when a decision is refused', async () => {
+    vi.mocked(volunteerApplicationsApi.decide).mockRejectedValueOnce({
+      response: { status: 409, data: { error: { detail: 'Application was already decided' } } }
+    })
+    wrapper = mount(AdminVolunteerApplications, {
+      attachTo: document.body,
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } }
+    })
+    await flushPromises()
+    await wrapper
+      .findAll('button')
+      .find(b => b.text() === 'Reject')!
+      .trigger('click')
+    await flushPromises()
+    const confirm = [...document.body.querySelectorAll('[role="alertdialog"] button')].find(
+      b => b.textContent?.trim() === 'Reject'
+    ) as HTMLButtonElement
+    confirm.click()
+    await flushPromises()
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Application was already decided'
+    )
+  })
 })

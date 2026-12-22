@@ -10,7 +10,6 @@ import {
   Check,
   CircleAlert,
   Info,
-  Star,
   CircleHelp,
   CircleX,
   TriangleAlert
@@ -24,19 +23,8 @@ export type TierName =
   | 'preliminary_evidence'
   | 'minimal_evidence'
 
-/** Union of all valid group name strings */
-export type GroupName = 'well_supported' | 'emerging_evidence'
-
 /** Configuration object for a single evidence tier */
 export interface TierConfig {
-  label: string
-  color: string
-  icon: Component
-  description: string
-}
-
-/** Configuration object for an evidence group */
-export interface GroupConfig {
   label: string
   color: string
   icon: Component
@@ -82,24 +70,6 @@ export const TIER_CONFIG: Record<TierName, TierConfig> = {
 }
 
 /**
- * Configuration for evidence groups
- */
-export const GROUP_CONFIG: Record<GroupName, GroupConfig> = {
-  well_supported: {
-    label: 'Well-Supported',
-    color: 'var(--strength-4)',
-    icon: Star,
-    description: '2+ sources incl. a curated assertion (score ≥20%)'
-  },
-  emerging_evidence: {
-    label: 'Emerging Evidence',
-    color: 'var(--strength-2)',
-    icon: Star,
-    description: 'Initial evidence, needs further validation'
-  }
-}
-
-/**
  * Inline style for a chip tinted with `color` (any CSS colour, including var(--token)).
  * The text is mixed toward the theme foreground so it stays WCAG AA on the tint in
  * light and dark mode (#320).
@@ -128,49 +98,6 @@ export function getTierConfig(tier: string | null | undefined): TierConfig {
   }
   return TIER_CONFIG[tier as TierName]
 }
-
-/**
- * Get group configuration by group name
- * @param group - Group name
- * @returns Group configuration object
- */
-export function getGroupConfig(group: string | null | undefined): GroupConfig {
-  if (!group || !(group in GROUP_CONFIG)) {
-    return {
-      label: 'Unclassified',
-      color: 'var(--muted-foreground)',
-      icon: CircleHelp,
-      description: 'No evidence group assigned'
-    }
-  }
-  return GROUP_CONFIG[group as GroupName]
-}
-
-/**
- * Get sort order for tier (lower is better)
- * @param tier - Tier name
- * @returns Sort order
- */
-export function getTierSortOrder(tier: string | null | undefined): number {
-  const order: Record<TierName, number> = {
-    comprehensive_support: 1,
-    multi_source_support: 2,
-    established_support: 3,
-    preliminary_evidence: 4,
-    minimal_evidence: 5
-  }
-  return tier && tier in order ? order[tier as TierName] : 999
-}
-
-/**
- * List of all valid tier values
- */
-export const VALID_TIERS: TierName[] = Object.keys(TIER_CONFIG) as TierName[]
-
-/**
- * List of all valid group values
- */
-export const VALID_GROUPS: GroupName[] = Object.keys(GROUP_CONFIG) as GroupName[]
 
 /**
  * Explain an evidence score with the backend evidence tier

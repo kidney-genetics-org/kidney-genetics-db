@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import Login from '@/views/Login.vue'
+import { useAuthStore } from '@/stores/auth'
 import { expectLinkedError, field, withTooltips } from '@/components/auth/__tests__/formTestUtils'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -54,6 +55,15 @@ describe('Login', () => {
     vi.mocked(toast.success).mockClear()
     await mountAt('/login')
     expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('continues to the target when a delayed refresh restores the session', async () => {
+    const wrapper = await mountAt('/login?redirect=/reviews')
+    const store = useAuthStore()
+    store.user = { id: 1, username: 'rev', role: 'reviewer' } as never
+    store.accessToken = 'restored'
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value.path).toBe('/reviews')
   })
 
   it('links field errors to their inputs (#327)', async () => {

@@ -59,7 +59,7 @@ describe('geneApi', () => {
   describe('getGenes', () => {
     it('should call /api/genes/ with correct pagination params', async () => {
       const mockResponse = makeGeneListResponse([
-        { gene_symbol: 'PKD1', hgnc_id: 'HGNC:9008', gene_score: 0.9 }
+        { approved_symbol: 'PKD1', hgnc_id: 'HGNC:9008', evidence_score: 90 }
       ])
       mockApiClient.get.mockResolvedValue(mockResponse)
 
@@ -109,7 +109,7 @@ describe('geneApi', () => {
           data: {
             id: 42,
             type: 'gene',
-            attributes: { gene_symbol: 'PKD1', hgnc_id: 'HGNC:9008' }
+            attributes: { approved_symbol: 'PKD1', hgnc_id: 'HGNC:9008' }
           }
         }
       } as unknown as AxiosResponse)
@@ -118,7 +118,7 @@ describe('geneApi', () => {
 
       expect(mockApiClient.get).toHaveBeenCalledWith('/api/genes/PKD1')
       expect(result.id).toBe(42)
-      expect(result.gene_symbol).toBe('PKD1')
+      expect(result.approved_symbol).toBe('PKD1')
     })
   })
 
@@ -140,6 +140,18 @@ describe('geneApi', () => {
   })
 
   describe('getHPOClassifications', () => {
+    it('asks for score-0 genes too: every requested gene must come back', async () => {
+      mockApiClient.get.mockResolvedValue(makeGeneListResponse([{ approved_symbol: 'PKD1' }]))
+      const result = await geneApi.getGenesByIds([7, 8])
+      expect(result.items).toHaveLength(1)
+      expect(mockApiClient.get).toHaveBeenCalledWith('/api/genes/', {
+        params: expect.objectContaining({
+          'filter[ids]': '7,8',
+          'filter[hide_zero_scores]': false
+        })
+      })
+    })
+
     it('should return empty result when no gene IDs provided', async () => {
       const result = await geneApi.getHPOClassifications([])
 

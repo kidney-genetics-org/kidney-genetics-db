@@ -141,29 +141,6 @@ class HGNCAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         return None
 
-    async def _fetch_by_ensembl_id(self, ensembl_id: str) -> dict[str, Any] | None:
-        """Fetch HGNC data by Ensembl gene ID."""
-        await self.apply_rate_limit(self.base_url)
-        client = await self.get_http_client()
-
-        try:
-            response = await client.get(
-                f"{self.base_url}/fetch/ensembl_gene_id/{ensembl_id}",
-                headers=self.headers,
-                timeout=30.0,
-            )
-
-            if response.status_code == 200:
-                data = response.json()
-                if data.get("response", {}).get("docs"):
-                    return cast(dict[str, Any], data["response"]["docs"][0])
-
-        except Exception as e:
-            logger.sync_error(f"Error fetching HGNC by Ensembl ID: {str(e)}", ensembl_id=ensembl_id)
-            raise
-
-        return None
-
     def _extract_annotations(self, hgnc_data: dict) -> dict[str, Any]:
         """Extract relevant annotations from HGNC data (API or bulk)."""
         annotations = {
@@ -277,27 +254,3 @@ class HGNCAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
                     )
 
         return results
-
-    async def search_genes(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
-        """Search for genes in HGNC by query string."""
-        await self.apply_rate_limit(self.base_url)
-        client = await self.get_http_client()
-
-        try:
-            response = await client.get(
-                f"{self.base_url}/search/{query}",
-                headers=self.headers,
-                params={"rows": limit},
-                timeout=30.0,
-            )
-
-            if response.status_code == 200:
-                data = response.json()
-                docs = data.get("response", {}).get("docs", [])
-                return cast(list[dict[str, Any]], docs)
-
-        except Exception as e:
-            logger.sync_error(f"Error searching HGNC: {str(e)}", query=query)
-            raise
-
-        return []

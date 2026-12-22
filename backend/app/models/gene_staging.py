@@ -28,7 +28,7 @@ class GeneNormalizationStaging(Base):
         ),
     )
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
 
     # Original gene information
     original_text = Column(String, nullable=False, index=True)
@@ -83,7 +83,7 @@ class GeneNormalizationLog(Base):
 
     __tablename__ = "gene_normalization_log"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
 
     # Gene information
     original_text = Column(String, nullable=False, index=True)

@@ -44,6 +44,11 @@ describe('index.html pre-paint theme script', () => {
     expect(run(stored, osDark)).toEqual({ dark: expected, scheme: expected ? 'dark' : 'light' })
   })
 
+  it('sets the color scheme when it runs before the static tag, as in prerendered pages', () => {
+    document.head.innerHTML = ''
+    expect(run('dark', false)).toEqual({ dark: true, scheme: 'dark' })
+  })
+
   it('removes a stale dark class when the stored mode is light', () => {
     document.documentElement.classList.add('dark')
     expect(run('light', true).dark).toBe(false)

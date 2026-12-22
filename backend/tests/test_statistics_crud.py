@@ -22,8 +22,7 @@ class TestGetPairwiseOverlapsFromView:
     """Tests for get_pairwise_overlaps_from_view method.
 
     These tests require the source_overlap_statistics materialized view,
-    which is created by `make db-refresh-views`, not by Alembic migrations.
-    They are skipped when the view does not exist (e.g., in CI).
+    which Alembic migrations create. They are skipped when it does not exist.
     """
 
     def test_returns_list(self, db_session):

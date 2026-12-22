@@ -14,17 +14,16 @@ from app.services.release_service import ReleaseService
 
 @pytest.fixture
 def refreshed(monkeypatch) -> list:
-    """Record refresh_score_views calls in the task modules; no DB needed."""
+    """Record refresh_score_views calls of the tasks; no DB needed."""
     calls: list = []
-    for module in (task_decorator, arq_tasks):
-        monkeypatch.setattr(module, "refresh_score_views", calls.append)
-        monkeypatch.setattr(module, "ProgressTracker", MagicMock())
+    monkeypatch.setattr(task_decorator, "refresh_score_views", calls.append)
+    monkeypatch.setattr(task_decorator, "ProgressTracker", MagicMock())
 
-        @contextmanager
-        def fake_db():
-            yield MagicMock()
+    @contextmanager
+    def fake_db():
+        yield MagicMock()
 
-        monkeypatch.setattr(module, "get_db_context", fake_db)
+    monkeypatch.setattr(task_decorator, "get_db_context", fake_db)
     return calls
 
 
@@ -55,7 +54,8 @@ async def test_arq_evidence_task_refreshes_scores(refreshed, monkeypatch):
     monkeypatch.setattr(
         "app.pipeline.sources.unified.get_unified_source", MagicMock(return_value=source)
     )
-    assert await arq_tasks.run_pipeline_task({}, "PanelApp") == {"added": 1}
+    ctx = {"job_id": "job", "redis": AsyncMock()}
+    assert await arq_tasks.run_pipeline_task(ctx, "PanelApp") == {"added": 1}
     assert len(refreshed) == 1
 
 

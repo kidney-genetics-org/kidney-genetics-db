@@ -29,5 +29,16 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    blocking = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT count(*) FROM gene_disease_associations WHERE evidence_data IS NOT NULL"
+            )
+        )
+        .scalar_one()
+    )
+    if blocking:
+        raise RuntimeError(f"cannot downgrade 0032: {blocking} records carry structured evidence")
     op.drop_constraint("ck_gda_evidence_data_object", "gene_disease_associations", type_="check")
     op.drop_column("gene_disease_associations", "evidence_data")

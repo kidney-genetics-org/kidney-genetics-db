@@ -13,6 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
+from utils import drop_footnote_marks
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class CegatScraper(BaseDiagnosticScraper):
         Only that element is read: free page text produced false symbols (ACMG, ENDE, II).
         """
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
         heading = soup.find(
             ['h1', 'h2', 'h3', 'h4'], string=lambda s: s and s.strip().startswith('Gene Directory')
         )

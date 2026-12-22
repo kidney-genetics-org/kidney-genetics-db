@@ -25,12 +25,14 @@ from kidney_genetics_mcp.contract import (
 from kidney_genetics_mcp.services import dataclass
 from kidney_genetics_mcp.services.citation import CONCEPT_DOI
 from kidney_genetics_mcp.services.errors import ERROR_CODES
+from kidney_genetics_mcp.services.genes import MAX_PAGE_SIZE, max_page_size
 from kidney_genetics_mcp.services.resources import RESOURCE_URIS, load_resource
+from kidney_genetics_mcp.services.shaping import MODES, char_budget
 
 _OVERVIEW_URI = "kidney-genetics://schema/overview"
 _TOOL_GUIDE_URI = "kidney-genetics://schema/tool-guide"
 
-#: Inventory of the 11 v1 tools: name + one-line summary for orientation.
+#: Inventory of the 12 tools: name + one-line summary for orientation.
 _TOOLS: list[dict[str, str]] = [
     {
         "name": "get_capabilities",
@@ -79,7 +81,7 @@ _TOOLS: list[dict[str, str]] = [
     {
         "name": "get_gene_annotations",
         "summary": (
-            "Descriptive (non-scored) annotations (the 10 annotation sources) "
+            "Descriptive (non-scored) annotations (the 11 annotation sources) "
             "for a gene by KGDB gene_id, optionally filtered by source. "
             "gene_id is obtained via resolve_gene / search_genes."
         ),
@@ -96,7 +98,7 @@ _TOOLS: list[dict[str, str]] = [
         "summary": (
             "STRING-PPI ranked interaction partners for a gene by gene_id, from "
             "local data only (no live external call, no heavy graph build). "
-            "Filter by min_string_score and limit."
+            "Filter by min_string_score; page with limit and offset."
         ),
     },
     {
@@ -109,7 +111,7 @@ _TOOLS: list[dict[str, str]] = [
     {
         "name": "list_sources",
         "summary": (
-            "The 17 data sources (7 scored evidence + 10 descriptive "
+            "The 18 data sources (7 scored evidence + 11 descriptive "
             "annotation): display_name, version, url, last_update, and record "
             "counts. Powers provenance and per-source citation."
         ),
@@ -162,13 +164,16 @@ _CANONICAL_WORKFLOWS: list[str] = [
     ),
 ]
 
-#: Server-enforced limits (pagination + token budget cap).
-_LIMITS: dict[str, int] = {
-    "default_page_size": 20,
-    "genes_page_size_max": 100,
-    "interaction_partners_limit_max": 100,
-    "max_response_chars_cap": 80000,
-}
+
+def _limits() -> dict[str, Any]:
+    """Return the server-enforced limits (pagination + hard response cap)."""
+    return {
+        "default_page_size": 20,
+        "genes_page_size_max": MAX_PAGE_SIZE,
+        "genes_page_size_max_by_mode": {mode: max_page_size(mode) for mode in MODES},
+        "max_response_chars_cap": get_settings().max_response_chars_cap,
+    }
+
 
 #: Canonical identifier forms accepted / returned by the gene tools.
 _IDENTIFIERS: dict[str, str] = {
@@ -194,9 +199,13 @@ _IDENTIFIERS: dict[str, str] = {
 _PAGINATION_SEMANTICS: str = (
     "List/search 'total' is the full count AFTER all filters are applied "
     "server-side (post-filter), so 'total' and 'has_more' stay trustworthy "
-    "across pages — never just the current page's count. Page with 'page' "
-    "(1-based) and 'page_size' (bounded by genes_page_size_max); 'has_more' "
-    "signals whether further pages exist."
+    "across pages — never just the current page's count. search_genes: call "
+    "again with the 'pagination.next' arguments until 'has_more' is false; "
+    "that visits every match exactly once. A page_size above "
+    "genes_page_size_max_by_mode is lowered, and page numbers count pages of the "
+    "returned 'page_size'. get_interaction_partners and "
+    "list_curated_associations: call again with the 'meta.next' arguments until "
+    "'next' is absent. 'next' is complete: it repeats every filter."
 )
 
 #: The citation contract clients must honor for every factual claim.
@@ -249,8 +258,14 @@ _ERROR_CODES: dict[str, dict[str, str]] = {
         ),
     },
     "rate_limited": {
-        "meaning": "The server's request budget is exhausted (retryable).",
-        "example": "a burst of calls → rate_limited; retry after a short delay.",
+        "meaning": (
+            "The request budget of this server or of the data API is exhausted "
+            "(retryable). Carries retry_after_seconds when the delay is known."
+        ),
+        "example": (
+            "a burst of calls → rate_limited; wait retry_after_seconds (or a "
+            "short delay), then repeat the same call."
+        ),
     },
     "internal": {
         "meaning": "An unexpected server error; the request was not completed.",
@@ -323,7 +338,7 @@ def _filterable_fields() -> dict[str, Any]:
         "search_genes": {
             "query": {
                 "type": "string",
-                "hint": "free-text gene search (mapped to filter[search])",
+                "hint": "free-text gene search, at most 200 characters",
             },
             "tier": {
                 "values": list(EVIDENCE_TIER_VALUES),
@@ -366,7 +381,9 @@ def _filterable_fields() -> dict[str, Any]:
             "page": {"type": "integer", "hint": "1-based page number"},
             "page_size": {
                 "type": "integer",
-                "hint": "page size; bounded by limits.genes_page_size_max",
+                "hint": (
+                    "page size, 1-100; lowered to limits.genes_page_size_max_by_mode"
+                ),
             },
         },
         "get_gene_evidence": {
@@ -383,7 +400,7 @@ def _filterable_fields() -> dict[str, Any]:
             "source": {
                 "values": list(ANNOTATION_SOURCE_VALUES),
                 "hint": (
-                    "restrict to this descriptive annotation source (the 10 "
+                    "restrict to this descriptive annotation source (the 11 "
                     "annotation sources); omit for all"
                 ),
             },
@@ -395,10 +412,22 @@ def _filterable_fields() -> dict[str, Any]:
             },
             "limit": {
                 "type": "integer",
-                "hint": (
-                    "max partners to return; bounded by "
-                    "limits.interaction_partners_limit_max"
-                ),
+                "hint": "max partners to return (default 25)",
+            },
+            "offset": {
+                "type": "integer",
+                "hint": "partners to skip; meta.next has the next value",
+            },
+        },
+        "list_curated_associations": {
+            "gene_symbol": {"type": "string", "hint": "restrict to this gene"},
+            "relationship_type": {
+                "values": ["mendelian", "susceptibility"],
+                "hint": "restrict to this kind of association",
+            },
+            "offset": {
+                "type": "integer",
+                "hint": "records to skip; meta.next has the next value",
             },
         },
     }
@@ -421,7 +450,7 @@ def build_capabilities() -> dict[str, Any]:
     """Return a complete, deterministic capabilities descriptor (server-local).
 
     Assembles the full orientation descriptor from server-local data with no API
-    call: canonical workflows, the 11-tool inventory, enum-constrained
+    call: canonical workflows, the 12-tool inventory, enum-constrained
     filterable fields, payload-mode char budgets, limits, identifiers,
     pagination semantics, the citation contract, error codes, the data-class
     taxonomy, v1 exclusions, safety notices, and the two packaged resource URIs
@@ -447,10 +476,10 @@ def build_capabilities() -> dict[str, Any]:
         "tools": _TOOLS,
         "filterable_fields": _filterable_fields(),
         "payload_modes": {
-            mode: {"char_budget": budget}
-            for mode, budget in settings.mode_char_budgets.items()
+            mode: {"char_budget": char_budget(mode)}
+            for mode in settings.mode_char_budgets
         },
-        "limits": _LIMITS,
+        "limits": _limits(),
         "identifiers": _IDENTIFIERS,
         "pagination_semantics": _PAGINATION_SEMANTICS,
         "citation_contract": _CITATION_CONTRACT,

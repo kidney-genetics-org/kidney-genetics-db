@@ -412,7 +412,7 @@ interface SourceEntry {
 function parseSources(val: unknown): SourceEntry[] {
   if (!Array.isArray(val)) return []
   return val
-    .map(item => {
+    .map((item): SourceEntry | null => {
       if (typeof item === 'string') return { label: item, url: null, pmid: null }
       if (!item || typeof item !== 'object') return null
       const obj = item as Record<string, unknown>

@@ -14,7 +14,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
-from utils import clean_gene_symbol
+from utils import clean_gene_symbol, drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ class InvitaeScraper(BaseDiagnosticScraper):
     def extract_genes(self, content: str) -> List[str]:
         """Extract genes from Invitae page"""
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
         genes = []
 
         # Save raw HTML for debugging
@@ -88,13 +89,7 @@ class InvitaeScraper(BaseDiagnosticScraper):
                 if elements:
                     for elem in elements:
                         text = elem.get_text()
-                        # Extract gene symbols
-                        potential_genes = re.findall(r'\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b', text)
-                        for gene in potential_genes:
-                            if 2 <= len(gene) <= 15:
-                                cleaned = clean_gene_symbol(gene)
-                                if cleaned:
-                                    genes.append(cleaned)
+                        genes.extend(find_gene_symbols(text))
 
         unique_genes = list(set(genes))
         self.logger.info(f"Extracted {len(unique_genes)} unique genes from Invitae")

@@ -449,6 +449,7 @@ import { sourceDisplayName } from '@/utils/sources'
 import { formatDateTime } from '@/utils/formatDate'
 import * as ingestionApi from '@/api/admin/ingestion'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -503,20 +504,70 @@ const statsLoading = ref(true)
 const diagnosticStats = ref({ unique_genes: 0, evidence_records: 0 })
 const literatureStats = ref({ unique_genes: 0, evidence_records: 0 })
 
-// History tab
-const uploads = ref([])
-const uploadsLoading = ref(false)
-const uploadsError = ref(null)
+/**
+ * Rows of the selected source for one tab. Changing the source empties the list and drops
+ * answers still on their way, so a row is never shown, or deleted, under the other source.
+ */
+const createSourceList = (what, fetchRows) => {
+  const rows = ref([])
+  const loading = ref(false)
+  const error = ref(null)
+  let request = 0
 
-// Audit tab
-const auditRecords = ref([])
-const auditLoading = ref(false)
-const auditError = ref(null)
+  const load = async () => {
+    const current = ++request
+    loading.value = true
+    error.value = null
+    try {
+      const loaded = await fetchRows(selectedSource.value)
+      if (current === request) rows.value = loaded || []
+    } catch (err) {
+      if (current !== request) return
+      window.logService.error(`Failed to load ${what}:`, err)
+      error.value = getApiErrorMessage(err)
+    } finally {
+      if (current === request) loading.value = false
+    }
+  }
+  const reset = () => {
+    request++
+    rows.value = []
+    loading.value = false
+    error.value = null
+  }
+  return { rows, loading, error, load, reset }
+}
 
-// Manage tab
-const identifiers = ref([])
-const identifiersLoading = ref(false)
-const identifiersError = ref(null)
+const {
+  rows: uploads,
+  loading: uploadsLoading,
+  error: uploadsError,
+  load: loadUploads,
+  reset: resetUploads
+} = createSourceList(
+  'uploads',
+  async source => (await ingestionApi.listUploads(source)).data?.data?.uploads
+)
+const {
+  rows: auditRecords,
+  loading: auditLoading,
+  error: auditError,
+  load: loadAuditTrail,
+  reset: resetAuditTrail
+} = createSourceList(
+  'audit trail',
+  async source => (await ingestionApi.getAuditTrail(source)).data?.data?.audit_records
+)
+const {
+  rows: identifiers,
+  loading: identifiersLoading,
+  error: identifiersError,
+  load: loadIdentifiers,
+  reset: resetIdentifiers
+} = createSourceList(
+  'identifiers',
+  async source => (await ingestionApi.listIdentifiers(source)).data?.data?.identifiers
+)
 
 // Dialogs
 const replaceDialog = ref(false)
@@ -556,51 +607,9 @@ const loadStatistics = async () => {
     literatureStats.value = litStats.data?.data || {}
   } catch (error) {
     window.logService.error('Failed to load statistics:', error)
-    toast.error('Failed to load statistics', { duration: Infinity })
+    toast.error(`Failed to load statistics: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     statsLoading.value = false
-  }
-}
-
-const loadUploads = async () => {
-  uploadsLoading.value = true
-  uploadsError.value = null
-  try {
-    const response = await ingestionApi.listUploads(selectedSource.value)
-    uploads.value = response.data?.data?.uploads || []
-  } catch (error) {
-    window.logService.error('Failed to load uploads:', error)
-    uploadsError.value = error.message || 'Request failed'
-  } finally {
-    uploadsLoading.value = false
-  }
-}
-
-const loadAuditTrail = async () => {
-  auditLoading.value = true
-  auditError.value = null
-  try {
-    const response = await ingestionApi.getAuditTrail(selectedSource.value)
-    auditRecords.value = response.data?.data?.audit_records || []
-  } catch (error) {
-    window.logService.error('Failed to load audit trail:', error)
-    auditError.value = error.message || 'Request failed'
-  } finally {
-    auditLoading.value = false
-  }
-}
-
-const loadIdentifiers = async () => {
-  identifiersLoading.value = true
-  identifiersError.value = null
-  try {
-    const response = await ingestionApi.listIdentifiers(selectedSource.value)
-    identifiers.value = response.data?.data?.identifiers || []
-  } catch (error) {
-    window.logService.error('Failed to load identifiers:', error)
-    identifiersError.value = error.message || 'Request failed'
-  } finally {
-    identifiersLoading.value = false
   }
 }
 
@@ -643,21 +652,24 @@ const requestUpload = () => {
 }
 
 const uploadFile = async () => {
-  if (!selectedFile.value) return
+  const file = selectedFile.value
+  if (!file) return
 
   uploading.value = true
 
   try {
     const response = await ingestionApi.uploadSourceFile(
       selectedSource.value,
-      selectedFile.value,
+      file,
       providerName.value || null,
       uploadMode.value
     )
 
     uploadResult.value = response.data?.data || response.data
-    selectedFile.value = null
-    providerName.value = ''
+    if (selectedFile.value === file) {
+      selectedFile.value = null
+      providerName.value = ''
+    }
 
     // Reload statistics
     await loadStatistics()
@@ -667,11 +679,9 @@ const uploadFile = async () => {
     window.logService.error('Upload failed:', error)
     uploadResult.value = {
       status: 'failed',
-      message: error.response?.data?.detail || 'Upload failed'
+      message: getApiErrorMessage(error)
     }
-    toast.error(`Upload failed: ${error.response?.data?.detail || error.message}`, {
-      duration: Infinity
-    })
+    toast.error(`Upload failed: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     uploading.value = false
   }
@@ -683,19 +693,18 @@ const confirmDelete = item => {
 }
 
 const executeDelete = async () => {
-  if (!deleteTarget.value) return
+  const target = deleteTarget.value
+  if (!target) return
 
   try {
-    await ingestionApi.deleteByIdentifier(selectedSource.value, deleteTarget.value.identifier)
-    toast.success('Successfully deleted', { duration: 5000 })
-    deleteDialog.value = false
+    await ingestionApi.deleteByIdentifier(selectedSource.value, target.identifier)
+    toast.success(`${target.identifier} deleted`, { duration: 5000 })
+    if (deleteTarget.value === target) deleteDialog.value = false
     await loadIdentifiers()
     await loadStatistics()
   } catch (error) {
     window.logService.error('Delete failed:', error)
-    toast.error(`Delete failed: ${error.response?.data?.detail || error.message}`, {
-      duration: Infinity
-    })
+    toast.error(`Delete failed: ${getApiErrorMessage(error)}`, { duration: Infinity })
   }
 }
 
@@ -705,18 +714,17 @@ const confirmSoftDelete = item => {
 }
 
 const executeSoftDelete = async () => {
-  if (!softDeleteTarget.value) return
+  const target = softDeleteTarget.value
+  if (!target) return
 
   try {
-    await ingestionApi.softDeleteUpload(selectedSource.value, softDeleteTarget.value.id)
+    await ingestionApi.softDeleteUpload(selectedSource.value, target.id)
     toast.success('Upload marked as deleted', { duration: 5000 })
-    softDeleteDialog.value = false
+    if (softDeleteTarget.value === target) softDeleteDialog.value = false
     await loadUploads()
   } catch (error) {
     window.logService.error('Soft delete failed:', error)
-    toast.error(`Soft delete failed: ${error.response?.data?.detail || error.message}`, {
-      duration: Infinity
-    })
+    toast.error(`Soft delete failed: ${getApiErrorMessage(error)}`, { duration: Infinity })
   }
 }
 
@@ -730,19 +738,19 @@ const formatFileSize = bytes => {
 
 const formatDate = iso => formatDateTime(iso) || 'N/A'
 
-// Watch for source change to reload data
-watch(selectedSource, () => {
+const loadActiveTab = () => {
   if (activeTab.value === 'history') loadUploads()
   if (activeTab.value === 'audit') loadAuditTrail()
   if (activeTab.value === 'manage') loadIdentifiers()
-})
+}
 
-// Watch for tab change to load data
-watch(activeTab, newTab => {
-  if (newTab === 'history') loadUploads()
-  if (newTab === 'audit') loadAuditTrail()
-  if (newTab === 'manage') loadIdentifiers()
+watch(selectedSource, () => {
+  resetUploads()
+  resetAuditTrail()
+  resetIdentifiers()
+  loadActiveTab()
 })
+watch(activeTab, loadActiveTab)
 
 // Lifecycle
 onMounted(() => {

@@ -11,6 +11,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { reviewsApi } from '@/api/reviews'
 import { useAuthStore } from './auth'
+import { useReviewDraftsStore } from './reviewDrafts'
 
 const CACHE_KEY = 'kgdb-reviews-cache'
 
@@ -66,6 +67,9 @@ function clearCache(): void {
 }
 
 export const useReviewsStore = defineStore('reviews', () => {
+  // AppHeader keeps this store alive on every page, so signing out anywhere clears the drafts
+  useReviewDraftsStore()
+
   const openCount = ref<number>(0)
   const openSymbols = ref<string[]>([])
   const batchNumber = ref<number | null>(null)

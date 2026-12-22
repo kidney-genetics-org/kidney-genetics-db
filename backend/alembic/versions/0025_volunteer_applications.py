@@ -47,5 +47,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    applications = (
+        op.get_bind().execute(sa.text("SELECT count(*) FROM volunteer_application")).scalar_one()
+    )
+    if applications:
+        raise RuntimeError(
+            f"cannot downgrade 0025: it would delete {applications} volunteer applications"
+        )
     op.drop_index("ix_volunteer_application_status_created", table_name="volunteer_application")
     op.drop_table("volunteer_application")

@@ -159,7 +159,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import {
   ChartScatter,
   CheckSquare,
@@ -180,6 +180,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { DataState, SourceLabel } from '@/components/shared'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { resolveCssColor, sourceDisplayName } from '@/utils/sources'
 import ChartSkeleton from './ChartSkeleton.vue'
 import { Separator } from '@/components/ui/separator'
@@ -207,7 +208,8 @@ const { isDark } = useAppTheme()
 const loading = ref(true) // until the first load settles, so nothing flashes "empty"
 const error = ref(null)
 const data = ref(null)
-const selectedIntersection = ref(null)
+// Shallow: UpSet.js and the click toggle compare the combination by identity
+const selectedIntersection = shallowRef(null)
 const upsetContainer = ref(null)
 // ?sources= in the URL; absent = all sources, 'none' = an explicitly empty selection
 const sourcesParam = useQueryList('sources')
@@ -279,7 +281,7 @@ const loadAvailableSources = async () => {
   } catch (err) {
     if (request !== sourcesSeq) return undefined
     // A failed source list must not leave a blank card
-    error.value = err.message || 'Failed to load the data sources'
+    error.value = getApiErrorMessage(err)
     window.logService.error('Error loading available sources:', err)
     return null
   }
@@ -287,6 +289,7 @@ const loadAvailableSources = async () => {
 
 // Load data
 const loadData = async (preloadedData = null) => {
+  selectedIntersection.value = null // it belongs to the data being replaced
   // Nothing selected: keep the last data so the source chips stay to re-add from
   if (selectedSources.value.length === 0) {
     loading.value = false
@@ -327,7 +330,7 @@ const loadData = async (preloadedData = null) => {
     renderUpSetPlot()
   } catch (err) {
     if (request !== loadSeq) return
-    error.value = err.message || 'Failed to load source overlap data'
+    error.value = getApiErrorMessage(err)
     window.logService.error('Error loading source overlaps:', err)
   } finally {
     if (request === loadSeq) loading.value = false

@@ -254,7 +254,9 @@ class GeneDiseaseAssociationEvent(Base):
         BigInteger, ForeignKey("gene_disease_associations.id"), nullable=False, index=True
     )
     action = Column(String(20), nullable=False)
-    user_id = Column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
+    # NULL: done by the system, not by a person; reason then says why
+    user_id = Column(BigInteger, ForeignKey("users.id"), nullable=True, index=True)
+    reason = Column(Text, nullable=True)
     at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     snapshot = Column(JSONB, nullable=False)
 

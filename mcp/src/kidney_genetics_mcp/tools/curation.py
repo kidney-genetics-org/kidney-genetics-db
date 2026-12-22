@@ -41,6 +41,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     async def list_curated_associations(
         gene_symbol: str | None = None,
         relationship_type: Literal["mendelian", "susceptibility"] | None = None,
+        offset: int = 0,
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
         """List published expert-reviewed gene-disease associations.
@@ -60,6 +61,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         Args:
             gene_symbol: Approved HGNC symbol to filter on (e.g. ``"PKD1"``).
             relationship_type: ``"mendelian"`` or ``"susceptibility"``.
+            offset: Number of matching records to skip. Defaults to ``0``; to get
+                the next ones, call the tool with the ``meta.next`` arguments.
             response_mode: ``"minimal"``, ``"compact"`` (default),
                 ``"standard"`` or ``"full"``.
 
@@ -72,6 +75,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 client,  # type: ignore[arg-type]
                 gene_symbol=gene_symbol,
                 relationship_type=relationship_type,
+                offset=offset,
                 response_mode=mode,
             ),
             data_class=dataclass.CURATED_ASSOCIATION,

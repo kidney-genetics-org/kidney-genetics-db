@@ -318,82 +318,75 @@ gene_scores = ReplaceableObject(
     name="gene_scores",
     object_type="MATERIALIZED VIEW",
     sqltext="""
-    WITH source_scores_per_gene AS (
+    -- combined_evidence_scores ranks every evidence row, so it is read once
+    WITH evidence_scores AS MATERIALIZED (
+        SELECT gene_id, source_name, normalized_score
+        FROM combined_evidence_scores
+    ), active_sources AS (
+        SELECT COUNT(DISTINCT source_name) AS total
+        FROM evidence_scores
+    ), source_scores_per_gene AS (
         SELECT g.id AS gene_id,
                g.approved_symbol,
                g.hgnc_id,
-               ces.source_name,
-               MAX(ces.normalized_score) AS source_score
+               es.source_name,
+               MAX(es.normalized_score) AS source_score
         FROM genes g
-        INNER JOIN combined_evidence_scores ces ON g.id = ces.gene_id
-        GROUP BY g.id, g.approved_symbol, g.hgnc_id, ces.source_name
+        INNER JOIN evidence_scores es ON g.id = es.gene_id
+        GROUP BY g.id, g.approved_symbol, g.hgnc_id, es.source_name
+    ), gene_totals AS (
+        SELECT gene_id,
+               approved_symbol,
+               hgnc_id,
+               COUNT(DISTINCT source_name) AS source_count,
+               SUM(source_score) AS raw_score,
+               -- Sum of scores divided by total possible sources, as percentage.
+               -- Global divisor on purpose: rewards breadth across sources (#333,
+               -- .planning/specs/2026-10-21-scoring-percentile-divisor.md)
+               SUM(source_score) / (SELECT total FROM active_sources) * 100 AS percentage_score,
+               jsonb_object_agg(source_name, ROUND(source_score::numeric, 4)) AS source_scores,
+               bool_or(source_name IN ('ClinGen', 'GenCC', 'PanelApp', 'DiagnosticPanels'))
+                   AS has_assertion
+        FROM source_scores_per_gene
+        GROUP BY gene_id, approved_symbol, hgnc_id
     )
     SELECT gene_id,
            approved_symbol,
            hgnc_id,
-           COUNT(DISTINCT source_name) AS source_count,
-           COUNT(DISTINCT source_name) AS evidence_count,  -- Alias for backward compatibility
-           SUM(source_score) AS raw_score,
-           -- Sum of scores divided by total possible sources, as percentage.
-           -- Global divisor on purpose: rewards breadth across sources (#333,
-           -- .planning/specs/2026-10-21-scoring-percentile-divisor.md)
-           SUM(source_score) /
-               (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-               * 100 AS percentage_score,
+           source_count,
+           source_count AS evidence_count,  -- Alias for backward compatibility
+           raw_score,
+           percentage_score,
            -- Source breakdown
-           jsonb_object_agg(source_name, ROUND(source_score::numeric, 4))
-               AS source_scores,
+           source_scores,
            -- Total active sources for reference
-           (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-               AS total_active_sources,
+           (SELECT total FROM active_sources) AS total_active_sources,
            -- Evidence tier classification. Established support and above need a
            -- gene-disease assertion source; count-only sources cap at preliminary (#450)
            CASE
-               WHEN NOT bool_or(source_name IN ('ClinGen', 'GenCC', 'PanelApp', 'DiagnosticPanels'))
-                   AND SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 >= 10
-                   THEN 'preliminary_evidence'
-               WHEN COUNT(DISTINCT source_name) >= 4 AND SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 >= 50
-                   THEN 'comprehensive_support'
-               WHEN COUNT(DISTINCT source_name) >= 3 AND SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 >= 35
-                   THEN 'multi_source_support'
-               WHEN COUNT(DISTINCT source_name) >= 2 AND SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 >= 20
-                   THEN 'established_support'
-               WHEN SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 >= 10
-                   THEN 'preliminary_evidence'
-               WHEN SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 > 0
-                   THEN 'minimal_evidence'
+               WHEN NOT has_assertion AND percentage_score >= 10 THEN 'preliminary_evidence'
+               WHEN source_count >= 4 AND percentage_score >= 50 THEN 'comprehensive_support'
+               WHEN source_count >= 3 AND percentage_score >= 35 THEN 'multi_source_support'
+               WHEN source_count >= 2 AND percentage_score >= 20 THEN 'established_support'
+               WHEN percentage_score >= 10 THEN 'preliminary_evidence'
+               WHEN percentage_score > 0 THEN 'minimal_evidence'
                ELSE 'no_evidence'
            END AS evidence_tier,
            -- Evidence group classification
            CASE
-               WHEN COUNT(DISTINCT source_name) >= 2
-                   AND bool_or(source_name IN ('ClinGen', 'GenCC', 'PanelApp', 'DiagnosticPanels'))
-                   AND SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 >= 20
+               WHEN source_count >= 2 AND has_assertion AND percentage_score >= 20
                    THEN 'well_supported'
-               WHEN SUM(source_score) /
-                   (SELECT COUNT(DISTINCT source_name) FROM combined_evidence_scores)
-                   * 100 > 0
-                   THEN 'emerging_evidence'
+               WHEN percentage_score > 0 THEN 'emerging_evidence'
                ELSE 'insufficient'
            END AS evidence_group
-    FROM source_scores_per_gene
-    GROUP BY gene_id, approved_symbol, hgnc_id
+    FROM gene_totals
     """,
     dependencies=["combined_evidence_scores"],
+    indexes=[
+        "CREATE UNIQUE INDEX idx_gene_scores_gene_id ON gene_scores (gene_id)",
+        "CREATE INDEX idx_gene_scores_percentage_score ON gene_scores (percentage_score)",
+        "CREATE INDEX idx_gene_scores_evidence_tier ON gene_scores (evidence_tier)",
+    ],
 )
 
 # STRING PPI percentiles view for global percentile calculation
@@ -468,85 +461,6 @@ gene_list_detailed = ReplaceableObject(
     dependencies=["gene_scores"],
 )
 
-admin_logs_filtered = ReplaceableObject(
-    name="admin_logs_filtered",
-    sqltext="""
-    SELECT
-        sl.id::bigint,
-        sl.timestamp::timestamptz,
-        sl.level::text,
-        sl.logger::text,
-        sl.message::text,
-        sl.request_id::text,
-        sl.user_id::bigint,
-        u.email::text AS user_email,
-        sl.ip_address::text,
-        sl.user_agent::text,
-        sl.path::text,
-        sl.method::text,
-        sl.status_code::integer,
-        sl.duration_ms::float8,
-        sl.error_type::text,
-        -- Extract additional fields from context JSONB
-        sl.context->>'action' AS action,
-        sl.context->>'endpoint' AS endpoint,
-        -- Add commonly used computed fields
-        CASE
-            WHEN sl.status_code < 400 THEN 'success'
-            WHEN sl.status_code < 500 THEN 'client_error'
-            ELSE 'server_error'
-        END::text AS status_category,
-        DATE(sl.timestamp) AS log_date,
-        EXTRACT(HOUR FROM sl.timestamp)::integer AS log_hour
-    FROM system_logs sl
-    LEFT JOIN users u ON sl.user_id = u.id
-    WHERE sl.path IS NOT NULL  -- Only API logs
-    """,
-    dependencies=[],
-)
-
-datasource_metadata_panelapp = ReplaceableObject(
-    name="datasource_metadata_panelapp",
-    sqltext="""
-    SELECT
-        ge.gene_id::bigint,
-        g.approved_symbol::text AS gene_symbol,
-        ge.evidence_data->>'source'::text AS source_region,
-        jsonb_array_length(COALESCE(ge.evidence_data->'panels', '[]'::jsonb))::integer
-            AS panel_count,
-        ge.evidence_data->'panels' AS panels,
-        COALESCE((ge.evidence_data->>'confidence_level')::float, 0.0)::float8 AS max_confidence,
-        ge.evidence_data->>'moi'::text AS mode_of_inheritance,
-        ge.created_at::timestamptz,
-        ge.updated_at::timestamptz
-    FROM gene_evidence ge
-    JOIN genes g ON g.id = ge.gene_id
-    WHERE ge.source_name = 'PanelApp'
-    """,
-    dependencies=[],
-)
-
-datasource_metadata_gencc = ReplaceableObject(
-    name="datasource_metadata_gencc",
-    sqltext="""
-    SELECT
-        ge.gene_id::bigint,
-        g.approved_symbol::text AS gene_symbol,
-        jsonb_array_length(
-            COALESCE(ge.evidence_data->'classifications', '[]'::jsonb))::integer
-            AS classification_count,
-        ge.evidence_data->'classifications' AS classifications,
-        ge.evidence_data->>'disease_id'::text AS disease_id,
-        ge.evidence_data->>'disease_title'::text AS disease_title,
-        ge.created_at::timestamptz,
-        ge.updated_at::timestamptz
-    FROM gene_evidence ge
-    JOIN genes g ON g.id = ge.gene_id
-    WHERE ge.source_name = 'GenCC'
-    """,
-    dependencies=[],
-)
-
 genes_current = ReplaceableObject(
     name="genes_current",
     sqltext="""
@@ -570,98 +484,6 @@ gene_hpo_classifications = ReplaceableObject(
             AS is_syndromic
     FROM genes g
     LEFT JOIN gene_annotations ga ON g.id = ga.gene_id AND ga.source = 'hpo'
-    """,
-    dependencies=[],
-)
-
-# Dashboard source distribution views
-source_distribution_hpo = ReplaceableObject(
-    name="source_distribution_hpo",
-    sqltext="""
-    SELECT
-        jsonb_array_length(evidence_data->'hpo_terms') as hpo_term_count,
-        COUNT(*) as gene_count
-    FROM gene_evidence
-    WHERE source_name = 'HPO'
-        AND evidence_data->'hpo_terms' IS NOT NULL
-    GROUP BY 1
-    ORDER BY 1 DESC
-    """,
-    dependencies=[],
-)
-
-source_distribution_gencc = ReplaceableObject(
-    name="source_distribution_gencc",
-    sqltext="""
-    SELECT
-        jsonb_array_elements_text(evidence_data->'classifications') as classification,
-        COUNT(DISTINCT gene_id) as gene_count
-    FROM gene_evidence
-    WHERE source_name = 'GenCC'
-        AND evidence_data->'classifications' IS NOT NULL
-    GROUP BY 1
-    ORDER BY 2 DESC
-    """,
-    dependencies=[],
-)
-
-source_distribution_clingen = ReplaceableObject(
-    name="source_distribution_clingen",
-    sqltext="""
-    SELECT
-        jsonb_array_elements_text(evidence_data->'classifications') as classification,
-        COUNT(DISTINCT gene_id) as gene_count
-    FROM gene_evidence
-    WHERE source_name = 'ClinGen'
-        AND evidence_data->'classifications' IS NOT NULL
-    GROUP BY 1
-    ORDER BY 2 DESC
-    """,
-    dependencies=[],
-)
-
-source_distribution_diagnosticpanels = ReplaceableObject(
-    name="source_distribution_diagnosticpanels",
-    sqltext="""
-    SELECT
-        jsonb_array_elements_text(evidence_data->'providers') as provider,
-        COUNT(DISTINCT gene_id) as gene_count
-    FROM gene_evidence
-    WHERE source_name = 'DiagnosticPanels'
-        AND evidence_data->'providers' IS NOT NULL
-    GROUP BY 1
-    ORDER BY 2 DESC
-    """,
-    dependencies=[],
-)
-
-source_distribution_panelapp = ReplaceableObject(
-    name="source_distribution_panelapp",
-    sqltext="""
-    SELECT
-        jsonb_array_elements_text(evidence_data->'evidence_levels') as evidence_level,
-        COUNT(DISTINCT gene_id) as gene_count
-    FROM gene_evidence
-    WHERE source_name = 'PanelApp'
-        AND evidence_data->'evidence_levels' IS NOT NULL
-    GROUP BY 1
-    ORDER BY 1 DESC
-    """,
-    dependencies=[],
-)
-
-source_distribution_pubtator = ReplaceableObject(
-    name="source_distribution_pubtator",
-    sqltext="""
-    SELECT
-        CAST(evidence_data->>'publication_count' AS INTEGER) as publication_count,
-        COUNT(DISTINCT gene_id) as gene_count
-    FROM gene_evidence
-    WHERE source_name = 'PubTator'
-        AND evidence_data->>'publication_count' IS NOT NULL
-    GROUP BY 1
-    ORDER BY 1 DESC
-    LIMIT 20
     """,
     dependencies=[],
 )
@@ -697,51 +519,93 @@ v_literature_publications = ReplaceableObject(
     dependencies=[],
 )
 
-# Initial views for base migration (001_modern_complete_schema.py)
-# IMPORTANT: Only include views that are NOT created by dedicated migrations
-INITIAL_VIEWS = [
-    # Core infrastructure views
+# Statistics and annotation-summary matviews (migration 0009)
+source_overlap_statistics = ReplaceableObject(
+    name="source_overlap_statistics",
+    object_type="MATERIALIZED VIEW",
+    sqltext="""
+    WITH source_totals AS (
+        SELECT source_name, COUNT(DISTINCT gene_id) AS total
+        FROM gene_evidence
+        GROUP BY source_name
+    )
+    SELECT
+        e1.source_name AS source1,
+        e2.source_name AS source2,
+        COUNT(DISTINCT e1.gene_id)::integer AS overlap_count,
+        st1.total::integer AS source1_total,
+        st2.total::integer AS source2_total,
+        ROUND(
+            COUNT(DISTINCT e1.gene_id)::numeric /
+            NULLIF(st1.total, 0) * 100,
+            2
+        )::float8 AS overlap_percentage
+    FROM gene_evidence e1
+    JOIN gene_evidence e2
+        ON e1.gene_id = e2.gene_id
+        AND e1.source_name < e2.source_name
+    JOIN source_totals st1 ON st1.source_name = e1.source_name
+    JOIN source_totals st2 ON st2.source_name = e2.source_name
+    GROUP BY e1.source_name, e2.source_name, st1.total, st2.total
+    """,
+    dependencies=[],
+    indexes=[
+        "CREATE UNIQUE INDEX idx_source_overlap_sources "
+        "ON source_overlap_statistics (source1, source2)",
+    ],
+)
+
+gene_annotations_summary = ReplaceableObject(
+    name="gene_annotations_summary",
+    object_type="MATERIALIZED VIEW",
+    sqltext="""
+    SELECT
+        g.id as gene_id,
+        g.approved_symbol,
+        g.hgnc_id,
+        ga_hgnc.annotations->>'ncbi_gene_id' as ncbi_gene_id,
+        ga_hgnc.annotations->>'ensembl_gene_id' as ensembl_gene_id,
+        ga_hgnc.annotations->>'mane_select' as mane_select_transcript,
+        (ga_gnomad.annotations->>'pLI')::float as pli,
+        (ga_gnomad.annotations->>'oe_lof')::float as oe_lof,
+        (ga_gnomad.annotations->>'oe_lof_upper')::float as oe_lof_upper,
+        (ga_gnomad.annotations->>'oe_lof_lower')::float as oe_lof_lower,
+        (ga_gnomad.annotations->>'lof_z')::float as lof_z,
+        (ga_gnomad.annotations->>'mis_z')::float as mis_z,
+        (ga_gnomad.annotations->>'syn_z')::float as syn_z,
+        (ga_gnomad.annotations->>'oe_mis')::float as oe_mis,
+        (ga_gnomad.annotations->>'oe_syn')::float as oe_syn
+    FROM genes g
+    LEFT JOIN gene_annotations ga_hgnc ON g.id = ga_hgnc.gene_id AND ga_hgnc.source = 'hgnc'
+    LEFT JOIN gene_annotations ga_gnomad ON g.id = ga_gnomad.gene_id AND ga_gnomad.source = 'gnomad'
+    """,
+    dependencies=[],
+    indexes=[
+        "CREATE UNIQUE INDEX idx_gene_annotations_summary_gene_id "
+        "ON gene_annotations_summary (gene_id)",
+    ],
+)
+
+# Every view and materialized view at head. tests/test_schema_drift.py compares them with
+# a migrated database, so a change here needs a migration (and the other way round).
+ALL_VIEWS = [
     cache_stats,
     evidence_source_counts,
     evidence_classification_weights,
     string_ppi_percentiles,
-    admin_logs_filtered,
-    datasource_metadata_panelapp,
-    datasource_metadata_gencc,
-    # Hybrid source management views (managed by view system, not dedicated migration)
+    # Hybrid source management
     v_diagnostic_panel_providers,
     v_literature_publications,
-    # Scoring pipeline views (Tier 2-5)
+    # Scoring pipeline
     evidence_count_percentiles,
     evidence_normalized_scores,
     combined_evidence_scores,
-    evidence_summary_view,
     gene_scores,
-    gene_list_detailed,
-]
-
-# Dashboard source distribution views
-# Created by migration: 8f42e6080805_add_dashboard_source_distribution_views.py
-DASHBOARD_VIEWS = [
-    source_distribution_hpo,
-    source_distribution_gencc,
-    source_distribution_clingen,
-    source_distribution_diagnosticpanels,
-    source_distribution_panelapp,
-    source_distribution_pubtator,
-]
-
-# HPO classification view
-# Created by migration: d2f24d1ed798_add_gene_hpo_classifications_view_for_.py
-HPO_CLASSIFICATION_VIEWS = [
+    source_overlap_statistics,
+    gene_annotations_summary,
     gene_hpo_classifications,
-]
-
-# Views that depend on temporal versioning columns (valid_to)
-# Created by migration: f5ee05ff38aa_add_genes_current_view.py
-TEMPORAL_VIEWS = [
+    # Not read by the app; flat views for ad hoc SQL
+    evidence_summary_view,
+    gene_list_detailed,
     genes_current,
 ]
-
-# List of all views in dependency order (for runtime use after all migrations)
-ALL_VIEWS = INITIAL_VIEWS + DASHBOARD_VIEWS + HPO_CLASSIFICATION_VIEWS + TEMPORAL_VIEWS

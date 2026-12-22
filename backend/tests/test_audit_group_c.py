@@ -58,10 +58,8 @@ async def test_mpo_bulk_zygosity_escapes_xml_symbols() -> None:
 async def test_mpo_single_zygosity_uses_rate_limit_and_shared_client() -> None:
     src = MPOMGIAnnotationSource(Mock())
     resp = MagicMock(status_code=200)
-    resp.json.return_value = {
-        "results": [["MGI:1", "Pkd1", "B6", "hm", "MP:0000519", "hydroureter"]]
-    }
-    client = AsyncMock(get=AsyncMock(return_value=resp))
+    resp.json.return_value = {"results": [["Pkd1", "hm", "MP:0000519", "hydroureter"]]}
+    client = AsyncMock(post=AsyncMock(return_value=resp))
     rate_limit = AsyncMock()
     base_res = {"mouse_orthologs": ["Pkd1"], "has_kidney_phenotype": True}
 
@@ -75,7 +73,7 @@ async def test_mpo_single_zygosity_uses_rate_limit_and_shared_client() -> None:
     assert result is not None
     assert result["has_kidney_phenotype"] is True
     rate_limit.assert_awaited_once()
-    client.get.assert_awaited_once()
+    client.post.assert_awaited_once()
 
 
 # ── 4. core/hpo/annotations.py: fail closed on non-404 errors ────────────
@@ -326,15 +324,18 @@ async def test_percentile_service_force_skips_cache_and_allowlist_blocks_unknown
     assert not hasattr(svc, "_percentile_executor")
     await svc.cleanup()  # no-op
 
-    # Unsupported source rejected by allowlist without executing SQL
-    assert svc._calculate_sync("evil; DROP TABLE genes;--", "score") == {}
-    session.execute.assert_not_called()
+    session_local = MagicMock()
+    session_local.return_value.__enter__.return_value = session
+    with patch("app.core.percentile_service.SessionLocal", session_local):
+        # Unsupported source rejected by allowlist without executing SQL
+        assert svc._calculate_sync("evil; DROP TABLE genes;--", "score") == {}
+        session.execute.assert_not_called()
 
-    # force=True skips cache read and calculates from DB
-    res = await svc.calculate_global_percentiles("string_ppi", "ppi_score", force=True)
+        # force=True skips cache read and calculates from DB
+        res = await svc.calculate_global_percentiles("string_ppi", "ppi_score", force=True)
     assert res == {1: 0.25, 2: 0.75}
     cache.get.assert_not_awaited()
-    session.execute.assert_called_once()
+    assert session.execute.call_count == 2  # statement timeout, query
 
 
 # ── 9. kidney_assertions, clingen, pipeline_orchestrator ─────────────────

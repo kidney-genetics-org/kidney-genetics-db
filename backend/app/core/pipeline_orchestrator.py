@@ -56,6 +56,7 @@ class PipelineOrchestrator:
         self._completed_sources: set[str] = set()
         self._failed_sources: set[str] = set()
         self._pipeline_lock = asyncio.Lock()
+        self._annotation_task: asyncio.Task[None] | None = None
 
     @property
     def current_stage(self) -> PipelineStage:
@@ -137,15 +138,32 @@ class PipelineOrchestrator:
                     failed=len(self._failed_sources),
                 )
             else:
+                # Failed sources run again below, so they are not done yet
+                self._failed_sources.clear()
                 self._current_stage = PipelineStage.EVIDENCE
 
         if skip_evidence:
-            asyncio.create_task(self._seed_and_annotate())
+            self._start_annotations()
         else:
             # Seed DiagnosticPanels/Literature before Stage 1 so panel genes exist for ClinGen/GenCC
             await self._ensure_initial_seeding()
             logger.sync_info("Pipeline started — Stage 1: Evidence collection")
             await self.task_manager.start_auto_updates()
+
+    def _start_annotations(self) -> None:
+        """Run seeding + annotations in the background; kept referenced for shutdown()."""
+        self._annotation_task = asyncio.create_task(self._seed_and_annotate())
+
+    async def shutdown(self, timeout: float) -> None:
+        """Cancel the background annotation stage and wait up to ``timeout`` seconds for its end."""
+        if self._annotation_task and not self._annotation_task.done():
+            self._annotation_task.cancel()
+            await asyncio.wait([self._annotation_task], timeout=timeout)
+
+    def on_source_started(self, source_name: str) -> None:
+        """Forget an earlier result of a source that runs again (e.g. an admin's retry)."""
+        self._completed_sources.discard(source_name)
+        self._failed_sources.discard(source_name)
 
     async def on_source_completed(self, source_name: str, success: bool = True) -> None:
         """
@@ -153,7 +171,10 @@ class PipelineOrchestrator:
 
         Automatically triggers annotations when all evidence sources are done.
         """
-        if self._current_stage != PipelineStage.EVIDENCE:
+        if (
+            self._current_stage != PipelineStage.EVIDENCE
+            or source_name not in self.EVIDENCE_SOURCES
+        ):
             return
 
         if success:
@@ -206,7 +227,7 @@ class PipelineOrchestrator:
         )
 
         # Run seeding (DiagnosticPanels/Literature) + annotations in background
-        asyncio.create_task(self._seed_and_annotate())
+        self._start_annotations()
 
     async def _ensure_initial_seeding(self) -> None:
         """Seed static evidence (DiagnosticPanels/Literature) when needed."""
