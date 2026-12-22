@@ -95,6 +95,12 @@ describe('reviewDrafts store', () => {
     expect(openPage(9).drafts.reviewDraft(1)).not.toBeNull()
   })
 
+  it('keeps drafts written after a sign-out whose clock was ahead', () => {
+    window.localStorage.setItem('kgdb-signed-out', String(Date.now() + 3_600_000))
+    openPageWithDraft()
+    expect(openPage(9).drafts.reviewDraft(1)?.comment).toBe('Half an hour of work')
+  })
+
   it('removes the drafts of another user who signs in', () => {
     const { auth, drafts } = openPageWithDraft()
     auth.user = null

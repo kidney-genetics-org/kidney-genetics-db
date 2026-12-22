@@ -104,6 +104,8 @@ function removeStorage(): void {
   }
 }
 
+const signedOutAt = (): number => Number(window.localStorage.getItem(SIGNED_OUT_KEY)) || 0
+
 /** What this tab stored, unless someone signed out since it was written (e.g. in another tab) */
 function readStorage(): (DraftSnapshot & { userId: number }) | null {
   if (typeof window === 'undefined') return null
@@ -111,12 +113,11 @@ function readStorage(): (DraftSnapshot & { userId: number }) | null {
     const raw = window.sessionStorage.getItem(STORAGE_KEY)
     if (raw === null) return null
     const stored: unknown = JSON.parse(raw)
-    const signedOutAt = Number(window.localStorage.getItem(SIGNED_OUT_KEY) ?? 0)
     if (
       isRecord(stored) &&
       typeof stored.userId === 'number' &&
       typeof stored.savedAt === 'number' &&
-      stored.savedAt > signedOutAt
+      stored.savedAt > signedOutAt()
     ) {
       return {
         userId: stored.userId,
@@ -139,7 +140,9 @@ function writeStorage(snapshot: DraftSnapshot): void {
     return
   }
   try {
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...snapshot, savedAt: Date.now() }))
+    // Always after the last sign-out, even if the clock has been set back since
+    const savedAt = Math.max(Date.now(), signedOutAt() + 1)
+    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...snapshot, savedAt }))
   } catch {
     // Private mode or quota: the drafts still live in memory
   }
