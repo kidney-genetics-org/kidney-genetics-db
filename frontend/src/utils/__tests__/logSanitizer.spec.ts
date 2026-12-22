@@ -71,9 +71,9 @@ describe('very long text', () => {
     ['no match', 'eyJ-x@'.repeat(20_000)],
     ['phone-like digits', '012 345 '.repeat(15_000)]
   ])('is cut before it is matched (%s)', (_, text) => {
-    const started = performance.now()
+    const started = Date.now()
     expect(clean(text).length).toBeLessThanOrEqual(20_000)
-    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(Date.now() - started).toBeLessThan(2_000)
   })
 
   it('leaves no half email at the cut', () => {
