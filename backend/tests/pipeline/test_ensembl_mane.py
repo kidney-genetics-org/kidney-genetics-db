@@ -86,6 +86,7 @@ def _create_mane_file(tmp_path: Path, content: str | None = None) -> Path:
 def _make_source() -> EnsemblAnnotationSource:
     """Create an EnsemblAnnotationSource without __init__ (no DB needed)."""
     src = EnsemblAnnotationSource.__new__(EnsemblAnnotationSource)
+    src.session = MagicMock()  # no HGNC annotations stored: symbol lookup
     src._bulk_data = None
     src._mane_data = None
     return src

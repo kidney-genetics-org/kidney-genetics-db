@@ -823,6 +823,7 @@ class HPOAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Error fetching HPO annotation for {gene.approved_symbol}: {str(e)}")
+            self._mark_failed(gene)
             return None
 
     async def _fetch_via_api(self, gene: Gene) -> dict[str, Any] | None:
@@ -848,7 +849,8 @@ class HPOAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
                 }
 
             annotations = await self.get_gene_annotations(ncbi_gene_id)
-            if annotations is None:
+            if annotations is None:  # an error; "no annotations" is an empty dict of lists
+                self._mark_failed(gene)
                 return None
 
             phenotypes = annotations.get("phenotypes", [])
@@ -876,6 +878,7 @@ class HPOAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Error fetching HPO annotation for {gene.approved_symbol}: {str(e)}")
+            self._mark_failed(gene)
             return None
 
     async def fetch_batch(self, genes: list[Gene]) -> dict[int, dict[str, Any]]:
@@ -974,33 +977,3 @@ class HPOAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
             func.jsonb_typeof(group) == "object",
             method.astext.is_distinct_from(CLINICAL_GROUP_METHOD),
         )
-
-    def validate_annotation(self, annotation_data: dict[str, Any]) -> bool:
-        """Validate that annotation data has required fields"""
-        required_fields = [
-            "gene_symbol",
-            "ncbi_gene_id",
-            "has_hpo_data",
-            "phenotypes",
-            "phenotype_count",
-            "diseases",
-            "disease_count",
-            "kidney_phenotypes",
-            "kidney_phenotype_count",
-            "has_kidney_phenotype",
-        ]
-        return all(field in annotation_data for field in required_fields)
-
-    def get_summary_fields(self) -> dict[str, str]:
-        """
-        Get fields to include in materialized view.
-        Returns mapping of JSONB paths to column names.
-        """
-        return {
-            "hpo_ncbi_gene_id": "annotations->>'ncbi_gene_id'",
-            "has_hpo_phenotypes": "(annotations->>'has_hpo_data')::BOOLEAN",
-            "hpo_phenotype_count": "(annotations->>'phenotype_count')::INTEGER",
-            "hpo_disease_count": "(annotations->>'disease_count')::INTEGER",
-            "has_kidney_phenotype": "(annotations->>'has_kidney_phenotype')::BOOLEAN",
-            "kidney_phenotype_count": "(annotations->>'kidney_phenotype_count')::INTEGER",
-        }

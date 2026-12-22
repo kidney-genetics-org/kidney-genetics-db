@@ -36,21 +36,9 @@ async def update_percentiles_for_source(db: Session, source: str) -> dict:
         if source == "string_ppi":
             # Use dedicated method for STRING
             string_source = StringPPIAnnotationSource(db)
-            await string_source.recalculate_global_percentiles()
+            result["gene_count"] = await string_source.recalculate_global_percentiles()
             result["status"] = "success"
             result["message"] = "STRING PPI percentiles updated successfully"
-
-        elif source in ["gnomad", "gtex"]:
-            # Generic percentile calculation for other sources
-            service = PercentileService(db)
-            percentiles = await service.calculate_global_percentiles(
-                source,
-                "score",
-                force=True,  # Force recalculation for background task
-            )
-            result["status"] = "success"
-            result["gene_count"] = len(percentiles)
-            result["message"] = f"Updated {len(percentiles)} percentiles for {source}"
 
         else:
             result["status"] = "error"
@@ -70,54 +58,6 @@ async def update_percentiles_for_source(db: Session, source: str) -> dict:
         result["message"] = error_msg
 
     return result
-
-
-async def update_all_percentiles(db: Session) -> dict[str, int | list[dict[str, str | int]]]:
-    """
-    Update percentiles for all supported sources.
-
-    This is useful for maintenance or after bulk updates.
-
-    Args:
-        db: Database session
-
-    Returns:
-        Summary of all updates
-    """
-    sources = ["string_ppi"]  # Add more as needed
-
-    total_sources = len(sources)
-    successful = 0
-    failed = 0
-    results: list[dict[str, str | int]] = []
-
-    for source in sources:
-        try:
-            result = await update_percentiles_for_source(db, source)
-            results.append(result)
-
-            if result["status"] == "success":
-                successful += 1
-            else:
-                failed += 1
-
-        except Exception as e:
-            await logger.error(f"Unexpected error updating {source}: {e}")
-            failed += 1
-            results.append({"source": source, "status": "error", "message": str(e)})
-
-    await logger.info(
-        "Bulk percentile update completed",
-        successful=successful,
-        failed=failed,
-    )
-
-    return {
-        "total_sources": total_sources,
-        "successful": successful,
-        "failed": failed,
-        "results": results,
-    }
 
 
 async def validate_percentiles(db: Session, source: str) -> dict:
