@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import require_admin, require_any_role, require_reviewer
+from app.core.dependencies import require_admin, require_any_role
 from app.core.email import email_enabled
 from app.core.exceptions import GeneNotFoundError
 from app.models.user import User
@@ -18,10 +18,13 @@ from app.schemas.expert_review import (
     InviteReviewerRequest,
     InviteReviewerResponse,
     MyQueueResponse,
+    OpenAssignmentItem,
     OpenCountResponse,
     ProvisionGeneCuratorRequest,
     ProvisionGeneCuratorResponse,
     PullBatchRequest,
+    ReleaseAssignmentRequest,
+    ReleaseAssignmentResponse,
     ReviewCommentCreateRequest,
     ReviewCommentResponse,
     ReviewCommentUpdateRequest,
@@ -38,6 +41,9 @@ from app.services import (
 
 router = APIRouter()
 admin_router = APIRouter()
+
+# The same set the service assigns to, so nobody is given a gene they may not review
+require_reviewer = require_any_role(*expert_review_service.REVIEWER_ROLES)
 
 
 @router.get("/my-queue", response_model=MyQueueResponse)
@@ -171,6 +177,28 @@ def assign_genes(
 ) -> BatchAssignResponse:
     """Admin: assign an explicit list of unassigned AI-pending genes to a reviewer."""
     return expert_review_service.admin_assign_genes(db, body, admin)
+
+
+@admin_router.get("/assignments", response_model=list[OpenAssignmentItem])
+def list_open_assignments(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> list[OpenAssignmentItem]:
+    """Admin: every open assignment, the longest-due first."""
+    return expert_review_service.list_open_assignments(db)
+
+
+@admin_router.post("/assignments/{assignment_id}/release", response_model=ReleaseAssignmentResponse)
+def release_assignment(
+    assignment_id: int,
+    body: ReleaseAssignmentRequest | None = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> ReleaseAssignmentResponse:
+    """Admin: return an assigned gene to the pool, or reassign it to another reviewer."""
+    return expert_review_service.admin_release_assignment(
+        db, assignment_id, body or ReleaseAssignmentRequest(), admin
+    )
 
 
 @admin_router.get("/federation-status", response_model=FederationStatusResponse)
