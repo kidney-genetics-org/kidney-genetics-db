@@ -7,7 +7,8 @@ Supports HPO, GO, and KEGG enrichment using Fisher's exact test and GSEApy.
 CRITICAL DESIGN PATTERNS:
 - Thread-safe: Session passed per-call
 - Timeout protection: GSEApy calls have 120s timeout
-- Rate limiting: 2s minimum interval between Enrichr API calls
+- Rate limiting: 2s minimum interval between Enrichr API calls; excess requests get a 429
+- No DB connection is held while waiting for Enrichr or an ontology download
 - Reuses: HPO infrastructure, singleton thread pool
 """
 
@@ -16,19 +17,23 @@ import functools
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, cast
 
 import numpy as np
 import pandas as pd
-from scipy.stats import fisher_exact
+from scipy.stats import hypergeom
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from statsmodels.stats.multitest import fdrcorrection
+from urllib3.util.retry import Retry
+from urllib3.util.timeout import Timeout
 
 from app.core.cache_service import get_cache_service
 from app.core.database import get_thread_pool_executor
 from app.core.datasource_config import get_config, get_source_parameter
+from app.core.exceptions import RateLimitExceededError
 from app.core.hpo.terms import HPOTerms
 from app.core.logging import get_logger
 from app.models.gene import Gene
@@ -43,6 +48,7 @@ logger = get_logger(__name__)
 # Cleared with the network_analysis namespace after every successful source update
 HPO_TERM_GENES_CACHE_KEY = "hpo_kidney_term_genes:true_path"
 TERM_NAME_CONCURRENCY = 10
+ENRICHR_RETRY_AFTER_SECONDS = 30
 
 # Lazy import of gseapy (not always needed)
 try:
@@ -64,12 +70,66 @@ def split_enrichr_term(term: str) -> tuple[str, str]:
     return (match["id"], match["name"]) if match else (term, term)
 
 
+def fisher_greater(tables: list[tuple[int, int, int, int]]) -> list[float]:
+    """p-values of scipy.stats.fisher_exact([[a, b], [c, d]], alternative="greater") per table.
+
+    Same formula on arrays, P(at most b cluster genes lack the term); one call per term took
+    about 9x longer.
+    """
+    if not tables:
+        return []
+    a, b, c, d = np.array(tables, dtype=np.int64).T
+    return [float(p) for p in hypergeom.cdf(b, a + b + c + d, a + b, b + d)]
+
+
 class EnrichrError(RuntimeError):
     """Raised when the upstream Enrichr API fails."""
 
 
 class EnrichrTimeoutError(EnrichrError, TimeoutError):
     """Raised when the upstream Enrichr API times out."""
+
+
+class _DeadlineTimeout(Timeout):
+    """(connect, read) timeout, cut to the time left; urllib3 clones it for every attempt."""
+
+    def __init__(self, deadline: float, connect: float, read: float) -> None:
+        super().__init__(connect=connect, read=read)
+        self.deadline = deadline
+        self.limits = (connect, read)
+
+    def clone(self) -> Timeout:
+        remaining = max(self.deadline - time.monotonic(), 0.001)
+        connect, read = self.limits
+        return Timeout(connect=min(connect, remaining), read=min(read, remaining))
+
+
+class _DeadlineRetry(Retry):
+    """gseapy.utils.retry's policy, but never retrying (or waiting) past the caller's deadline."""
+
+    deadline: float = float("inf")
+
+    @classmethod
+    def until(cls, deadline: float) -> "_DeadlineRetry":
+        retry = cls(
+            total=5,
+            backoff_factor=1,
+            status_forcelist=[500, 502, 503, 504],
+            allowed_methods=None,
+            respect_retry_after_header=False,
+        )
+        retry.deadline = deadline
+        return retry
+
+    def new(self, **kw: Any) -> "_DeadlineRetry":
+        retry = super().new(**kw)
+        retry.deadline = self.deadline
+        return retry
+
+    def increment(self, *args: Any, **kwargs: Any) -> "_DeadlineRetry":
+        if time.monotonic() >= self.deadline:
+            raise EnrichrTimeoutError("Enrichr did not answer in time")
+        return super().increment(*args, **kwargs)
 
 
 class EnrichmentService:
@@ -105,6 +165,11 @@ class EnrichmentService:
             max_workers=go_config.get("max_concurrent_requests", 1),
             thread_name_prefix="enrichr",
         )
+        # Unfinished Enrichr calls -> deadline; a call whose request timed out stays until its
+        # thread really ends
+        self._enrichr_jobs: dict[Future[Any], float] = {}
+        # Running plus waiting: more would only time out in the queue (a call takes ~5-10 s)
+        self._enrichr_max_pending: int = go_config.get("max_pending_requests", 5)
         # Rate limiting for GSEApy/Enrichr API (prevents IP blocking)
         self._last_enrichr_call: float = 0.0
         self._enrichr_min_interval: float = go_config.get("min_request_interval", 2.0)
@@ -148,7 +213,7 @@ class EnrichmentService:
                 ...
             ]
         """
-        id_to_symbol = self._gene_symbols(cluster_genes, session)
+        id_to_symbol = await run_in_threadpool(self._gene_symbols, cluster_genes, session)
         if not id_to_symbol:
             await logger.warning("No valid genes found in cluster")
             return [], sorted(set(cluster_genes))
@@ -190,7 +255,9 @@ class EnrichmentService:
         Returns (results per community in submitted order, pooled test count,
         excluded gene IDs per community; universe as in enrich_hpo_terms).
         """
-        id_to_symbol = self._gene_symbols([g for c in communities for g in c], session)
+        id_to_symbol = await run_in_threadpool(
+            self._gene_symbols, [g for c in communities for g in c], session
+        )
         per_community, excluded = await self._run_hpo_tests(
             communities, id_to_symbol, session, background_genes
         )
@@ -205,7 +272,11 @@ class EnrichmentService:
     @staticmethod
     def _gene_symbols(gene_ids: list[int], session: Session) -> dict[int, str]:
         rows = session.query(Gene.id, Gene.approved_symbol).filter(Gene.id.in_(gene_ids)).all()
-        return {row.id: row.approved_symbol for row in rows}
+        symbols = {row.id: row.approved_symbol for row in rows}
+        # Read-only: ending the transaction returns the connection to the pool, because what
+        # follows waits on external services (an idle transaction is killed after 30 s)
+        session.commit()
+        return symbols
 
     async def _run_hpo_tests(
         self,
@@ -228,7 +299,8 @@ class EnrichmentService:
 
         universe: set[str] = set().union(*hpo_term_to_genes.values())
         if background_genes is not None:
-            universe &= set(self._gene_symbols(background_genes, session).values())
+            background = await run_in_threadpool(self._gene_symbols, background_genes, session)
+            universe &= set(background.values())
         term_to_genes = {
             t: in_universe
             for t, g in hpo_term_to_genes.items()
@@ -263,7 +335,8 @@ class EnrichmentService:
         cluster_symbols: set[str], hpo_term_to_genes: dict[str, set], total_background: int
     ) -> list[dict[str, Any]]:
         """One-sided Fisher's exact test per HPO term with any cluster overlap (raw p only)."""
-        results = []
+        results: list[dict[str, Any]] = []
+        tables: list[tuple[int, int, int, int]] = []
 
         for term_id, term_genes in hpo_term_to_genes.items():
             # Contingency table for Fisher's exact test
@@ -273,7 +346,8 @@ class EnrichmentService:
             # c = background genes with term (excluding cluster)
             # d = background genes without term (excluding cluster)
 
-            a = len(cluster_symbols & term_genes)  # Intersection
+            overlap = cluster_symbols & term_genes
+            a = len(overlap)
             b = len(cluster_symbols) - a
             c = len(term_genes) - a
             d = total_background - len(cluster_symbols) - c
@@ -283,28 +357,30 @@ class EnrichmentService:
             if min(b, c, d) < 0:  # cluster or term not within the universe (#289)
                 raise ValueError(f"Invalid contingency table for {term_id}: {[[a, b], [c, d]]}")
 
-            # Fisher's exact test (one-tailed, testing for over-representation)
-            odds_ratio, p_value = fisher_exact([[a, b], [c, d]], alternative="greater")
-
-            # Cap infinite / sanitize NaN odds ratios for JSON serialization
-            # Infinity occurs with perfect enrichment (all cluster genes have term)
-            if np.isnan(odds_ratio):
+            # Sample odds ratio, finite for JSON serialization
+            if c + d == 0 or b + d == 0:  # cluster or term is the whole universe: undefined
                 odds_ratio = 0.0
-            elif np.isinf(odds_ratio):
+            elif b == 0 or c == 0:  # infinite, e.g. all cluster genes have the term
                 odds_ratio = 1000.0
+            else:
+                odds_ratio = a * d / (b * c)
 
+            tables.append((a, b, c, d))
             results.append(
                 {
                     "term_id": term_id,
                     "term_name": None,  # Will be filled later
-                    "p_value": float(p_value),
+                    "p_value": None,  # Set below for all terms at once
                     "gene_count": a,
                     "cluster_size": len(cluster_symbols),
                     "background_count": len(term_genes),
-                    "genes": sorted(cluster_symbols & term_genes),
-                    "odds_ratio": float(odds_ratio),
+                    "genes": sorted(overlap),
+                    "odds_ratio": odds_ratio,
                 }
             )
+
+        for result, p_value in zip(results, fisher_greater(tables), strict=True):
+            result["p_value"] = p_value
 
         return results
 
@@ -347,6 +423,15 @@ class EnrichmentService:
         kept.sort(key=lambda x: cast(float, x["fdr"]))
         return kept
 
+    def _refuse_if_enrichr_busy(self) -> None:
+        """429 instead of queueing behind calls that would not finish in time. An overdue call is
+        one whose own request already timed out while its thread still occupies the worker."""
+        now = time.monotonic()
+        deadlines = list(self._enrichr_jobs.values())
+        if len(deadlines) >= self._enrichr_max_pending or any(d <= now for d in deadlines):
+            logger.sync_warning("Enrichr busy, request refused", pending=len(deadlines))
+            raise RateLimitExceededError("Enrichr", retry_after=ENRICHR_RETRY_AFTER_SECONDS)
+
     async def enrich_go_terms(
         self,
         cluster_genes: list[int],
@@ -371,18 +456,27 @@ class EnrichmentService:
 
         Returns:
             Same format as enrich_hpo_terms
+
+        Raises:
+            EnrichrError, EnrichrTimeoutError: Enrichr failed or did not answer in time
+            RateLimitExceededError: too many calls are already running or waiting
         """
         if not GSEAPY_AVAILABLE:
             await logger.error("GSEApy not installed - cannot perform GO enrichment")
             raise EnrichrError("GSEApy is not installed - GO enrichment unavailable")
 
+        self._refuse_if_enrichr_busy()
+
         # Get gene symbols
-        genes = session.query(Gene).filter(Gene.id.in_(cluster_genes)).all()
-        gene_symbols = [g.approved_symbol for g in genes]
+        symbols = await run_in_threadpool(self._gene_symbols, cluster_genes, session)
+        gene_symbols = list(symbols.values())
 
         background: list[str] | None = None
         if background_genes is not None:
-            background_set = set(self._gene_symbols(background_genes, session).values())
+            background_symbols = await run_in_threadpool(
+                self._gene_symbols, background_genes, session
+            )
+            background_set = set(background_symbols.values())
             background = sorted(background_set)
             gene_symbols = [s for s in gene_symbols if s in background_set]
 
@@ -391,20 +485,22 @@ class EnrichmentService:
             return []
 
         # Run GSEApy with timeout and rate limiting
-        loop = asyncio.get_running_loop()
+        self._refuse_if_enrichr_busy()  # again: others may have queued during the queries
+        deadline = time.monotonic() + timeout_seconds
+        job = self._enrichr_executor.submit(
+            self._run_gseapy_enrichr_safe,
+            gene_symbols,
+            gene_set,
+            background,
+            timeout_seconds,
+            deadline,
+        )
+        self._enrichr_jobs[job] = deadline
+        job.add_done_callback(lambda done: self._enrichr_jobs.pop(done, None))
 
         try:
-            enr_result = await asyncio.wait_for(
-                loop.run_in_executor(
-                    self._enrichr_executor,
-                    self._run_gseapy_enrichr_safe,
-                    gene_symbols,
-                    gene_set,
-                    background,
-                    timeout_seconds,
-                ),
-                timeout=timeout_seconds,
-            )
+            # On timeout this cancels a call that is still queued; a running one cannot be
+            enr_result = await asyncio.wait_for(asyncio.wrap_future(job), timeout=timeout_seconds)
 
             if enr_result is None:
                 await logger.warning("GSEApy enrichment returned None (API failure)")
@@ -486,13 +582,20 @@ class EnrichmentService:
         gene_set: str,
         background: list[str] | None = None,
         timeout_seconds: float = 120,
+        deadline: float | None = None,
     ) -> Any:
         """
         Synchronous GSEApy call with rate limiting (runs in thread pool).
 
         Rate limits API calls to prevent Enrichr IP blocking.
         CRITICAL: Enrichr blocks concurrent requests from same IP.
+
+        ``deadline`` (time.monotonic) is when the waiting request gives up; no HTTP call or
+        retry starts after it, so an abandoned call frees the only worker soon.
         """
+        if deadline is None:
+            deadline = time.monotonic() + timeout_seconds
+
         # Rate limiting: Wait if called too recently
         with self._enrichr_lock:
             now = time.time()
@@ -521,15 +624,31 @@ class EnrichmentService:
             # ponytail: gseapy 1.3.1 has no timeout option, so bound each HTTP call on its
             # private requests session; revisit if gseapy exposes a timeout or renames _session
             result._session.request = functools.partial(
-                result._session.request, timeout=(10, timeout_seconds)
+                self._request_until,
+                deadline,
+                result._session.request,
+                timeout=(10, timeout_seconds),
             )
+            for adapter in result._session.adapters.values():
+                adapter.max_retries = _DeadlineRetry.until(deadline)
             result.set_organism()
             result.run()
             return result
 
         except Exception as e:
             logger.sync_error(f"GSEApy API error: {e}")
+            if time.monotonic() >= deadline:
+                raise EnrichrTimeoutError("Enrichr did not answer in time") from e
             raise EnrichrError(f"Enrichr API error: {e}") from e
+
+    @staticmethod
+    def _request_until(
+        deadline: float, request: Any, *args: Any, timeout: tuple[float, float], **kwargs: Any
+    ) -> Any:
+        """``request`` whose attempts, retries included, all end by the deadline."""
+        if time.monotonic() >= deadline:
+            raise EnrichrTimeoutError("Enrichr did not answer in time")
+        return request(*args, timeout=_DeadlineTimeout(deadline, *timeout), **kwargs)
 
     async def _kidney_ontology(self) -> tuple[ClinicalGroupClassifier, frozenset[str]]:
         """Pinned HPO is_a graph and the configured kidney subtree (loaded once)."""
@@ -545,6 +664,32 @@ class EnrichmentService:
                 kidney = frozenset().union(*(ontology.descendants(t) for t in roots))
                 self._ontology = (ontology, kidney)
             return self._ontology
+
+    @staticmethod
+    def _load_direct_hpo_annotations(session: Session) -> dict[str, set[str]]:
+        result = session.execute(
+            text("""
+            WITH hpo_genes AS (
+                SELECT
+                    g.approved_symbol,
+                    jsonb_array_elements(ga.annotations->'kidney_phenotypes') AS phenotype
+                FROM gene_annotations ga
+                JOIN genes g ON ga.gene_id = g.id
+                WHERE ga.source = 'hpo'
+                  AND ga.annotations ? 'kidney_phenotypes'
+                  AND jsonb_typeof(ga.annotations->'kidney_phenotypes') = 'array'
+            )
+            SELECT
+                phenotype->>'id' AS hpo_term_id,
+                array_agg(DISTINCT approved_symbol) AS gene_symbols
+            FROM hpo_genes
+            WHERE phenotype->>'id' IS NOT NULL
+            GROUP BY phenotype->>'id'
+        """)
+        )
+        direct = {row.hpo_term_id: set(row.gene_symbols) for row in result if row.gene_symbols}
+        session.commit()  # read-only: hand the connection back before the ontology download
+        return direct
 
     async def _get_hpo_annotations(self, session: Session) -> dict[str, set[str]]:
         """
@@ -570,36 +715,21 @@ class EnrichmentService:
                     )
             return {term: set(genes) for term, genes in cached.items()}
 
-        result = session.execute(
-            text("""
-            WITH hpo_genes AS (
-                SELECT
-                    g.approved_symbol,
-                    jsonb_array_elements(ga.annotations->'kidney_phenotypes') AS phenotype
-                FROM gene_annotations ga
-                JOIN genes g ON ga.gene_id = g.id
-                WHERE ga.source = 'hpo'
-                  AND ga.annotations ? 'kidney_phenotypes'
-                  AND jsonb_typeof(ga.annotations->'kidney_phenotypes') = 'array'
-            )
-            SELECT
-                phenotype->>'id' AS hpo_term_id,
-                array_agg(DISTINCT approved_symbol) AS gene_symbols
-            FROM hpo_genes
-            WHERE phenotype->>'id' IS NOT NULL
-            GROUP BY phenotype->>'id'
-        """)
-        )
-        direct = {row.hpo_term_id: set(row.gene_symbols) for row in result if row.gene_symbols}
+        direct = await run_in_threadpool(self._load_direct_hpo_annotations, session)
         if not direct:
             return {}
 
         ontology, kidney = await self._kidney_ontology()
-        hpo_to_genes: dict[str, set[str]] = {}
-        for term, genes in direct.items():
-            # The term itself always counts, even if a newer release moved it out of the subtree
-            for target in {term} | (ontology.ancestors(term) & kidney):
-                hpo_to_genes.setdefault(target, set()).update(genes)
+
+        def close_under_true_path() -> dict[str, set[str]]:
+            hpo_to_genes: dict[str, set[str]] = {}
+            for term, genes in direct.items():
+                # The term itself always counts, even if a newer release moved it out of the subtree
+                for target in {term} | (ontology.ancestors(term) & kidney):
+                    hpo_to_genes.setdefault(target, set()).update(genes)
+            return hpo_to_genes
+
+        hpo_to_genes = await run_in_threadpool(close_under_true_path)
 
         logger.sync_info(
             "Loaded HPO annotations from database",
@@ -614,26 +744,3 @@ class EnrichmentService:
             ttl=3600,
         )
         return hpo_to_genes
-
-    async def get_cluster_summary(
-        self, cluster_genes: list[int], session: Session
-    ) -> dict[str, Any]:
-        """
-        Get summary statistics for a gene cluster.
-
-        Returns:
-            {
-                "gene_count": int,
-                "gene_symbols": List[str],
-                "avg_ppi_score": float,
-                "avg_evidence_score": float,
-                "disease_groups": Dict[str, int]
-            }
-        """
-        genes = session.query(Gene).filter(Gene.id.in_(cluster_genes)).all()
-
-        return {
-            "gene_count": len(genes),
-            "gene_symbols": sorted([g.approved_symbol for g in genes]),
-            # Add more statistics as needed from gene_scores view
-        }

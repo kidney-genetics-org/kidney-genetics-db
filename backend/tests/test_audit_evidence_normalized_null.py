@@ -32,22 +32,22 @@ async def test_evidence_endpoint_null_for_unscored_evidence(async_client, db_ses
             "VALUES ('HGNC:AUDIT278', 'AUDITNORM278', '{}') RETURNING id"
         )
     ).scalar_one()
-    # Scored: one HPO term -> evidence_count_percentiles row.
-    # Unscored: zero terms/diseases -> source_count 0, absent from combined_evidence_scores.
+    # Scored: one HPO term. Unscored: zero publications -> source_count 0, so the source is
+    # absent from gene_scores.source_scores, where the endpoint reads its scores.
     scored_id, unscored_id = (
         db_session.execute(
             text(
                 "INSERT INTO gene_evidence (gene_id, source_name, source_detail, evidence_data) "
-                "VALUES (:g, 'HPO', :detail, CAST(:d AS jsonb)) RETURNING id"
+                "VALUES (:g, :source, :source, CAST(:d AS jsonb)) RETURNING id"
             ),
-            {"g": gene_id, "detail": detail, "d": data},
+            {"g": gene_id, "source": source, "d": data},
         ).scalar_one()
-        for detail, data in (
-            ("scored", '{"hpo_terms": ["HP:0000107"]}'),
-            ("unscored", '{"hpo_terms": []}'),
+        for source, data in (
+            ("HPO", '{"hpo_terms": ["HP:0000107"]}'),
+            ("Literature", '{"publications": []}'),
         )
     )
-    db_session.flush()
+    db_session.execute(text("REFRESH MATERIALIZED VIEW gene_scores"))
 
     expected = db_session.execute(
         text("SELECT normalized_score FROM combined_evidence_scores WHERE evidence_id = :e"),

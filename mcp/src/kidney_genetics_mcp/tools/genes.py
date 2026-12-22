@@ -126,7 +126,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         ``pagination.page_size`` is the size used.
 
         Args:
-            query: Free-text search over symbol / HGNC id / tier / group.
+            query: Text to find in the approved symbol or HGNC id. Use ``tier`` and
+                ``group`` to search by evidence level.
             tier: Filter by evidence tier (an ``EvidenceTier`` value).
             group: Filter by evidence group (an ``EvidenceGroup`` value).
             min_score: Minimum evidence score (0–100).
