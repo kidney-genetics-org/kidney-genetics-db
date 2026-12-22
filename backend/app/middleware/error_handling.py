@@ -25,13 +25,15 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         """Handle HTTP exceptions with standardized format."""
-        return ResponseBuilder.build_error_response(
+        response = ResponseBuilder.build_error_response(
             status_code=exc.status_code,
             error_code="HTTP_ERROR",
             title="HTTP Error",
             detail=exc.detail,
             request=request,
         )
+        response.headers.update(exc.headers or {})  # Retry-After, WWW-Authenticate
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_exception_handler(

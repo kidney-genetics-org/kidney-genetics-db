@@ -1,6 +1,7 @@
 """Each request leaves one log row, which names its user and holds no token."""
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -8,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
 from httpx import AsyncClient
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -61,6 +63,10 @@ def client() -> TestClient:
     @app.get("/refused")
     def refused() -> None:
         raise HTTPException(status_code=403)
+
+    @app.get("/busy")
+    def busy() -> None:
+        raise HTTPException(status_code=503, headers={"Retry-After": "7"})
 
     return TestClient(app, follow_redirects=False)
 
@@ -118,6 +124,34 @@ def test_every_request_leaves_one_complete_row(
     assert row["headers"]["x-probe"] == "1"
     assert row["client_info"]["ip_address"]
     assert row["processing_time_ms"] >= 0
+
+
+@pytest.mark.unit
+def test_http_errors_keep_their_headers(client: TestClient) -> None:
+    resp = client.get("/busy")
+    assert (resp.status_code, resp.headers["Retry-After"]) == (503, "7")
+    assert client.get("/refused").status_code == 403  # an error without headers
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("path", ["/ok?search=a%00b", "/nope%00/x?a%00=1", "/boom?x=%00"])
+def test_a_nul_character_does_not_lose_the_row(
+    client: TestClient,
+    records: list[tuple[str, dict[str, Any]]],
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    """PostgreSQL refuses NUL in text and jsonb, so the whole log row was dropped."""
+    from app.middleware import logging_middleware
+
+    bound: dict[str, Any] = {}
+    monkeypatch.setattr(logging_middleware, "bind_context", lambda **kw: bound.update(kw))
+    client.get(path)
+    message = next(m for m, _ in records if m.startswith("Request "))
+    row = json.dumps({"message": message, **bound, **_request_row(records)}, default=str)
+    stored = db_session.execute(text("SELECT CAST(:r AS jsonb)"), {"r": row}).scalar_one()
+    assert stored["message"] == message
 
 
 @pytest.mark.unit

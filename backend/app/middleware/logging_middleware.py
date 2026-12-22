@@ -71,6 +71,15 @@ def redact_url(url: str) -> str:
     return urlunsplit(parts._replace(query=urlencode(redacted, safe="[]/")))
 
 
+def _strip_nul(value: Any) -> Any:
+    """Drop NUL characters, which PostgreSQL stores neither in text nor in jsonb."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_strip_nul(k): _strip_nul(v) for k, v in value.items()}
+    return value
+
+
 class LoggingMiddleware(BaseHTTPMiddleware):
     """
     Comprehensive logging middleware for request/response lifecycle tracking.
@@ -168,20 +177,23 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         clear_context()
 
         # Extract and bind request context
-        context = extract_context_from_request(request)
+        context = _strip_nul(extract_context_from_request(request))
         bind_context(**context)
 
         # Record start time
         start_time = time.perf_counter()
 
         # One row per request, written when it ends: "completed", "failed" or "cancelled"
-        request_info: dict[str, Any] = {
-            "url": redact_url(str(request.url)),
-            "query_params": dict(redact_params(request.query_params.multi_items())),
-            "headers": self._sanitize_headers(dict(request.headers)),
-            "client_info": self._extract_client_info(request),
-            "request_body": await self._read_request_body(request),
-        }
+        request_info: dict[str, Any] = _strip_nul(
+            {
+                "url": redact_url(str(request.url)),
+                "query_params": dict(redact_params(request.query_params.multi_items())),
+                "headers": self._sanitize_headers(dict(request.headers)),
+                "client_info": self._extract_client_info(request),
+                "request_body": await self._read_request_body(request),
+            }
+        )
+        request_line = _strip_nul(f"{request.method} {request.url.path}")
 
         def elapsed_ms() -> float:
             return (time.perf_counter() - start_time) * 1000
@@ -195,7 +207,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             # The logger must not await here: the task is being cancelled
             self._bind_user(request)
             self.logger.sync_warning(
-                f"Request cancelled: {request.method} {request.url.path}",
+                f"Request cancelled: {request_line}",
                 processing_time_ms=int(elapsed_ms()),
                 **request_info,
             )
@@ -211,8 +223,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                 status_code=500,
                 processing_time_ms=int(elapsed_ms()),
                 error_type=e.__class__.__name__,
-                error_message=str(e),
-                traceback=traceback.format_exc(),
+                error_message=_strip_nul(str(e)),
+                traceback=_strip_nul(traceback.format_exc()),
                 **request_info,
             )
 
@@ -260,7 +272,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             log_level = "INFO"
 
         # Log request completion
-        log_message = f"Request completed: {request.method} {request.url.path}"
+        log_message = f"Request completed: {request_line}"
 
         # Build common kwargs for logging
         log_kwargs: dict[str, Any] = {
