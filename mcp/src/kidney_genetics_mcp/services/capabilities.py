@@ -127,9 +127,10 @@ _TOOLS: list[dict[str, str]] = [
     {
         "name": "list_curated_associations",
         "summary": (
-            "Published expert-reviewed gene-disease associations (Mendelian or "
-            "susceptibility): MOI, methodology, provenance, diagnostics. Not part "
-            "of the evidence score."
+            "Published curated gene-disease associations (Mendelian or "
+            "susceptibility): MOI, methodology, provenance, diagnostics. "
+            "approval_kind 'ai' without human_reviewed_at awaits human review. "
+            "Not part of the evidence score."
         ),
     },
 ]

@@ -1,4 +1,4 @@
-"""Curated-associations tool: published expert-reviewed associations (#437).
+"""Curated-associations tool: published gene-disease associations (#437).
 
 Registers ``list_curated_associations`` (``readOnlyHint``/``idempotentHint``/
 ``openWorldHint=False``). Thin: typed params, resolved response_mode, then the
@@ -44,15 +44,17 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         offset: int = 0,
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
-        """List published expert-reviewed gene-disease associations.
+        """List published curated gene-disease associations.
 
-        Each record was curated (in KGDB or Gene Curator) and confirmed by a
-        KGDB curator other than its author.
+        Each record was curated in KGDB or Gene Curator. ``approval_kind``
+        ``"ai"`` with ``human_reviewed_at`` null means that an AI agent approved
+        it and the review by a person is still pending: say so when you cite it.
         These records are not part of the evidence score or tier.
         A ``susceptibility`` record is a risk association, never a Mendelian
         validity class.
 
-        ``minimal`` returns gene, disease, relationship type, strength and MOI;
+        ``minimal`` returns gene, disease, relationship type, strength, MOI and
+        who approved the record;
         ``compact`` (default) adds methodology and provenance; ``standard`` adds
         summary, external curator/reviewer and points; ``full`` returns every
         field including citations and the diagnostics section (transcript,

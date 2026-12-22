@@ -65,7 +65,7 @@ Workflow primer:
      `get_interaction_partners`.
   4. Cite provenance with `list_sources` and the current data release via
      `get_release_citation`.
-  5. `list_curated_associations` returns published expert-reviewed
+  5. `list_curated_associations` returns published curated
      gene-disease associations; they are separate from the evidence score.
   6. Use `response_mode` (minimal | compact | standard | full) to control token
      cost; start compact and widen only if needed.

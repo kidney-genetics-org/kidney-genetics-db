@@ -117,7 +117,7 @@ token cost — start `compact` and widen only if needed.
 | `get_database_stats` | Dashboard rollup: totals, coverage, quality, and source overlaps. |
 | `list_sources` | The 18 data sources with display_name, version, url, last_update, and counts. Powers provenance. |
 | `get_release_citation` | Current published data release: version (CalVer), dataset DOI, citation_text, and checksum, plus the software concept DOI. |
-| `list_curated_associations` | Published expert-reviewed gene–disease associations (optionally by `gene_symbol` and `relationship_type`, paged with `offset`); separate from the evidence score. |
+| `list_curated_associations` | Published curated gene–disease associations (`approval_kind` `ai` without `human_reviewed_at` awaits human review) (optionally by `gene_symbol` and `relationship_type`, paged with `offset`); separate from the evidence score. |
 
 The resolution chain is explicit: `resolve_gene` / `search_genes`
 return a typed identity with a `resolve_with: {tool, argument, value}` hint per

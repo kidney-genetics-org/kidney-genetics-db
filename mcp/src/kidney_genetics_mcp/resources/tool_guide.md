@@ -15,7 +15,7 @@
 | `get_database_stats` | Database-wide rollup: totals, coverage, quality, and source-overlap statistics. |
 | `list_sources` | The 18 data sources (7 evidence + 11 annotation): display_name, version, url, last_update, counts. Powers provenance. |
 | `get_release_citation` | Current published data release: version (CalVer), dataset DOI, citation_text, checksum, plus the software concept DOI. |
-| `list_curated_associations` | Published expert-reviewed gene–disease associations, optionally by `gene_symbol` and `relationship_type`, paged with `offset`. Not part of the evidence score. |
+| `list_curated_associations` | Published curated gene–disease associations (`approval_kind` `ai` without `human_reviewed_at` awaits human review), optionally by `gene_symbol` and `relationship_type`, paged with `offset`. Not part of the evidence score. |
 
 ## Canonical Workflow
 

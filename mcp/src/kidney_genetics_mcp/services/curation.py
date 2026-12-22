@@ -1,8 +1,9 @@
-"""Curated-associations service: published expert-reviewed gene-disease records (#437).
+"""Curated-associations service: published gene-disease records (#437).
 
 Reads the public ``/api/curation/associations/`` list (published records only).
-These records are curated and reviewed by people; they never feed the KGDB
-evidence score or tier.
+A record approved by an AI agent is published before a person has reviewed it, so
+every response mode says who approved it. The records never feed the KGDB evidence
+score or tier.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ _MINIMAL = (
     "relationship_type",
     "evidence_strength",
     "moi",
+    "approval_kind",
+    "human_reviewed_at",
 )
 _COMPACT = (
     *_MINIMAL,
