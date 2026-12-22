@@ -7,7 +7,7 @@ Essential utility scripts for database and data pipeline management.
 ### `initialize_database.py`
 **Purpose:** Initialize database after migrations
 **Usage:** `uv run python scripts/initialize_database.py`
-**Called by:** `make db-reset`, `make db-init`
+**Called by:** `make db-reset`
 - Creates database views
 - Creates admin user
 - Clears cache

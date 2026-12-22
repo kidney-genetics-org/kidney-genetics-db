@@ -2,7 +2,6 @@
 HTTP client wrapper with intelligent caching support.
 
 This module provides an HTTP client that combines:
-- Hishel for RFC 9111 compliant HTTP caching
 - Custom cache policies per data source
 - Fallback to database cache for offline scenarios
 - Intelligent retry logic and error handling

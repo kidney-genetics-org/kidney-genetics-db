@@ -8,7 +8,6 @@ Improvements over the original:
 - Persistent cache (survives application restarts)
 - Shared cache across multiple instances
 - Intelligent TTL management
-- HTTP caching via Hishel
 - Better error handling and fallback
 - Cache statistics and monitoring
 """
@@ -44,7 +43,6 @@ class HGNCClientCached:
 
     Features:
     - Persistent cache shared across instances
-    - HTTP caching via Hishel for compliance
     - Intelligent retry and fallback logic
     - Circuit breaker pattern for resilience
     - Cache statistics and monitoring

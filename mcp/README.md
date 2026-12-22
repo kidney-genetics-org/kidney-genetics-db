@@ -182,7 +182,7 @@ cd mcp && KGDB_MCP_API_BASE_URL=https://kidney-genetics.org uv run kidney-geneti
 docker compose up -d mcp
 
 # Prod: NPM-proxied, non-root, read-only filesystem (no exposed ports)
-docker compose -f docker-compose.prod.yml up -d mcp
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d mcp
 ```
 
 The dev image (`mcp/Dockerfile`) is single-stage with dev deps; the production
