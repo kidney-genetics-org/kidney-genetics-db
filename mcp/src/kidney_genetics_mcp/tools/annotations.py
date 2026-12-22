@@ -49,9 +49,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     ) -> dict[str, Any]:
         """Return descriptive (non-scored) annotations for a gene by numeric id.
 
-        Fetches the per-source descriptive annotations from the 10 annotation
+        Fetches the per-source descriptive annotations from the 11 annotation
         sources (HGNC, gnomAD, ClinVar, Ensembl, UniProt, GTEx, MPO/MGI,
-        STRING-PPI, Descartes, HPO). Each source yields one or more records with
+        STRING-PPI, Descartes, HPO, Mondo). Each source yields one or more records with
         a free-form ``data`` blob, a ``version``, source ``metadata``, and an
         ``updated_at`` timestamp.
 
@@ -63,12 +63,14 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         ``data`` blob is surfaced — ``minimal`` returns only source names +
         versions, ``compact`` (default) returns a small per-record summary,
         ``standard`` adds the full ``data`` blob, and ``full`` returns every
-        field verbatim. The result is then trimmed to the mode's char budget.
+        field verbatim. The result is then trimmed to the mode's char budget; a
+        record too large on its own is cut too. ``meta.dropped_summary`` lists
+        what was cut (``cut``) and how to get it (``retrieve``).
 
         Args:
             gene_id: The numeric KGDB gene database id (from
                 ``resolve_gene`` / ``search_genes``).
-            source: Optional annotation-source filter (one of the 10 sources).
+            source: Optional annotation-source filter (one of the 11 sources).
                 Omit to return every source.
             response_mode: Response verbosity — ``minimal``, ``compact``,
                 ``standard``, or ``full``. Defaults to ``compact``.
@@ -154,6 +156,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         gene_id: Annotated[int, Field(examples=[196])],
         min_string_score: int = 400,
         limit: int = 25,
+        offset: int = 0,
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
         """Return ranked STRING-PPI interaction partners for a gene by numeric id.
@@ -175,6 +178,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             min_string_score: Minimum STRING combined score (0-1000) a partner
                 must meet to be included. Defaults to ``400``.
             limit: Maximum number of partners to return. Defaults to ``25``.
+            offset: Number of ranked partners to skip. Defaults to ``0``; to get
+                the next ones, call the tool with the ``meta.next`` arguments.
             response_mode: Response verbosity — ``minimal``, ``compact``,
                 ``standard``, or ``full``. Defaults to ``compact``.
 
@@ -189,6 +194,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 gene_id=gene_id,
                 min_string_score=min_string_score,
                 limit=limit,
+                offset=offset,
                 response_mode=mode,
             ),
             data_class=dataclass.INTERACTION,

@@ -6,6 +6,8 @@ but are actually disease names, test codes, technical terms, etc.
 These should be filtered out during gene extraction.
 """
 
+import re
+
 # Disease and syndrome abbreviations
 DISEASE_ABBREVIATIONS = {
     "ADHD",     # Attention Deficit Hyperactivity Disorder
@@ -85,6 +87,10 @@ PANEL_CODES = {
     "IMM01",    # Immunology panel
 }
 
+# Further codes of the same form (KID22, KID-01). The number must follow the prefix
+# directly: METTL14 and KIDINS220 are genes.
+PANEL_CODE_PATTERN = re.compile(r"(?:KID|BRN|CIL|NEU|MET|IMM)-?\d{2,3}")
+
 # Ambiguous or partial identifiers
 AMBIGUOUS_TERMS = {
     "ID",       # Too generic
@@ -124,10 +130,8 @@ def should_filter_gene(gene_symbol: str) -> bool:
         return True
     
     # Check for panel code patterns
-    if gene_symbol.upper().startswith(("KID", "BRN", "CIL", "NEU", "MET", "IMM")):
-        # Check if it matches pattern like KID01, BRN07, etc.
-        if len(gene_symbol) >= 5 and gene_symbol[-2:].isdigit():
-            return True
+    if PANEL_CODE_PATTERN.fullmatch(gene_symbol.upper()):
+        return True
     
     # Check for HLA patterns
     if gene_symbol.upper().startswith("HLA-"):
@@ -153,7 +157,7 @@ def clean_gene_symbol(gene_symbol: str) -> str:
     for suffix in ["MLPA", "FISH", "PCR", "SEQ", "CNV"]:
         if gene_symbol.endswith(suffix) and len(gene_symbol) > len(suffix):
             # Check if what remains is a valid gene pattern
-            potential_gene = gene_symbol[:-len(suffix)]
+            potential_gene = gene_symbol[:-len(suffix)].rstrip("-")
             if potential_gene and not should_filter_gene(potential_gene):
                 return potential_gene
     
@@ -184,7 +188,7 @@ def get_filter_reason(gene_symbol: str) -> str:
         return "Ambiguous/incomplete identifier"
     elif upper_symbol.startswith("HLA-"):
         return "HLA typing variant"
-    elif upper_symbol.startswith(("KID", "BRN", "CIL")) and len(upper_symbol) >= 5 and upper_symbol[-2:].isdigit():
+    elif PANEL_CODE_PATTERN.fullmatch(upper_symbol):
         return "Panel code pattern"
     
     return ""

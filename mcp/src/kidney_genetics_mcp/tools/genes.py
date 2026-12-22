@@ -23,6 +23,10 @@ from kidney_genetics_mcp.services import resolve as resolve_service
 from kidney_genetics_mcp.services.safe_tool import run_tool
 from kidney_genetics_mcp.services.shaping import ResponseMode, resolve_mode
 
+#: Longest free-text argument. The API sets no limit, but it goes into the URL, and
+#: httpx refuses one that is too long. No gene name or identifier comes near this.
+MAX_TEXT_LENGTH = 200
+
 
 def register(mcp: FastMCP, client: ApiClient | None) -> None:
     """Register the four gene-family tools on *mcp*.
@@ -45,7 +49,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         },
     )
     async def resolve_gene(
-        query: Annotated[str, Field(examples=["PKD1", "HGNC:9008"])],
+        query: Annotated[
+            str, Field(max_length=MAX_TEXT_LENGTH, examples=["PKD1", "HGNC:9008"])
+        ],
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
         """Resolve a free-text gene name or identifier to a canonical identity.
@@ -92,17 +98,17 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         },
     )
     async def search_genes(
-        query: str | None = None,
+        query: Annotated[str | None, Field(max_length=MAX_TEXT_LENGTH)] = None,
         tier: EvidenceTier | None = None,
         group: EvidenceGroup | None = None,
         min_score: float | None = None,
         max_score: float | None = None,
         min_count: Annotated[int | None, Field(ge=0)] = None,
         max_count: Annotated[int | None, Field(ge=0)] = None,
-        source: str | None = None,
+        source: Annotated[str | None, Field(max_length=MAX_TEXT_LENGTH)] = None,
         sort: str | None = None,
-        page: int = 1,
-        page_size: int = 20,
+        page: Annotated[int, Field(ge=1)] = 1,
+        page_size: Annotated[int, Field(ge=1, le=genes_service.MAX_PAGE_SIZE)] = 20,
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
         """Search curated kidney-disease genes with filters, sort, and paging.
@@ -112,6 +118,12 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         approved_symbol, hgnc_id, evidence_score, evidence_tier, evidence_group,
         sources}`` (field-laddered by ``response_mode``) with a per-hit
         ``resolve_with`` handoff to ``get_gene``.
+
+        To read every match, call the tool again with the ``pagination.next``
+        arguments (they repeat the filters and sort) until ``has_more`` is
+        false. A page is always returned whole: a ``page_size`` above the mode's
+        maximum (``get_capabilities`` ``limits``) is lowered, and
+        ``pagination.page_size`` is the size used.
 
         Args:
             query: Free-text search over symbol / HGNC id / tier / group.
@@ -125,14 +137,15 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             sort: Sort field (a ``GeneSortField`` value, optionally
                 ``-``-prefixed for descending, e.g. ``-evidence_score``).
             page: 1-based page number (default 1).
-            page_size: Results per page (default 20).
+            page_size: Results per page (1-100, default 20; lowered to the
+                mode's maximum).
             response_mode: Response verbosity — ``minimal``/``compact``/
                 ``standard``/``full`` (default ``compact``); controls the
                 per-hit field set.
 
         Returns:
             A dict with ``genes`` (the hits), ``pagination`` (``{total, page,
-            page_size, page_count, has_more}``), ``guidance``, plus
+            page_size, page_count, has_more}`` plus ``next``), ``guidance``,
             ``data_class`` and ``meta``.
         """
         mode = resolve_mode(response_mode)
