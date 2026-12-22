@@ -75,6 +75,7 @@ const draft = computed<ReviewDraft>(
 )
 function editDraft(changes: Partial<ReviewDraft>): void {
   if (locked.value) return
+  reloading = false
   draftsStore.saveReviewDraft(props.association.id, { ...draft.value, ...changes })
 }
 /** The record moved on since this draft was started: nothing may be decided until that is seen */
@@ -118,6 +119,7 @@ type Focusable = { focus: () => void }
 
 const commentRef = ref<Focusable | null>(null)
 const noticeRef = ref<Focusable | null>(null)
+const closedRef = ref<Focusable | null>(null)
 const checkAllRef = ref<Focusable | null>(null)
 const scoreButtons = ref<Array<Focusable | null>>([])
 
@@ -127,26 +129,12 @@ onUnmounted(() => {
   unmounted = true
 })
 
-watch(
-  () => props.association.id,
-  () => {
-    openedAt = Date.now()
-  }
-)
-
+/** A reload was asked for, and the reviewer has not gone on since */
 let reloading = false
 function reload(): void {
   reloading = true
   emit('reload')
 }
-// The Reload button is gone once the new version arrives: move focus to what it brought
-watch(
-  () => [props.association.id, props.association.updated_at],
-  () => {
-    if (reloading && recordChanged.value) void nextTick(() => noticeRef.value?.focus())
-    reloading = false
-  }
-)
 
 const showExistingSummary = computed(() =>
   Boolean(
@@ -161,6 +149,22 @@ const isClosedWithoutReview = computed(
   () =>
     !showExistingSummary.value &&
     Boolean(props.assignmentState && props.assignmentState !== 'assigned')
+)
+
+const isClosed = computed(() => showExistingSummary.value || isClosedWithoutReview.value)
+
+// The reload takes the focused button away: move focus to what it brought. The record and the
+// assignment arrive separately, so this can happen twice.
+watch(
+  () => [props.association.id, props.association.updated_at, isClosed.value],
+  ([id], [previousId]) => {
+    if (id !== previousId) {
+      openedAt = Date.now()
+      reloading = false
+    }
+    if (!reloading) return
+    void nextTick(() => (isClosed.value ? closedRef : noticeRef).value?.focus())
+  }
 )
 
 const canRelease = computed(() => score.value !== null && score.value >= 7)
@@ -219,6 +223,7 @@ function onScoreKeydown(event: KeyboardEvent, current: number): void {
 
 async function submit(decision: ReviewDecision): Promise<void> {
   if (submittingId.value !== null || recordChanged.value) return
+  reloading = false
   delete failures.value[props.association.id]
 
   if (decision === 'release' && !canRelease.value) return
@@ -369,8 +374,10 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
     <div
       v-if="showExistingSummary && existingReview"
+      ref="closedRef"
+      tabindex="-1"
       data-testid="existing-review-summary"
-      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm"
+      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <p class="font-semibold text-foreground">{{ DECISION_LABELS[existingReview.decision] }}</p>
       <p v-if="existingReview.score !== null" class="text-foreground">
@@ -393,7 +400,10 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
     <div
       v-else-if="isClosedWithoutReview"
-      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm text-muted-foreground"
+      ref="closedRef"
+      tabindex="-1"
+      data-testid="closed-assignment"
+      class="space-y-2 rounded-lg border border-border bg-muted p-3.5 text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <p>
         {{

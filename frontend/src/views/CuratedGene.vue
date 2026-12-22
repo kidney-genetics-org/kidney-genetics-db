@@ -103,6 +103,33 @@
       <RouterLink to="/about#curation" :class="LINK">How expert classifications work</RouterLink>
     </p>
 
+    <section
+      v-for="item in withdrawn"
+      :key="item.id"
+      ref="withdrawnRef"
+      tabindex="-1"
+      :aria-label="`${item.disease_name} was withdrawn`"
+      data-testid="withdrawn-notice"
+      class="mb-4 space-y-2 rounded-md border border-warning/40 bg-warning-subtle px-3 py-2 text-sm text-warning outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <p>
+        {{ item.disease_name }} ({{ item.disease_id }}) was withdrawn and can no longer be reviewed.
+        <template v-if="unsentTexts(item.id).length">
+          Your unsent text is below. Copy what you want to keep.
+        </template>
+      </p>
+      <p
+        v-for="(text, index) in unsentTexts(item.id)"
+        :key="index"
+        class="whitespace-pre-line text-foreground [overflow-wrap:anywhere]"
+      >
+        {{ text }}
+      </p>
+      <Button type="button" variant="outline" size="sm" @click="dismissWithdrawn(item.id)">
+        {{ unsentTexts(item.id).length ? 'Discard text' : 'Dismiss' }}
+      </Button>
+    </section>
+
     <DataState
       :loading="pageLoading"
       :error="error"
@@ -320,6 +347,7 @@ import {
 import { associationsCsv, today, useShareExport } from '@/composables/useShareExport'
 import { useSeoMeta } from '@/composables/useSeoMeta'
 import { useAuthStore } from '@/stores/auth'
+import { useReviewDraftsStore } from '@/stores/reviewDrafts'
 import { useReviewsStore } from '@/stores/reviews'
 import { getPublicBreadcrumbsWithParents } from '@/utils/publicBreadcrumbs'
 
@@ -327,6 +355,7 @@ const props = defineProps<{ symbol: string }>()
 
 const authStore = useAuthStore()
 const reviewsStore = useReviewsStore()
+const draftsStore = useReviewDraftsStore()
 const { copied, copy, download, printPdf } = useShareExport()
 const shareUrl = computed(() => `${window.location.origin}/curation/associations/${props.symbol}`)
 const exportAs = (kind: 'json' | 'csv') => {
@@ -496,6 +525,29 @@ const DECISION_TOASTS: Record<SubmittedReviewResponse['decision'], string> = {
   outside_expertise: 'Marked as outside your expertise.'
 }
 
+/** Associations a refresh no longer returned, while the reviewer was working on them */
+const withdrawn = ref<Association[]>([])
+const withdrawnRef = ref<Array<{ focus: () => void }>>([])
+let reloadingId: number | null = null
+
+/** Review comment and discussion note that were not sent */
+const unsentTexts = (id: number): string[] =>
+  [draftsStore.reviewDraft(id)?.comment, draftsStore.commentDraft(`association:${id}`).body].filter(
+    (text): text is string => Boolean(text?.trim())
+  )
+function dismissWithdrawn(id: number): void {
+  draftsStore.saveReviewDraft(id, null)
+  draftsStore.saveCommentDraft(`association:${id}`, null)
+  withdrawn.value = withdrawn.value.filter(r => r.id !== id)
+}
+function noteWithdrawn(before: Association[], after: Association[]): void {
+  const gone = before.filter(r => r.id === reloadingId || unsentTexts(r.id).length > 0)
+  withdrawn.value = [...withdrawn.value, ...gone].filter(r => !after.some(a => a.id === r.id))
+  // The Reload button went with the record
+  if (withdrawn.value.some(r => r.id === reloadingId))
+    void nextTick(() => withdrawnRef.value.at(-1)?.focus())
+}
+
 // Only the latest request may write: a slow answer for the previous gene is dropped
 let publicSeq = 0
 /** Skeleton on the first load of a gene; a refresh keeps the page, and any input, in place */
@@ -514,6 +566,7 @@ const loadPublic = async () => {
       (geneApi.getGene(symbol) as Promise<Gene & GeneScore>).catch(() => null)
     ])
     if (seq !== publicSeq) return
+    if (refreshing) noteWithdrawn(records.value, list.data)
     records.value = list.data
     noAssociation.value = list.no_association ?? null
     if (g || !refreshing) gene.value = g
@@ -551,10 +604,11 @@ const load = async () => {
 }
 
 /** After a 409: stay on this association even if the change took it off the open ones */
-const reloadRecord = () => {
+const reloadRecord = async () => {
   commentsReloadKey.value++
-  selectedAssociationId.value = activeAssociation.value?.id ?? null
-  return load()
+  reloadingId = selectedAssociationId.value = activeAssociation.value?.id ?? null
+  await load()
+  reloadingId = null
 }
 
 const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
@@ -587,6 +641,7 @@ watch(
       reviewContext.value = null
       loadedSymbol.value = null
       records.value = []
+      withdrawn.value = []
       noAssociation.value = null
       gene.value = null
     }

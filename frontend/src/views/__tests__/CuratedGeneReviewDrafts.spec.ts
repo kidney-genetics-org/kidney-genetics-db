@@ -303,6 +303,7 @@ describe('CuratedGene review drafts', () => {
 
   it('shows the unsent comment when a reload finds the assignment closed', async () => {
     const { w, button, score } = await mountGene()
+    document.body.append(w.element)
     await score(8).trigger('click')
     await w.get('#review-comment').setValue('Worth keeping')
     mockSubmit.mockRejectedValueOnce({ response: { status: 409 } })
@@ -311,11 +312,49 @@ describe('CuratedGene review drafts', () => {
 
     const closed = { review_state: null, updated_at: '2026-10-05T00:00:00Z' }
     mockList.mockResolvedValue(list(association(1, closed), association(2)))
-    mockContext.mockResolvedValue({ ...CONTEXT, assignment_state: 'completed' })
+    // The assignment is known after the record, whose change notice has focus by then
+    const context = deferred<GeneReviewContext>()
+    mockContext.mockReturnValue(context.promise)
     await button('Reload record').trigger('click')
     await flushPromises()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('record-changed-notice')
+    context.resolve({ ...CONTEXT, assignment_state: 'completed' })
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('closed-assignment')
     expect(w.get('aside').text()).toContain('This assignment is complete.')
     expect(w.get('[data-testid="unsent-comment"]').text()).toContain('Worth keeping')
+    w.unmount()
+  })
+
+  it.each([
+    ['another association is left', [association(2)]],
+    ['none is left', []]
+  ])('shows the unsent text when a reload finds the record withdrawn and %s', async (_, left) => {
+    const { w, button, score } = await mountGene()
+    document.body.append(w.element)
+    await score(8).trigger('click')
+    await w.get('#review-comment').setValue('Half an hour of work')
+    await w.get('[aria-label="New internal review comment"]').setValue('A note too')
+    mockSubmit.mockRejectedValueOnce({ response: { status: 409 } })
+    await button('Release').trigger('click')
+    await flushPromises()
+    mockList.mockResolvedValue(list(...left))
+    await button('Reload record').trigger('click')
+    await flushPromises()
+
+    const notice = w.get('[data-testid="withdrawn-notice"]')
+    expect(notice.text()).toContain('Disease 1 (MONDO:0000001) was withdrawn')
+    expect(notice.text()).toContain('Half an hour of work')
+    expect(notice.text()).toContain('A note too')
+    expect(document.activeElement).toBe(notice.element)
+    if (left.length) {
+      expect((w.get('#review-comment').element as { value: string }).value).toBe('')
+    }
+
+    await notice.get('button').trigger('click')
+    expect(w.find('[data-testid="withdrawn-notice"]').exists()).toBe(false)
+    expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('Half an hour')
+    w.unmount()
   })
 
   it('keeps the page and the input when a refresh fails', async () => {
