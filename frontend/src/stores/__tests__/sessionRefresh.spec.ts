@@ -219,6 +219,26 @@ describe('announcing a sign-out', () => {
     expect(signedOut).toHaveBeenCalledTimes(1)
   })
 
+  it('forgets the stored user before other tabs hear of the sign-out', async () => {
+    refreshResults = [200]
+    const store = signedInStore()
+    let storedUser: string | null = 'not called'
+    signedOut.mockImplementation(() => (storedUser = localStorage.getItem('user')))
+    await store.logout()
+    expect(storedUser).toBeNull()
+  })
+
+  it('drops review drafts when the user signs out while an expired session is ending', async () => {
+    refreshResults = [200]
+    const store = signedInStore()
+    const expiry = store.logout('/', true)
+    expect(window.sessionStorage.getItem('kgdb-review-drafts')).toBe('{}')
+    await Promise.all([expiry, store.logout()])
+    expect(window.sessionStorage.getItem('kgdb-review-drafts')).toBeNull()
+    expect(localStorage.getItem('kgdb-signed-out')).not.toBeNull()
+    expect(signedOut).toHaveBeenCalledTimes(1)
+  })
+
   it('still signs out when browser storage is blocked', async () => {
     refreshResults = [200]
     const store = signedInStore()
