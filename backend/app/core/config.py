@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     CACHE_ENABLED: bool = True
     CACHE_DEFAULT_TTL: int = 3600  # 1 hour default TTL
     CACHE_MAX_MEMORY_SIZE: int = 1000  # Maximum entries in memory cache
+    CACHE_MAX_MEMORY_MB: int = 256  # Maximum estimated size of the memory cache
     CACHE_CLEANUP_INTERVAL: int = 3600  # Cleanup expired entries every hour
     CACHE_REDIS_URL: str | None = None  # Optional Redis URL for future use
 
@@ -85,6 +86,8 @@ class Settings(BaseSettings):
     # Redis & ARQ Task Queue
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_RATE_LIMIT_DB: int = 1  # Separate DB from ARQ (DB 0)
+    # Shared secret of the MCP server (header X-KGDB-Service-Token); its reads get their own limit
+    MCP_SERVICE_TOKEN: SecretStr | None = None
     ARQ_QUEUE_NAME: str = "kidney_genetics_tasks"
     ARQ_MAX_JOBS: int = 3  # Max concurrent jobs per worker
     ARQ_JOB_TIMEOUT: int = 21600  # 6 hours max per job (annotation pipelines need this)

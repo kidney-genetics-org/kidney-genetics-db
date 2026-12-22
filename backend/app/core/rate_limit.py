@@ -1,21 +1,39 @@
 """API rate limiting using SlowAPI with Redis backend.
 
-Provides tiered rate limiting:
+Tiered default limits, counted per client and endpoint function:
 - Anonymous (IP-based): 60 req/min
 - Authenticated (JWT): 300 req/min
 - Admin: 1000 req/min (safety net)
+- MCP service (X-KGDB-Service-Token, GET only): 1200 req/min
 
-Uses Redis DB 1 (separate from ARQ on DB 0).
-Falls back to in-memory if Redis unavailable.
+They cover every router endpoint through ``enforce_default_limit``, an app-level dependency.
+``@limiter.limit`` adds a second, usually stricter limit on accepted requests. The default is per
+endpoint, not one bucket per client: a gene page alone needs four requests, and a hospital's
+users share one NAT address. It is keyed by endpoint function, not URL, so walking
+``/api/genes/{symbol}`` fills one bucket.
+
+Uses Redis DB 1 (separate from ARQ on DB 0). While Redis is unavailable, limits are counted in
+memory (``RedisWithFallbackStorage``).
 """
 
 import contextvars
-from typing import Any
+import hmac
+import threading
+import time
+from collections.abc import Callable
+from typing import Any, TypeVar
 from urllib.parse import urlparse
 
-from slowapi import Limiter
+from limits.storage import MemoryStorage, RedisStorage, Storage
+from redis.backoff import NoBackoff
+from redis.retry import Retry
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from starlette.requests import Request
+from starlette.datastructures import MutableHeaders
+from starlette.requests import HTTPConnection, Request
+from starlette.routing import Match, Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -26,6 +44,7 @@ logger = get_logger(__name__)
 LIMIT_ANONYMOUS = "60/minute"
 LIMIT_AUTHENTICATED = "300/minute"
 LIMIT_ADMIN = "1000/minute"
+LIMIT_SERVICE = "1200/minute"  # per endpoint; the MCP server caps itself at 10 req/s in total
 LIMIT_AUTH_LOGIN = "5/minute"
 LIMIT_AUTH_REGISTER = "3/minute"
 LIMIT_AUTH_REFRESH = "30/minute"
@@ -36,6 +55,14 @@ LIMIT_PIPELINE = "5/hour"
 LIMIT_CLIENT_LOGS = "30/minute"
 LIMIT_CURATION_REPORT = "5/hour"  # public report form, per IP
 LIMIT_VOLUNTEER_APPLICATION = "3/hour"  # public volunteer form, per IP
+
+SERVICE_TOKEN_HEADER = b"x-kgdb-service-token"
+SERVICE_KEY = "service:mcp"
+_SERVICE_STATE = "rate_limit_service"
+
+# A stalled Redis blocks the event loop for at most this long, once per outage
+_REDIS_TIMEOUT_SECONDS = 0.25
+_REDIS_PROBE_SECONDS = 5.0
 
 _current_request: contextvars.ContextVar[Request | None] = contextvars.ContextVar(
     "rate_limit_request", default=None
@@ -61,7 +88,9 @@ _get_real_ip = get_client_ip
 
 
 def _get_rate_limit_key(request: Request) -> str:
-    """Determine rate limit key: admin/user ID if authenticated, else IP address."""
+    """Rate limit key: the MCP service, else admin/user ID if authenticated, else IP address."""
+    if _is_service_request(request):
+        return SERVICE_KEY
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         try:
@@ -79,8 +108,20 @@ def _get_rate_limit_key(request: Request) -> str:
     return f"ip:{get_client_ip(request)}"
 
 
+def _is_service_request(request: Request) -> bool:
+    """True for a read carrying the MCP service token (checked by ServiceTokenMiddleware).
+
+    Reads only: the MCP server never writes, so a leaked token does not lift the login limit.
+    """
+    return request.scope.get("state", {}).get(_SERVICE_STATE) is True and request.scope.get(
+        "method"
+    ) in ("GET", "HEAD")
+
+
 def _get_default_limit(key: str) -> str:
     """Return tiered default limit string based on rate limit key prefix."""
+    if key == SERVICE_KEY:
+        return LIMIT_SERVICE
     if key.startswith("admin:"):
         return LIMIT_ADMIN
     if key.startswith("user:"):
@@ -119,25 +160,109 @@ def _redact_redis_uri(uri: str) -> str:
 
 
 def _get_storage_uri() -> str:
-    """Get storage URI with Redis fallback to in-memory."""
+    """Redis URI for the limits, with a log line on whether it answers right now."""
     uri = _build_redis_url()
     r = None
     try:
         import redis
 
-        r = redis.from_url(uri)
+        r = redis.from_url(
+            uri,
+            socket_timeout=_REDIS_TIMEOUT_SECONDS,
+            socket_connect_timeout=_REDIS_TIMEOUT_SECONDS,
+        )
         r.ping()
         logger.sync_info("Rate limiter using Redis storage", uri=_redact_redis_uri(uri))
-        return uri
     except Exception:
-        logger.sync_warning("Redis unavailable for rate limiting, using in-memory storage")
-        return "memory://"
+        logger.sync_warning(
+            "Redis unavailable for rate limiting, using in-memory storage until it is back"
+        )
     finally:
         if r is not None:
             try:
                 r.close()
             except Exception:
                 pass
+    return uri
+
+
+_R = TypeVar("_R")
+
+
+class RedisWithFallbackStorage(Storage):
+    """Redis counters that switch to memory while Redis fails, so limits never break requests.
+
+    slowapi's own fallback raises when Redis dies between counting a hit and writing the headers,
+    and probes for recovery on the event loop. Here the first failure (bounded by the socket
+    timeouts) switches to memory, and a daemon thread switches back.
+    """
+
+    STORAGE_SCHEME = ["fallback+redis", "fallback+rediss"]
+
+    def __init__(self, uri: str, wrap_exceptions: bool = False, **options: Any) -> None:
+        super().__init__(uri, wrap_exceptions=wrap_exceptions)
+        self._redis = RedisStorage(
+            uri.removeprefix("fallback+"),
+            socket_timeout=_REDIS_TIMEOUT_SECONDS,
+            socket_connect_timeout=_REDIS_TIMEOUT_SECONDS,
+            retry=Retry(NoBackoff(), 0),  # type: ignore[arg-type]
+            **options,
+        )
+        self._memory = MemoryStorage()
+        self._lock = threading.Lock()
+        self.redis_down = False
+
+    @property
+    def base_exceptions(self) -> type[Exception]:
+        return Exception
+
+    def _call(self, operation: Callable[[Storage], _R]) -> _R:
+        if not self.redis_down:
+            try:
+                return operation(self._redis)
+            except Exception as e:
+                self._mark_down(e)
+        return operation(self._memory)
+
+    def _mark_down(self, error: Exception) -> None:
+        with self._lock:
+            if self.redis_down:
+                return
+            self.redis_down = True
+        logger.sync_warning(
+            "Redis failed, counting rate limits in memory", error_type=type(error).__name__
+        )
+        threading.Thread(target=self._probe, name="rate-limit-redis-probe", daemon=True).start()
+
+    def _probe(self) -> None:
+        while True:
+            time.sleep(_REDIS_PROBE_SECONDS)
+            try:
+                # A write, not a ping: a full or read-only Redis answers pings
+                self._redis.incr("probe", 1)
+            except Exception:
+                continue
+            self.redis_down = False
+            logger.sync_info("Redis is back, counting rate limits there again")
+            return
+
+    def incr(self, key: str, expiry: int, amount: int = 1) -> int:
+        return self._call(lambda s: s.incr(key, expiry, amount=amount))
+
+    def get(self, key: str) -> int:
+        return self._call(lambda s: s.get(key))
+
+    def get_expiry(self, key: str) -> float:
+        return self._call(lambda s: s.get_expiry(key))
+
+    def check(self) -> bool:
+        return True
+
+    def reset(self) -> int | None:
+        return self._call(lambda s: s.reset())
+
+    def clear(self, key: str) -> None:
+        self._call(lambda s: s.clear(key))
 
 
 class _TieredLimiter(Limiter):
@@ -155,10 +280,100 @@ class _TieredLimiter(Limiter):
         finally:
             _current_request.reset(token)
 
+    def check_default_limit(self, request: Request, endpoint: Callable[..., Any]) -> None:
+        """Count the request against its tier's default limit for this endpoint."""
+        # getattr: a class-based endpoint or functools.partial has no __name__
+        name = f"{endpoint.__module__}.{getattr(endpoint, '__name__', type(endpoint).__name__)}"
+        if name in self._exempt_routes:
+            return
+        # Decorated endpoints are counted here too, in a separate bucket. Their own limit counts per
+        # URL and only once validation and authorization passed, so on its own it leaves rejected
+        # requests, and walking e.g. /api/genes/{symbol}/position-statistics, unlimited.
+        # slowapi keys by request path; hand it the endpoint name instead.
+        state = request.state  # creates scope["state"], which the copy then shares
+        by_endpoint = Request({**request.scope, "path": name})
+        self._check_request_limit(by_endpoint, endpoint, in_middleware=True)
+        if _is_service_request(request):
+            state._rate_limiting_complete = True  # the decorator must not apply its own limit
+
 
 limiter = _TieredLimiter(
     key_func=_get_rate_limit_key,
-    storage_uri=_get_storage_uri(),
+    storage_uri=f"fallback+{_get_storage_uri()}",
     default_limits=[_default_limit_for_current_request],
     headers_enabled=True,
 )
+
+
+async def enforce_default_limit(connection: HTTPConnection) -> None:
+    """App-level dependency applying the default limit to every router endpoint.
+
+    A dependency runs after routing, so it knows the endpoint however FastAPI nests routers;
+    slowapi's middleware scans ``app.routes`` and treats every nested route as exempt.
+    """
+    if connection.scope["type"] == "http" and limiter.enabled:
+        limiter.check_default_limit(Request(connection.scope), connection.scope["endpoint"])
+
+
+class RateLimitMiddleware:
+    """Writes the X-RateLimit headers, and limits the plain routes that have no dependencies.
+
+    Those are FastAPI's own /docs, /redoc and /openapi.json.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not limiter.enabled:
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        state = request.state
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                current = getattr(state, "view_rate_limit", None)
+                if current is not None and "X-RateLimit-Limit" not in headers:
+                    limiter._inject_asgi_headers(headers, current)
+            await send(message)
+
+        for route in scope["app"].routes:
+            if type(route) is Route and route.matches(scope)[0] == Match.FULL:
+                try:
+                    limiter.check_default_limit(request, route.endpoint)
+                except RateLimitExceeded as e:
+                    response = _rate_limit_exceeded_handler(request, e)
+                    await response(scope, receive, send)
+                    return
+                break
+
+        await self.app(scope, receive, send_with_headers)
+
+
+class ServiceTokenMiddleware:
+    """Checks X-KGDB-Service-Token and removes it before anything can log the headers.
+
+    Must stay outside LoggingMiddleware, which writes request headers to system_logs.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            sent = [v for k, v in scope["headers"] if k == SERVICE_TOKEN_HEADER]
+            if sent:
+                headers = [(k, v) for k, v in scope["headers"] if k != SERVICE_TOKEN_HEADER]
+                state = {**scope.get("state", {}), _SERVICE_STATE: _is_service_token(sent[0])}
+                scope = {**scope, "headers": headers, "state": state}
+        await self.app(scope, receive, send)
+
+
+def _is_service_token(value: bytes) -> bool:
+    configured = settings.MCP_SERVICE_TOKEN
+    expected = configured.get_secret_value().strip().encode() if configured else b""
+    # An empty setting (unset variable in Compose) must not match an empty header
+    return bool(expected) and hmac.compare_digest(value.strip(), expected)

@@ -323,15 +323,18 @@ async def test_percentile_service_force_skips_cache_and_allowlist_blocks_unknown
     assert not hasattr(svc, "_percentile_executor")
     await svc.cleanup()  # no-op
 
-    # Unsupported source rejected by allowlist without executing SQL
-    assert svc._calculate_sync("evil; DROP TABLE genes;--", "score") == {}
-    session.execute.assert_not_called()
+    session_local = MagicMock()
+    session_local.return_value.__enter__.return_value = session
+    with patch("app.core.percentile_service.SessionLocal", session_local):
+        # Unsupported source rejected by allowlist without executing SQL
+        assert svc._calculate_sync("evil; DROP TABLE genes;--", "score") == {}
+        session.execute.assert_not_called()
 
-    # force=True skips cache read and calculates from DB
-    res = await svc.calculate_global_percentiles("string_ppi", "ppi_score", force=True)
+        # force=True skips cache read and calculates from DB
+        res = await svc.calculate_global_percentiles("string_ppi", "ppi_score", force=True)
     assert res == {1: 0.25, 2: 0.75}
     cache.get.assert_not_awaited()
-    session.execute.assert_called_once()
+    assert session.execute.call_count == 2  # statement timeout, query
 
 
 # ── 9. kidney_assertions, clingen, pipeline_orchestrator ─────────────────

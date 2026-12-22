@@ -26,6 +26,9 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+# Cached under symbol_to_hgnc_id:* when HGNC answered that it has no approved entry
+_NOT_FOUND = ""
+
 
 def _approved(field: str, value: str) -> str:
     """Search path matching approved entries only: withdrawn ACMG/IV must not normalize.
@@ -134,23 +137,19 @@ class HGNCClientCached:
         """
         cache_key = f"symbol_to_hgnc_id:{symbol.strip().upper()}"
 
-        async def fetch_hgnc_id() -> str | None:
-            try:
-                response = await self._make_request(_approved("symbol", symbol))
-                docs = response.get("response", {}).get("docs", [])
-                if docs:
-                    hgnc_id = docs[0].get("hgnc_id")
-                    return cast(str | None, hgnc_id)
-                return None
-            except Exception as e:
-                logger.sync_warning(
-                    "Failed to fetch HGNC ID for symbol", symbol=symbol, error=str(e)
-                )
-                return None
+        async def fetch_hgnc_id() -> str:
+            response = await self._make_request(_approved("symbol", symbol))
+            docs = response.get("response", {}).get("docs", [])
+            return (docs[0].get("hgnc_id") if docs else None) or _NOT_FOUND
 
-        return await cached(
-            cache_key, fetch_hgnc_id, self.NAMESPACE, self.ttl, self.cache_service.db_session
-        )
+        try:
+            hgnc_id = await cached(
+                cache_key, fetch_hgnc_id, self.NAMESPACE, self.ttl, self.cache_service.db_session
+            )
+        except Exception as e:  # an outage is not cached
+            logger.sync_warning("Failed to fetch HGNC ID for symbol", symbol=symbol, error=str(e))
+            return None
+        return hgnc_id or None
 
     async def get_gene_info(self, symbol: str) -> dict[str, Any] | None:
         """
@@ -273,7 +272,10 @@ class HGNCClientCached:
 
             # Without a cached HGNC ID the hit would read as "not found" (#291): look it up.
             if cached_hgnc_id is not None:
-                result[symbol] = {"approved_symbol": cached_result, "hgnc_id": cached_hgnc_id}
+                result[symbol] = {
+                    "approved_symbol": cached_result,
+                    "hgnc_id": cached_hgnc_id or None,  # _NOT_FOUND
+                }
             else:
                 uncached_symbols.append(symbol)
 
@@ -345,8 +347,7 @@ class HGNCClientCached:
         except Exception as e:
             return {"approved_symbol": symbol, "hgnc_id": None, "error": str(e)}
         hgnc_id = gene_info.get("hgnc_id") if gene_info else None
-        if hgnc_id:
-            await self._cache_symbol_results(symbol, standardized, hgnc_id)
+        await self._cache_symbol_results(symbol, standardized, hgnc_id)
         return {"approved_symbol": standardized, "hgnc_id": hgnc_id}
 
     async def _cache_symbol_results(
@@ -359,10 +360,8 @@ class HGNCClientCached:
         standardize_key = f"standardize_symbol:{normalized_symbol}"
         await self.cache_service.set(standardize_key, approved_symbol, self.NAMESPACE, self.ttl)
 
-        # Cache HGNC ID if available
-        if hgnc_id:
-            hgnc_id_key = f"symbol_to_hgnc_id:{normalized_symbol}"
-            await self.cache_service.set(hgnc_id_key, hgnc_id, self.NAMESPACE, self.ttl)
+        hgnc_id_key = f"symbol_to_hgnc_id:{normalized_symbol}"
+        await self.cache_service.set(hgnc_id_key, hgnc_id or _NOT_FOUND, self.NAMESPACE, self.ttl)
 
     async def standardize_symbols_parallel(
         self, symbols: list[str]

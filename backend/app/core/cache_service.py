@@ -10,10 +10,14 @@ This module provides a unified caching interface that combines:
 
 import asyncio
 import hashlib
+import inspect
 import json
 import threading
 import time
-from collections.abc import Awaitable, Callable
+import uuid
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar, cast
 
@@ -30,7 +34,21 @@ logger = get_logger(__name__)
 
 T = TypeVar("T")
 
-_MISS = object()
+MISS: Any = object()
+"""Pass as ``default`` to ``CacheService.get`` to tell a cached None from a miss."""
+
+# Python objects parsed from JSON take three to five times the JSON's size (measured on Cytoscape
+# graph and annotation shaped payloads); a plain string takes its own size.
+_MEMORY_PER_JSON_BYTE = 5
+_ENTRY_OVERHEAD_BYTES = 1024
+
+# One row per cleared namespace. Its token changes on every clear, which tells other processes
+# (ARQ worker, more web workers) to drop their memory copies.
+VERSION_NAMESPACE = "_cache_versions"
+_ALL_NAMESPACES = "*"
+_VERSION_CHECK_SECONDS = 5.0
+
+_NONE_MARKER = "cached_none"
 
 _ANNOTATION_SOURCES = (
     "hgnc",
@@ -45,6 +63,16 @@ _ANNOTATION_SOURCES = (
     "mpo_mgi",
     "mondo",
 )
+
+
+def _metadata_for(value: Any) -> dict[str, Any]:
+    return {_NONE_MARKER: True} if value is None else {}
+
+
+async def _call(func: Callable[[], Any]) -> Any:
+    """Call a sync or async function."""
+    value = func()
+    return await value if inspect.isawaitable(value) else value
 
 
 class CacheEntry:
@@ -67,6 +95,12 @@ class CacheEntry:
         self.last_accessed = self.created_at
         self.access_count = 1
         self.metadata = metadata or {}
+        self.size = _ENTRY_OVERHEAD_BYTES  # estimated bytes in memory, see set_size
+
+    def set_size(self, json_bytes: int) -> None:
+        """Estimate the memory footprint from the serialized size (cheap, already computed)."""
+        factor = 1 if isinstance(self.value, str | bytes) else _MEMORY_PER_JSON_BYTE
+        self.size = _ENTRY_OVERHEAD_BYTES + factor * json_bytes
 
     def is_expired(self) -> bool:
         """Check if the cache entry has expired."""
@@ -78,6 +112,26 @@ class CacheEntry:
         """Update access statistics."""
         self.last_accessed = datetime.now(timezone.utc)
         self.access_count += 1
+
+
+class _Flight:
+    """A read, write or computation in progress.
+
+    ``stale`` is set when an invalidation overtakes it: its value may predate the change that
+    caused the invalidation, so it must not (re)enter the cache.
+    """
+
+    __slots__ = ("cache_key", "namespace", "outcome", "reading", "stale", "started")
+
+    def __init__(self, cache_key: str, namespace: str, reading: bool):
+        self.cache_key = cache_key
+        self.namespace = namespace
+        self.reading = reading  # copying a row from L2 to L1, which a newer write also overtakes
+        self.stale = False
+        self.started = time.monotonic()
+        # Set by get_or_set: (value, error) for the callers waiting on the same key, or None
+        # when the caller doing the work was cancelled and one of them must take over
+        self.outcome: asyncio.Future[tuple[Any, Exception | None] | None] | None = None
 
 
 class CacheStats:
@@ -92,27 +146,44 @@ class CacheStats:
         self.sets = 0
         self.deletes = 0
         self.errors = 0
-        self.total_size = 0
-        self.memory_entries = 0
-        self.db_entries = 0
         self.operations_since_persist = 0
         self._last_persist_time = time.monotonic()
         self._lock = threading.Lock()
+        self._by_namespace: dict[str, Counter[str]] = {}
 
-    def record_hit(self) -> None:
+    def _count(self, what: str, namespace: str | None) -> None:
+        if namespace is not None:
+            self._by_namespace.setdefault(namespace, Counter())[what] += 1
+
+    def record_hit(self, namespace: str | None = None) -> None:
         with self._lock:
             self.hits += 1
             self.operations_since_persist += 1
+            self._count("hits", namespace)
 
-    def record_miss(self) -> None:
+    def record_miss(self, namespace: str | None = None) -> None:
         with self._lock:
             self.misses += 1
             self.operations_since_persist += 1
+            self._count("misses", namespace)
 
-    def record_set(self) -> None:
+    def record_set(self, namespace: str | None = None) -> None:
         with self._lock:
             self.sets += 1
             self.operations_since_persist += 1
+            self._count("sets", namespace)
+
+    def for_namespace(self, namespace: str) -> dict[str, Any]:
+        """Hits, misses, sets and hit rate of one namespace (since process start)."""
+        with self._lock:
+            counts = Counter(self._by_namespace.get(namespace, Counter()))
+        lookups = counts["hits"] + counts["misses"]
+        return {
+            "hits": counts["hits"],
+            "misses": counts["misses"],
+            "sets": counts["sets"],
+            "hit_rate": counts["hits"] / lookups if lookups else 0.0,
+        }
 
     def record_delete(self) -> None:
         with self._lock:
@@ -152,9 +223,6 @@ class CacheStats:
             "deletes": self.deletes,
             "errors": self.errors,
             "hit_rate": self.hit_rate,
-            "total_size": self.total_size,
-            "memory_entries": self.memory_entries,
-            "db_entries": self.db_entries,
         }
 
 
@@ -176,9 +244,17 @@ class CacheService:
 
         # L1 Cache: In-memory LRU cache with thread-safe access
         self._memory_lock = threading.Lock()
+        self._max_memory_bytes = settings.CACHE_MAX_MEMORY_MB * 1024 * 1024
         self.memory_cache: cachetools.LRUCache = cachetools.LRUCache(
-            maxsize=settings.CACHE_MAX_MEMORY_SIZE
+            maxsize=self._max_memory_bytes, getsizeof=lambda entry: getattr(entry, "size", 1)
         )
+        # Work in progress, and per key the get_or_set call others wait for (both under the lock)
+        self._flights: set[_Flight] = set()
+        self._computing: dict[str, _Flight] = {}
+        # Last seen token per cleared namespace, see VERSION_NAMESPACE
+        self._versions: dict[str, str] = {}
+        self._versions_checked = float("-inf")
+        self.last_cleanup: datetime | None = None
 
         # Cache statistics
         self.stats = CacheStats()
@@ -319,11 +395,124 @@ class CacheService:
             # Return None instead of raising to allow graceful recovery
             return None
 
+    @contextmanager
+    def _track(self, cache_key: str, namespace: str, reading: bool = False) -> Iterator[_Flight]:
+        """Register work in progress so that an invalidation can mark it stale."""
+        flight = _Flight(cache_key, namespace, reading)
+        with self._memory_lock:
+            self._flights.add(flight)
+        try:
+            yield flight
+        finally:
+            with self._memory_lock:
+                self._flights.discard(flight)
+
+    def _get_from_memory(self, cache_key: str) -> Any:
+        """Value from L1, or MISS."""
+        with self._memory_lock:
+            entry = self.memory_cache.get(cache_key)
+            if entry is None:
+                return MISS
+            if entry.is_expired():
+                del self.memory_cache[cache_key]
+                return MISS
+            entry.touch()
+            return entry.value
+
+    def _store_in_memory(
+        self, cache_key: str, entry: CacheEntry, flight: _Flight, in_memory: bool = True
+    ) -> None:
+        """Replace the L1 entry unless ``flight`` is stale; evict down to the entry limit.
+
+        With ``in_memory=False``, or for a too large entry, the old L1 entry is only removed.
+        """
+        with self._memory_lock:
+            if flight.stale:
+                return
+            for other in self._flights:
+                if other.reading and other.cache_key == cache_key and other is not flight:
+                    other.stale = True
+            self.memory_cache.pop(cache_key, None)
+            # One entry may not push out most of the others; it is still served from L2
+            if not in_memory or entry.size > self._max_memory_bytes // 4:
+                return
+            self.memory_cache[cache_key] = entry
+            while len(self.memory_cache) > settings.CACHE_MAX_MEMORY_SIZE:
+                self.memory_cache.popitem()
+
+    def _drop_from_memory(
+        self,
+        namespace: str | None = None,
+        cache_key: str | None = None,
+        seconds_ago: float = 0.0,
+    ) -> int:
+        """Remove a key, a namespace or everything from L1 and mark matching work stale.
+
+        ``seconds_ago``: age of the invalidation. Work started after it is up to date. An age,
+        not a time, because the clocks of the database and of this process may differ.
+        """
+        with self._memory_lock:
+            invalidated_at = time.monotonic() - seconds_ago
+            for flight in self._flights:
+                if (
+                    flight.started <= invalidated_at
+                    and (namespace is None or flight.namespace == namespace)
+                    and (cache_key is None or flight.cache_key == cache_key)
+                ):
+                    flight.stale = True
+            if cache_key is not None:
+                return 0 if self.memory_cache.pop(cache_key, None) is None else 1
+            keys = [k for k, v in self.memory_cache.items() if namespace in (None, v.namespace)]
+            for key in keys:
+                del self.memory_cache[key]
+            return len(keys)
+
+    async def _check_versions(self, force: bool = False) -> None:
+        """Drop L1 namespaces that another process cleared; every few seconds unless forced."""
+        if not self.db_session:
+            return
+        now = time.monotonic()
+        if not force and now - self._versions_checked < _VERSION_CHECK_SECONDS:
+            return
+        self._versions_checked = now
+        try:
+            rows = await self._run(
+                text(
+                    "SELECT cache_key, data, "
+                    "EXTRACT(EPOCH FROM clock_timestamp() - last_accessed)::float "
+                    "FROM cache_entries WHERE namespace = :namespace"
+                ),
+                {"namespace": VERSION_NAMESPACE},
+            )
+            for namespace, token, age in rows:
+                if self._versions.get(namespace) != token:
+                    self._versions[namespace] = token
+                    self._drop_from_memory(
+                        None if namespace == _ALL_NAMESPACES else namespace, seconds_ago=age
+                    )
+        except Exception as e:
+            logger.sync_debug("Could not check cache versions", error=str(e))
+
+    async def _lookup(self, cache_key: str, namespace: str) -> Any:
+        """Value from L1 or L2, or MISS."""
+        value = self._get_from_memory(cache_key)
+        if value is not MISS or not self.db_session:
+            return value
+
+        # L2 Cache: Check database (no lock held during I/O)
+        with self._track(cache_key, namespace, reading=True) as flight:
+            entry = await self._get_from_db(cache_key, namespace)
+            if entry is None:
+                return MISS
+            self._store_in_memory(cache_key, entry, flight)
+            return entry.value
+
     async def get(self, key: Any, namespace: str = "default", default: Any = None) -> Any:
         """
         Get a value from cache.
 
-        Checks L1 (memory) first, then L2 (database).
+        Checks L1 (memory) first, then L2 (database). A cached None is returned as None, not as
+        ``default``: pass ``default=MISS`` to tell the two apart.
         """
         if not self.enabled:
             return default
@@ -331,39 +520,14 @@ class CacheService:
         cache_key = self._generate_cache_key(key, namespace)
 
         try:
-            # L1 Cache: Check memory first
-            with self._memory_lock:
-                if cache_key in self.memory_cache:
-                    entry = self.memory_cache[cache_key]
-                    if not entry.is_expired():
-                        entry.touch()
-                        self.stats.record_hit()
-                        if settings.LOG_LEVEL == "DEBUG":
-                            logger.sync_debug(
-                                "Cache hit (memory)", namespace=namespace, key=str(key)
-                            )
-                        return entry.value
-                    else:
-                        # Remove expired entry
-                        del self.memory_cache[cache_key]
+            if cache_key in self.memory_cache:
+                await self._check_versions()
+            value = await self._lookup(cache_key, namespace)
+            if value is not MISS:
+                self.stats.record_hit(namespace)
+                return value
 
-            # L2 Cache: Check database (no lock held during I/O)
-            if self.db_session:
-                db_entry, expires_at = await self._get_from_db(cache_key)
-                if db_entry is not _MISS:
-                    # Store in memory cache, keeping the DB expiry (not a fresh namespace TTL)
-                    memory_entry = CacheEntry(key, db_entry, namespace)
-                    memory_entry.expires_at = expires_at
-                    with self._memory_lock:
-                        self.memory_cache[cache_key] = memory_entry
-
-                    self.stats.record_hit()
-                    if settings.LOG_LEVEL == "DEBUG":
-                        logger.sync_debug("Cache hit (database)", namespace=namespace, key=str(key))
-                    return db_entry
-
-            # Cache miss
-            self.stats.record_miss()
+            self.stats.record_miss(namespace)
             logger.sync_debug("Cache miss", namespace=namespace, key=str(key))
             return default
 
@@ -375,34 +539,53 @@ class CacheService:
             return default
 
     async def set(
-        self, key: Any, value: Any, namespace: str = "default", ttl: int | None = None
+        self,
+        key: Any,
+        value: Any,
+        namespace: str = "default",
+        ttl: int | None = None,
+        in_memory: bool = True,
     ) -> bool:
         """
         Set a value in cache.
 
-        Stores in both L1 (memory) and L2 (database).
+        Stores in both L1 (memory) and L2 (database); ``in_memory=False`` stores in L2 only.
+        Returns False if the value was not cached, also because the key was invalidated meanwhile.
         """
         if not self.enabled:
             return False
 
         cache_key = self._generate_cache_key(key, namespace)
+        with self._track(cache_key, namespace) as flight:
+            return await self._store(flight, key, value, ttl, in_memory)
 
+    async def _store(
+        self, flight: _Flight, key: Any, value: Any, ttl: int | None, in_memory: bool = True
+    ) -> bool:
+        """Write a value to L2, then L1, unless an invalidation overtook ``flight``."""
+        cache_key, namespace = flight.cache_key, flight.namespace
         if ttl is None:
             ttl = self._get_ttl_for_namespace(namespace)
 
         try:
-            # Create cache entry
-            entry = CacheEntry(key, value, namespace, ttl)
+            entry = CacheEntry(key, value, namespace, ttl, metadata=_metadata_for(value))
+            # Large graphs take long to serialize: off the event loop
+            serialized = await asyncio.to_thread(self._to_json, value)
+            entry.set_size(len(serialized))
 
-            # L1 Cache: Store in memory
-            with self._memory_lock:
-                self.memory_cache[cache_key] = entry
-
-            # L2 Cache: Store in database (no lock held during I/O)
+            if flight.stale:
+                return False
             if self.db_session:
-                await self._set_in_db(cache_key, entry)
+                await self._set_in_db(cache_key, entry, serialized)
+                # Another process may have cleared the namespace since this value was computed
+                await self._check_versions(force=True)
+                if flight.stale:
+                    # The row may have been written after the invalidation deleted the old one
+                    await self._remove(cache_key)
+                    return False
+            self._store_in_memory(cache_key, entry, flight, in_memory or not self.db_session)
 
-            self.stats.record_set()
+            self.stats.record_set(namespace)
             logger.sync_debug("Cache set", namespace=namespace, key=str(key), ttl=ttl)
             return True
 
@@ -415,27 +598,33 @@ class CacheService:
                 error=str(e),
                 error_type=type(e).__name__,
                 value_type=type(value).__name__,
-                traceback=str(e.__traceback__) if hasattr(e, "__traceback__") else "N/A",
             )
             return False
 
+    async def _remove(self, cache_key: str) -> bool:
+        """Delete one entry from both layers; True if it existed. Raises if L2 fails."""
+        # Before and after the L2 delete: a read in between may copy the old row back into L1
+        in_memory = self._drop_from_memory(cache_key=cache_key)
+        try:
+            in_db = await self._delete_from_db(cache_key) if self.db_session else 0
+        finally:
+            self._drop_from_memory(cache_key=cache_key)
+        return bool(in_memory or in_db)
+
+    async def remove(self, key: Any, namespace: str = "default") -> bool:
+        """Delete a value; True if it was cached. Unlike ``delete``, raises if L2 fails."""
+        existed = await self._remove(self._generate_cache_key(key, namespace))
+        if existed:
+            self.stats.record_delete()
+        return existed
+
     async def delete(self, key: Any, namespace: str = "default") -> bool:
-        """Delete a value from cache."""
+        """Delete a value from cache. True unless it failed, also when nothing was cached."""
         if not self.enabled:
             return False
 
-        cache_key = self._generate_cache_key(key, namespace)
-
         try:
-            # L1 Cache: Remove from memory
-            with self._memory_lock:
-                if cache_key in self.memory_cache:
-                    del self.memory_cache[cache_key]
-
-            # L2 Cache: Remove from database (no lock held during I/O)
-            if self.db_session:
-                await self._delete_from_db(cache_key)
-
+            await self._remove(self._generate_cache_key(key, namespace))
             self.stats.record_delete()
             logger.sync_debug("Cache delete", namespace=namespace, key=str(key))
             return True
@@ -455,61 +644,99 @@ class CacheService:
         ttl: int | None = None,
     ) -> Any:
         """
-        Get value from cache or fetch and cache it.
+        Get value from cache or fetch and cache it (cache-aside).
 
-        This implements the cache-aside pattern.
+        Concurrent calls for one key share a single fetch: its result, or its exception. If the
+        fetching caller is cancelled, a waiting caller fetches instead. None is cached like any
+        other value; exceptions are not. A value fetched while its key was being invalidated is
+        returned but not cached.
         """
-        # Try to get from cache first
-        cached_value = await self.get(key, namespace)
-        if cached_value is not None:
-            return cached_value
+        if not self.enabled:
+            return await _call(fetch_func)
 
-        # Fetch the value
-        try:
-            if asyncio.iscoroutinefunction(fetch_func):
-                value = await fetch_func()
-            else:
-                value = fetch_func()
+        cache_key = self._generate_cache_key(key, namespace)
+        loop = asyncio.get_running_loop()
 
-            # Cache the fetched value
-            await self.set(key, value, namespace, ttl)
+        while True:
+            if cache_key in self.memory_cache:
+                await self._check_versions()
+            # No await from here until this call is registered as the one doing the work
+            value = self._get_from_memory(cache_key)
+            if value is not MISS:
+                self.stats.record_hit(namespace)
+                return value
+
+            with self._memory_lock:
+                running = self._computing.get(cache_key)
+            if (
+                running is None
+                or running.stale  # started before an invalidation: fetch afresh
+                or running.outcome is None
+                or running.outcome.get_loop() is not loop  # futures do not cross event loops
+            ):
+                return await self._compute(cache_key, key, fetch_func, namespace, ttl)
+
+            # shield: cancelling one waiting caller must not cancel the shared future
+            outcome = await asyncio.shield(running.outcome)
+            if outcome is None:
+                continue
+            value, error = outcome
+            if error is not None:
+                raise error
+            self.stats.record_hit(namespace)
             return value
 
-        except Exception as e:
-            logger.sync_error(
-                "Error in fetch function", namespace=namespace, key=str(key), error=str(e)
-            )
-            raise
+    async def _compute(
+        self,
+        cache_key: str,
+        key: Any,
+        fetch_func: Callable[[], Any],
+        namespace: str,
+        ttl: int | None,
+    ) -> Any:
+        """Look in L2, else fetch and store, while other callers wait for the outcome."""
+        with self._track(cache_key, namespace) as flight:
+            flight.outcome = asyncio.get_running_loop().create_future()
+            with self._memory_lock:
+                self._computing[cache_key] = flight
+            try:
+                value = await self.get(key, namespace, default=MISS)
+                fetched = value is MISS
+                if fetched:
+                    value = await _call(fetch_func)
+                flight.outcome.set_result((value, None))
+                if fetched:
+                    await self._store(flight, key, value, ttl)
+                return value
+            except Exception as e:
+                flight.outcome.set_result((None, e))
+                raise
+            finally:
+                with self._memory_lock:
+                    if self._computing.get(cache_key) is flight:
+                        del self._computing[cache_key]
+                if not flight.outcome.done():  # cancelled
+                    flight.outcome.set_result(None)
+
+    async def clear(self, namespace: str | None = None) -> dict[str, int]:
+        """Clear a namespace, or every namespace, in both layers. Raises if L2 fails.
+
+        Returns the entries removed per layer; most entries are in both.
+        """
+        return await asyncio.to_thread(self._clear, namespace)
+
+    def _clear(self, namespace: str | None) -> dict[str, int]:
+        # Before and after the L2 delete: a read in between may copy old rows back into L1
+        in_memory = self._drop_from_memory(namespace)
+        try:
+            in_db = self._clear_from_db(namespace) if self.db_session else 0
+        finally:
+            in_memory += self._drop_from_memory(namespace)
+        return {"memory_entries": in_memory, "db_entries": in_db}
 
     async def clear_namespace(self, namespace: str) -> int:
-        """Clear all cache entries in a namespace."""
-        if not self.enabled:
-            return 0
-
-        try:
-            count = 0
-
-            # L1 Cache: Clear memory entries
-            with self._memory_lock:
-                keys_to_remove = [
-                    k for k, v in self.memory_cache.items() if v.namespace == namespace
-                ]
-                for key in keys_to_remove:
-                    del self.memory_cache[key]
-                    count += 1
-
-            # L2 Cache: Clear database entries (no lock held during I/O)
-            if self.db_session:
-                db_count = await self._clear_namespace_from_db(namespace)
-                count += db_count
-
-            logger.sync_info("Cleared entries from namespace", namespace=namespace, count=count)
-            return count
-
-        except Exception as e:
-            self.stats.record_error()
-            logger.sync_error("Error clearing namespace", namespace=namespace, error=str(e))
-            return 0
+        """Clear all cache entries in a namespace; logs and returns 0 on failure."""
+        return await asyncio.to_thread(self.clear_namespace_sync, namespace)
 
     def clear_namespace_sync(self, namespace: str) -> int:
         """Synchronous version of clear_namespace for thread pool execution."""
@@ -517,44 +744,7 @@ class CacheService:
             return 0
 
         try:
-            count = 0
-
-            # L1 Cache: Clear memory entries (fast)
-            with self._memory_lock:
-                keys_to_remove = [
-                    k for k, v in self.memory_cache.items() if v.namespace == namespace
-                ]
-                for key in keys_to_remove:
-                    del self.memory_cache[key]
-                    count += 1
-
-            # L2 Cache: Clear database entries in chunks
-            if self.db_session:
-                # Use chunked deletion to prevent long locks
-                chunk_size = 1000
-                while True:
-                    # Delete in small chunks
-                    query = text("""
-                        DELETE FROM cache_entries
-                        WHERE namespace = :namespace
-                        AND id IN (
-                            SELECT id FROM cache_entries
-                            WHERE namespace = :namespace
-                            LIMIT :chunk_size
-                        )
-                    """)
-
-                    deleted = self._execute(
-                        query, {"namespace": namespace, "chunk_size": chunk_size}
-                    )
-                    if deleted == 0:
-                        break
-
-                    count += deleted
-
-                    # Small delay between chunks
-                    time.sleep(0.01)
-
+            count = sum(self._clear(namespace).values())
             logger.sync_info("Cleared namespace", namespace=namespace, count=count)
             return count
 
@@ -564,56 +754,51 @@ class CacheService:
             return 0
 
     async def cleanup_expired(self) -> int:
-        """Remove expired entries from cache."""
-        if not self.enabled:
-            return 0
-
+        """Remove expired entries from both layers; logs and returns 0 on failure."""
         try:
-            count = 0
-
-            # L1 Cache: Clean expired memory entries
-            with self._memory_lock:
-                expired_keys = [k for k, v in self.memory_cache.items() if v.is_expired()]
-                for key in expired_keys:
-                    del self.memory_cache[key]
-                    count += 1
-
-            # L2 Cache: Clean expired database entries (no lock held during I/O)
-            if self.db_session:
-                db_count = await self._cleanup_expired_from_db()
-                count += db_count
-
-            if count > 0:
-                logger.sync_info("Cleaned up expired cache entries", count=count)
-            return count
-
+            return await self.remove_expired()
         except Exception as e:
             self.stats.record_error()
             logger.sync_error("Error cleaning up expired entries", error=str(e))
             return 0
 
+    async def remove_expired(self) -> int:
+        """``cleanup_expired`` that raises if L2 fails. Cheap: expires_at is indexed."""
+        with self._memory_lock:
+            expired_keys = [k for k, v in self.memory_cache.items() if v.is_expired()]
+            for key in expired_keys:
+                del self.memory_cache[key]
+        count = len(expired_keys)
+
+        if self.db_session:
+            count += await self._run(
+                text(
+                    "DELETE FROM cache_entries WHERE expires_at IS NOT NULL AND expires_at <= NOW()"
+                )
+            )
+
+        self.last_cleanup = datetime.now(timezone.utc)
+        if count > 0:
+            logger.sync_info("Cleaned up expired cache entries", count=count)
+        return count
+
     async def get_stats(self, namespace: str | None = None) -> dict[str, Any]:
-        """Get cache statistics."""
-        try:
-            # Update current stats
-            with self._memory_lock:
-                self.stats.memory_entries = len(self.memory_cache)
+        """Statistics for the whole cache, or for one namespace.
 
-            if self.db_session:
-                self.stats.db_entries = await self._get_db_entry_count(namespace)
-
+        Sizes are bytes: ``memory_size`` is estimated, ``db_size`` is the serialized size.
+        """
+        with self._memory_lock:
+            entries = [v for v in self.memory_cache.values() if namespace in (None, v.namespace)]
             stats = self.stats.to_dict()
+        stats["memory_entries"] = len(entries)
+        stats["memory_size"] = sum(e.size for e in entries)
+        if namespace:
+            stats.update(self.stats.for_namespace(namespace))
+            stats["namespace"] = await self._get_namespace_stats(namespace)
 
-            # Add namespace-specific stats if requested
-            if namespace and self.db_session:
-                namespace_stats = await self._get_namespace_stats(namespace)
-                stats["namespace"] = namespace_stats
-
-            return stats
-
-        except Exception as e:
-            logger.sync_error("Error getting cache stats", error=str(e))
-            return {"error": str(e)}
+        stats["db_entries"], stats["db_size"] = await self._get_db_totals(namespace)
+        stats["total_size"] = stats["memory_size"] + stats["db_size"]
+        return stats
 
     # Database operations
     #
@@ -636,11 +821,8 @@ class CacheService:
         """``_execute`` in a worker thread so the event loop never blocks on the DB."""
         return await asyncio.to_thread(self._execute, query, params)
 
-    async def _get_from_db(self, cache_key: str) -> tuple[Any, datetime | None]:
-        """Get (value, absolute expires_at) from database cache; (_MISS, None) on miss."""
-        if not self.db_session:
-            return _MISS, None
-
+    async def _get_from_db(self, cache_key: str, namespace: str) -> CacheEntry | None:
+        """Entry from database cache with its absolute expiry, or None on a miss."""
         try:
             # One statement reads the entry and records the access
             rows = await self._run(
@@ -650,69 +832,64 @@ class CacheService:
                 SET last_accessed = NOW(), access_count = access_count + 1
                 WHERE cache_key = :cache_key
                 AND (expires_at IS NULL OR expires_at > NOW())
-                RETURNING data, expires_at
+                RETURNING data, expires_at, data_size, metadata
             """
                 ),
                 {"cache_key": cache_key},
             )
-            row = rows[0] if rows else None
+            if not rows:
+                return None
+            row = rows[0]
 
-            if row:
+            if row.data is None:
+                # Rows without the marker were written when a failed lookup also cached None
+                if not (getattr(row, "metadata", None) or {}).get(_NONE_MARKER):
+                    return None
+                value = None
+            elif isinstance(row.data, str):
                 # PostgreSQL JSONB already decodes primitives (including str like "" or "foo")
                 # into Python values. Still run dict/bytes values through _deserialize_value
                 # so tagged payloads (e.g. DataFrames) are reconstructed.
-                if isinstance(row.data, str):
-                    return row.data, row.expires_at
-                if row.data is None:
-                    return None, row.expires_at
-                deserialized = self._deserialize_value(row.data)
-                if deserialized is None:
+                value = row.data
+            else:
+                value = self._deserialize_value(row.data)
+                if value is None:
                     # Remove corrupted entry from database
                     logger.sync_warning("Removing corrupted cache entry", cache_key=cache_key)
                     await self._delete_from_db(cache_key)
-                    return _MISS, None
-                return deserialized, row.expires_at
-            return _MISS, None
+                    return None
+
+            # Keep the DB expiry (not a fresh namespace TTL)
+            entry = CacheEntry(cache_key, value, namespace, metadata=_metadata_for(value))
+            entry.expires_at = row.expires_at
+            size = getattr(row, "data_size", None)
+            entry.set_size(len(self._to_json(value)) if size is None else size)
+            return entry
 
         except Exception as e:
             logger.sync_error("Database cache get error", error=str(e))
-            return _MISS, None
+            return None
 
-    async def _set_in_db(self, cache_key: str, entry: CacheEntry) -> bool:
+    def _to_json(self, value: Any) -> str:
+        """Serialize a value for the JSONB column."""
+        if hasattr(value, "to_dict") and hasattr(value, "columns"):  # pandas DataFrame
+            return self._serialize_value(value)
+        if hasattr(value, "model_dump"):  # Pydantic v2
+            value = value.model_dump(mode="json")
+        elif hasattr(value, "dict"):  # Pydantic v1
+            value = value.dict()
+        return json.dumps(value, default=str)
+
+    async def _set_in_db(
+        self, cache_key: str, entry: CacheEntry, serialized_json: str | None = None
+    ) -> bool:
         """Set entry in database cache."""
         if not self.db_session:
             return False
 
         try:
-            # For JSONB column, we can store the value directly as dict/list
-            # Handle pandas DataFrame
-            try:
-                import pandas as pd
-
-                if isinstance(entry.value, pd.DataFrame):
-                    # Serialize DataFrame using _serialize_value
-                    serialized_json = self._serialize_value(entry.value)
-                else:
-                    raise ImportError  # Skip to normal handling
-            except ImportError:
-                # pandas not available or not a DataFrame - use normal handling
-                # Handle Pydantic BaseModel (v2)
-                if hasattr(entry.value, "model_dump"):
-                    data_value = entry.value.model_dump(mode="json")
-                # Handle Pydantic BaseModel (v1)
-                elif hasattr(entry.value, "dict"):
-                    data_value = entry.value.dict()
-                # Handle dict/list directly
-                elif isinstance(entry.value, dict | list):
-                    data_value = entry.value
-                # For other types, serialize using _serialize_value
-                else:
-                    serialized_data = self._serialize_value(entry.value)
-                    data_value = json.loads(serialized_data)
-
-                serialized_json = json.dumps(data_value, default=str)
-
-            data_size = len(serialized_json.encode("utf-8"))
+            if serialized_json is None:
+                serialized_json = self._to_json(entry.value)
 
             query = text(
                 """
@@ -737,19 +914,13 @@ class CacheService:
                     "namespace": entry.namespace,
                     "data": serialized_json,  # Pass as JSON string for JSONB casting
                     "expires_at": entry.expires_at,
-                    "data_size": data_size,
+                    "data_size": len(serialized_json),  # ASCII, so characters are bytes
                     "metadata": json.dumps(entry.metadata, default=str),
                 },
             )
             return True
 
         except Exception as e:
-            # Safely calculate data size for logging
-            try:
-                calc_data_size = len(json.dumps(entry.value, default=str).encode("utf-8"))
-            except Exception:
-                calc_data_size = -1  # Indicates serialization failed
-
             logger.sync_error(
                 "Database cache set error",
                 error=str(e),
@@ -757,101 +928,95 @@ class CacheService:
                 cache_key=cache_key,
                 namespace=entry.namespace,
                 value_type=type(entry.value).__name__,
-                data_size=calc_data_size,
+                data_size=len(serialized_json) if serialized_json is not None else -1,
             )
             return False
 
-    async def _delete_from_db(self, cache_key: str) -> bool:
-        """Delete entry from database cache."""
-        if not self.db_session:
-            return False
-
-        try:
+    async def _delete_from_db(self, cache_key: str) -> int:
+        """Delete entry from database cache; returns the number of rows."""
+        return cast(
+            int,
             await self._run(
                 text("DELETE FROM cache_entries WHERE cache_key = :cache_key"),
                 {"cache_key": cache_key},
-            )
-            return True
+            ),
+        )
 
-        except Exception as e:
-            logger.sync_error("Database cache delete error", error=str(e))
-            return False
-
-    async def _clear_namespace_from_db(self, namespace: str) -> int:
-        """Clear all entries from a namespace in database."""
-        if not self.db_session:
-            return 0
-
-        try:
-            return cast(
-                int,
-                await self._run(
-                    text("DELETE FROM cache_entries WHERE namespace = :namespace"),
-                    {"namespace": namespace},
-                ),
-            )
-
-        except Exception as e:
-            logger.sync_error("Database namespace clear error", error=str(e))
-            return 0
-
-    async def _cleanup_expired_from_db(self) -> int:
-        """Remove expired entries from database."""
-        if not self.db_session:
-            return 0
-
-        try:
-            return cast(
-                int,
-                await self._run(
-                    text(
-                        """
-                DELETE FROM cache_entries
-                WHERE expires_at IS NOT NULL AND expires_at <= NOW()
+    def _clear_from_db(self, namespace: str | None) -> int:
+        """Delete a namespace (or all) from database cache; returns the number of rows."""
+        # Before the delete: a process writing an outdated row either sees this and removes the
+        # row itself, or wrote it early enough to be deleted here
+        self._announce_clear(namespace)
+        count = 0
+        chunk_size = 1000
+        # Delete in small chunks to prevent long locks
+        query = text(
             """
-                    )
-                ),
+            DELETE FROM cache_entries
+            WHERE id IN (
+                SELECT id FROM cache_entries
+                WHERE namespace <> :versions
+                AND (CAST(:namespace AS text) IS NULL OR namespace = :namespace)
+                LIMIT :chunk_size
             )
+        """
+        )
+        params = {
+            "versions": VERSION_NAMESPACE,
+            "namespace": namespace,
+            "chunk_size": chunk_size,
+        }
+        while deleted := self._execute(query, params):
+            count += deleted
+            if deleted < chunk_size:
+                break
+            # Small delay between chunks
+            time.sleep(0.01)
 
-        except Exception as e:
-            logger.sync_error("Database cleanup error", error=str(e))
-            return 0
+        # Again: another process may have copied an old row to its memory before the delete
+        self._announce_clear(namespace)
+        return count
 
-    async def _get_db_entry_count(self, namespace: str | None = None) -> int:
-        """Get count of entries in database."""
+    def _announce_clear(self, namespace: str | None) -> None:
+        """Tell the other processes; this one drops its memory copies itself."""
+        version_key, token = namespace or _ALL_NAMESPACES, uuid.uuid4().hex
+        self._execute(
+            text(
+                """
+                INSERT INTO cache_entries (cache_key, namespace, data, data_size)
+                VALUES (:key, :versions, CAST(:token AS jsonb), 0)
+                ON CONFLICT (cache_key) DO UPDATE SET data = EXCLUDED.data, last_accessed = NOW()
+            """
+            ),
+            {"key": version_key, "versions": VERSION_NAMESPACE, "token": json.dumps(token)},
+        )
+        self._versions[version_key] = token
+
+    async def _get_db_totals(self, namespace: str | None = None) -> tuple[int, int]:
+        """Number of entries and their serialized bytes in the database. Raises if L2 fails."""
         if not self.db_session:
-            return 0
-
-        try:
-            if namespace:
-                rows = await self._run(
-                    text("SELECT COUNT(*) FROM cache_entries WHERE namespace = :namespace"),
-                    {"namespace": namespace},
-                )
-            else:
-                rows = await self._run(text("SELECT COUNT(*) FROM cache_entries"))
-
-            return cast(int, rows[0][0] or 0)
-
-        except Exception as e:
-            logger.sync_error("Database entry count error", error=str(e))
-            return 0
+            return 0, 0
+        rows = await self._run(
+            text(
+                """
+                SELECT COUNT(*), COALESCE(SUM(data_size), 0) FROM cache_entries
+                WHERE namespace <> :versions
+                AND (CAST(:namespace AS text) IS NULL OR namespace = :namespace)
+            """
+            ),
+            {"versions": VERSION_NAMESPACE, "namespace": namespace},
+        )
+        return int(rows[0][0]), int(rows[0][1])
 
     async def _get_namespace_stats(self, namespace: str) -> dict[str, Any]:
-        """Get statistics for a specific namespace."""
+        """Database statistics of one namespace. Raises if L2 fails."""
         if not self.db_session:
             return {}
-
-        try:
-            rows = await self._run(
-                text("SELECT * FROM cache_stats WHERE namespace = :namespace"),
-                {"namespace": namespace},
-            )
-            return dict(rows[0]._mapping) if rows else {}
-
-        except Exception as e:
-            logger.sync_error("Database namespace stats error", error=str(e))
-            return {}
+        rows = await self._run(
+            text("SELECT * FROM cache_stats WHERE namespace = :namespace"),
+            {"namespace": namespace},
+        )
+        return dict(rows[0]._mapping) if rows else {}
 
     async def get_distinct_namespaces(self) -> list[str]:
         """Get all distinct cache namespaces from database."""
@@ -861,7 +1026,11 @@ class CacheService:
 
         try:
             rows = await self._run(
-                text("SELECT DISTINCT namespace FROM cache_entries ORDER BY namespace")
+                text(
+                    "SELECT DISTINCT namespace FROM cache_entries "
+                    "WHERE namespace <> :versions ORDER BY namespace"
+                ),
+                {"versions": VERSION_NAMESPACE},
             )
             namespaces = [row[0] for row in rows]
             logger.sync_debug(
@@ -1015,20 +1184,3 @@ async def clear_all_annotations(db_session: Session | AsyncSession | None = None
     """Clear all annotation cache entries."""
     cache = get_cache_service(db_session)
     return await cache.clear_namespace("annotations")
-
-
-def get_stats_sync(
-    namespace: str | None = None, db_session: Session | AsyncSession | None = None
-) -> dict[str, Any]:
-    """Get cache statistics (sync version for compatibility)."""
-    cache = get_cache_service(db_session)
-    # Create async task to get stats
-    import asyncio
-
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-    return loop.run_until_complete(cache.get_stats(namespace))
