@@ -130,6 +130,13 @@ def create_or_update_invited_user(
         db.flush()
         return user, invite_token, True
 
+    if not user.is_active:
+        raise ResourceConflictError(
+            "User",
+            f"{user.email} belongs to a deactivated account. Activate it in the user management, "
+            "then invite the person again",
+        )
+
     # Never downgrade an existing admin or curator when inviting as reviewer.
     if user.role == "viewer" and role in ("curator", "reviewer"):
         refuse_unproven_account(db, user)

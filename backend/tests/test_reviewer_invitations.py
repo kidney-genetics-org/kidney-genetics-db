@@ -112,3 +112,22 @@ async def test_invite_returns_url_without_smtp_and_rejects_bad_orcid_and_non_adm
     assert again.status_code == 201, again.text
     assert again.json()["created"] is False
     assert set(again.json()["clinical_groups"]) == {"cakut", "complement", "neoplasia"}
+
+
+@pytest.mark.integration
+async def test_inviting_a_deactivated_user_says_so(async_client, db_session, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    admin = get_or_create_user(db_session, "inv_adm3", "inv_adm3@example.org", "Pw-1!", "admin")
+    left = get_or_create_user(db_session, "inv_left", "inv_left@example.org", "Pw-1!", "viewer")
+    left.is_active = False
+    db_session.commit()
+
+    resp = await async_client.post(
+        "/api/admin/reviews/invite",
+        json={"full_name": "X", "email": "INV_left@example.org", "clinical_groups": ["cakut"]},
+        headers=_bearer(admin),
+    )
+    assert resp.status_code == 409
+    assert "deactivated account" in resp.text
+    db_session.refresh(left)
+    assert (left.role, left.is_active) == ("viewer", False)
