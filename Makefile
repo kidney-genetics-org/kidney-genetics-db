@@ -1,7 +1,7 @@
 # Kidney Genetics Database - Development Makefile
 # Usage: make [command]
 
-.PHONY: help install install-backend install-frontend install-mcp check check-backend check-frontend check-mcp dev-up dev-down dev-logs hybrid-up hybrid-down services-up services-down dev-import-volumes require-no-prod db-drop db-reset db-clean db-seed-initial db-backup-full db-restore-full status clean-all clean-backend backend frontend worker worker-debug mcp mcp-build mcp-test lint lint-backend lint-frontend lint-mcp lint-fix lint-fix-backend lint-fix-frontend lint-fix-mcp format format-backend format-frontend format-mcp format-check test test-unit test-integration test-coverage test-failed test-frontend scrapers-test scrapers-test-literature scrapers-test-diagnostics contract-check-live prod-build prod-up prod-down prod-logs prod-restart prod-health prod-test-up prod-test-down prod-test-logs prod-test-health npm-network-create npm-network-check security bandit pip-audit npm-audit ci ci-backend ci-frontend ci-mcp benchmark-pipeline benchmark-pipeline-fresh
+.PHONY: help install install-backend install-frontend install-mcp check check-backend check-frontend check-mcp dev-up dev-down dev-logs hybrid-up hybrid-down services-up services-down dev-import-volumes require-dev-volumes require-no-prod db-drop db-reset db-clean db-seed-initial db-backup-full db-restore-full status clean-all clean-backend backend frontend worker worker-debug mcp mcp-build mcp-test lint lint-backend lint-frontend lint-mcp lint-fix lint-fix-backend lint-fix-frontend lint-fix-mcp format format-backend format-frontend format-mcp format-check test test-unit test-integration test-coverage test-failed test-frontend scrapers-test scrapers-test-literature scrapers-test-diagnostics contract-check-live prod-build prod-up prod-down prod-logs prod-restart prod-health prod-test-up prod-test-down prod-test-logs prod-test-health npm-network-create npm-network-check security bandit pip-audit npm-audit ci ci-backend ci-frontend ci-mcp benchmark-pipeline benchmark-pipeline-fresh
 
 # Docker Compose v2 is the supported repository baseline.
 DOCKER_COMPOSE := docker compose
@@ -16,7 +16,7 @@ DEV_POSTGRES := $(SERVICES_COMPOSE) exec -T postgres
 # Without --env-file, Compose interpolates ${POSTGRES_PASSWORD} and friends from the shell
 # or .env only, not from .env.production. A root .env stays loaded first, as before.
 PROD_COMPOSE = $(DOCKER_COMPOSE) $(if $(wildcard .env),--env-file .env) --env-file .env.production -f docker-compose.prod.yml
-PROD_TEST_COMPOSE := $(PROD_TEST_COMPOSE)
+PROD_TEST_COMPOSE := $(DOCKER_COMPOSE) -f docker-compose.prod.test.yml
 
 # Default target - show help
 help:
@@ -53,6 +53,7 @@ help:
 	@echo "  make dev-down        - Stop all Docker services"
 	@echo "  make dev-logs        - Show Docker logs (follow mode)"
 	@echo "  make dev-import-volumes - Once: copy data from the old shared Compose project"
+	@echo "  FRESH=yes            - Start with an empty database although such old data exists"
 	@echo ""
 	@echo "🔧 SERVICE MANAGEMENT:"
 	@echo "  make services-up     - Start only DB/Redis in Docker"
@@ -183,7 +184,7 @@ hybrid-down: require-no-prod
 # ════════════════════════════════════════════════════════════════════
 
 # Start all services in Docker
-dev-up:
+dev-up: require-dev-volumes
 	@echo "Starting full Docker development environment..."
 	@mkdir -p backend/.cache backend/data
 	@$(DEV_COMPOSE) up -d || { \
@@ -213,7 +214,7 @@ dev-logs:
 # ════════════════════════════════════════════════════════════════════
 
 # Start database and Redis in Docker
-services-up:
+services-up: require-dev-volumes
 	@echo "Starting database services in Docker..."
 	@$(SERVICES_COMPOSE) up -d --wait || { \
 		echo "❌ Start failed. If a container name is already in use, stop the stack that owns it;"; \
@@ -230,21 +231,65 @@ services-down:
 	@$(SERVICES_COMPOSE) down
 	@echo "✅ Docker services stopped"
 
-# One-time step for a development machine (docs/development.md): before the dev stacks got
-# their own project name, they shared the project named after the checkout directory with
-# production. Stops that old stack and copies its volumes. The old volumes are only read.
-OLD_DEV_PROJECT ?= $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')
+# Before the dev stacks got their own project name, they shared the project named after the
+# checkout directory with production. dev-import-volumes copies the volumes of that old
+# project once (docs/development.md). It only ever reads the old ones.
+OLD_DEV_PROJECT ?= $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g; s/^[_-]*//')
+OLD_DEV_DB = $(OLD_DEV_PROJECT)_postgres_data
+NEW_DEV_DB := $(DEV_PROJECT)_postgres_data
+# postgres_data comes last: when it is there, the whole import is finished.
+DEV_VOLUMES := backend_cache backend_data redis_data postgres_data
+# The volume <new>_importing exists while <new> is being copied. It outlives an interrupted
+# import, so that a partial copy is neither started nor taken for a finished one.
+IMPORTING := _importing
+HAS_VOLUME := has() { docker volume inspect "$$1" >/dev/null 2>&1; }
+
+# Prerequisite of every target that starts a dev stack: do not silently begin with an empty
+# database while the old one still waits to be imported.
+require-dev-volumes:
+	@$(HAS_VOLUME); \
+	for v in $(DEV_VOLUMES); do \
+		if has $(DEV_PROJECT)_$${v}$(IMPORTING); then \
+			echo "❌ The copy of $(DEV_PROJECT)_$$v was interrupted. Repeat it: make dev-import-volumes"; \
+			exit 1; \
+		fi; \
+	done; \
+	if [ "$(FRESH)" != yes ] && has $(OLD_DEV_DB) && ! has $(NEW_DEV_DB); then \
+		echo "❌ Your database is still in the volume $(OLD_DEV_DB); the dev stacks now use $(NEW_DEV_DB)."; \
+		echo "   Keep the data:                make dev-import-volumes"; \
+		echo "   Start with an empty database: repeat this command with FRESH=yes (the old volume stays)"; \
+		exit 1; \
+	fi
+
 dev-import-volumes: require-no-prod
-	@[ "$(OLD_DEV_PROJECT)" != "$(DEV_PROJECT)" ] || { echo "❌ Old and new project are the same"; exit 1; }
+	@$(HAS_VOLUME); \
+	[ "$(OLD_DEV_PROJECT)" != "$(DEV_PROJECT)" ] || { echo "❌ Old and new project are the same"; exit 1; }; \
+	has $(OLD_DEV_DB) || { \
+		echo "❌ Nothing imported: there is no volume $(OLD_DEV_DB). If the checkout had another"; \
+		echo "   directory name: make dev-import-volumes OLD_DEV_PROJECT=<old-directory-name>"; exit 1; }; \
+	if has $(NEW_DEV_DB) && ! has $(NEW_DEV_DB)$(IMPORTING); then \
+		echo "❌ Nothing imported: $(NEW_DEV_DB) exists already, from an earlier import or from a"; \
+		echo "   start with an empty database. To replace it with a copy of $(OLD_DEV_DB)"; \
+		echo "   (this deletes the data now in $(NEW_DEV_DB)):"; \
+		echo "     make dev-down && docker volume rm $(NEW_DEV_DB) && make dev-import-volumes"; \
+		exit 1; \
+	fi
 	@$(DOCKER_COMPOSE) -p $(OLD_DEV_PROJECT) -f docker-compose.yml down
-	@set -e; for v in postgres_data redis_data backend_cache backend_data; do \
-		old=$(OLD_DEV_PROJECT)_$$v; new=$(DEV_PROJECT)_$$v; \
-		if ! docker volume inspect $$old >/dev/null 2>&1; then echo "- $$old: not there, skipped"; continue; fi; \
-		if docker volume inspect $$new >/dev/null 2>&1; then echo "- $$new: exists already, skipped (docker volume rm it first to import)"; continue; fi; \
+	@set -e; $(HAS_VOLUME); \
+	for v in $(DEV_VOLUMES); do \
+		old=$(OLD_DEV_PROJECT)_$$v; new=$(DEV_PROJECT)_$$v; marker=$${new}$(IMPORTING); \
+		if ! has $$old; then echo "- $$old: not there, skipped"; continue; fi; \
+		if has $$marker; then \
+			if has $$new; then docker volume rm $$new >/dev/null; fi; \
+		elif has $$new; then \
+			echo "- $$new: exists already, kept"; continue; \
+		fi; \
+		docker volume create $$marker >/dev/null; \
 		docker volume create --label com.docker.compose.project=$(DEV_PROJECT) \
 			--label com.docker.compose.volume=$$v $$new >/dev/null; \
-		docker run --rm -v $$old:/from:ro -v $$new:/to redis:7-alpine cp -a /from/. /to/ \
-			|| { docker volume rm $$new >/dev/null; exit 1; }; \
+		docker run --rm -v $$old:/from:ro -v $$new:/to redis:7-alpine cp -a /from/. /to/ || { \
+			echo "❌ Copying $$old failed. Repeat it: make dev-import-volumes"; exit 1; }; \
+		docker volume rm $$marker >/dev/null; \
 		echo "✓ $$old -> $$new"; \
 	done
 	@echo "✅ Done. The $(OLD_DEV_PROJECT)_* volumes were kept."
@@ -309,12 +354,14 @@ mcp-test:
 # DATABASE MANAGEMENT
 # ════════════════════════════════════════════════════════════════════
 
+RECREATE_DEV_DB := $(DEV_POSTGRES) psql -v ON_ERROR_STOP=1 -U kidney_user -d postgres \
+	-c "DROP DATABASE IF EXISTS kidney_genetics WITH (FORCE)" -c "CREATE DATABASE kidney_genetics"
+
 # Drop and recreate the development database (disconnects all users)
 db-drop: confirm-db-drop
 	@$(MAKE) services-up
 	@echo "🗑️  Dropping database (will disconnect all users)..."
-	@$(DEV_POSTGRES) psql -v ON_ERROR_STOP=1 -U kidney_user -d postgres \
-		-c "DROP DATABASE IF EXISTS kidney_genetics WITH (FORCE)" -c "CREATE DATABASE kidney_genetics"
+	@$(RECREATE_DEV_DB)
 	@echo "✅ Database dropped and recreated"
 
 # Complete database reset (drop and recreate)
@@ -432,9 +479,9 @@ check-mcp:
 # contract-verify only compares generated code with the committed snapshot. This compares the
 # API paths the MCP server uses with the OpenAPI document of the backend in this checkout.
 contract-check-live:
-	@tmp=$$(mktemp) && trap 'rm -f "$$tmp"' EXIT && \
-	(cd backend && uv run python -c "import json, sys; from app.main import app; json.dump(app.openapi(), open(sys.argv[1], 'w'))" "$$tmp") && \
-	$(MAKE) -C mcp contract-check-live OPENAPI="$$tmp"
+	@mkdir -p backend/.cache
+	@cd backend && uv run python -c "import json; from app.main import app; json.dump(app.openapi(), open('.cache/openapi-live.json', 'w'))"
+	@$(MAKE) -C mcp contract-check-live OPENAPI="$(CURDIR)/backend/.cache/openapi-live.json"
 
 scrapers-test: scrapers-test-literature scrapers-test-diagnostics
 	@echo "✅ Scraper tests complete!"
@@ -612,15 +659,17 @@ db-backup-full:
 	$(DEV_POSTGRES) psql -U kidney_user -d kidney_genetics -Atc "SELECT version_num FROM alembic_version" > $$dir/current_revision.txt; \
 	echo "✅ Backup created: $$dir/database_full.sql (revision $$(cat $$dir/current_revision.txt))"
 
-# Replace the development database with a dump made by db-backup-full
+# Replace the development database with a dump made by db-backup-full. A recipe line with
+# $(MAKE) runs even under `make -n`, so such a line must do nothing else.
 db-restore-full: confirm-db-restore-full
+	@$(MAKE) services-up
 	@echo "Available full backups:"
 	@ls backups/*/database_full.sql 2>/dev/null | cut -d/ -f2 | sed 's/^/  - /' | grep . || echo "  No full backups found"
 	@timestamp="$(BACKUP)"; \
 	[ -n "$$timestamp" ] || { printf 'Backup to restore (e.g. 20250822_143022, or pass BACKUP=...): '; read -r timestamp; }; \
 	dump=backups/$$timestamp/database_full.sql; \
 	[ -s "$$dump" ] || { echo "❌ Backup not found or empty: $$dump"; exit 1; }; \
-	$(MAKE) db-drop CONFIRM=yes && \
+	$(RECREATE_DEV_DB) && \
 	$(DEV_POSTGRES) psql -q -v ON_ERROR_STOP=1 --single-transaction -U kidney_user -d kidney_genetics < "$$dump" && \
 	echo "✅ Restored $$dump. If the code is newer, run: cd backend && uv run alembic upgrade head"
 
@@ -815,8 +864,10 @@ prod-test-health:
 	@echo ""
 	@docker ps --filter "name=kidney_genetics" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 
-# Network management (aligned with docker-compose.prod.yml)
-NPM_SHARED_NETWORK_NAME ?= npm_default
+# Network management. Compose reads the name for docker-compose.prod.yml from the shell,
+# .env.production, .env, or falls back to the default; look in the same places.
+env_file_value = $(shell sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$(1)[[:space:]]*=[[:space:]]*[\"']?([A-Za-z0-9_.-]+).*/\2/p" $(2) 2>/dev/null | tail -n 1)
+NPM_SHARED_NETWORK_NAME ?= $(or $(call env_file_value,NPM_SHARED_NETWORK_NAME,.env.production),$(call env_file_value,NPM_SHARED_NETWORK_NAME,.env),npm_default)
 
 npm-network-create:
 	@echo "🌐 Creating shared $(NPM_SHARED_NETWORK_NAME)..."

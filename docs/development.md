@@ -66,21 +66,27 @@ development stack, use `make dev-up` and `make dev-down` instead.
 ### Upgrading an older checkout
 
 The development stacks used to share the Compose project named after the checkout
-directory with production. They now use their own project, `kidney-genetics-db-dev`, so
-the first start after the change creates empty volumes. To keep your local database, run
-this once on a development machine, before `make hybrid-up` or `make dev-up`:
+directory with production. They now use their own project, `kidney-genetics-db-dev`, with
+its own volumes. While your database exists only under the old name, `make hybrid-up` and
+`make dev-up` stop and ask you to decide:
 
 ```bash
-make dev-import-volumes
-# If the checkout had another directory name when the data was created:
-make dev-import-volumes OLD_DEV_PROJECT=<old-directory-name>
+make dev-import-volumes     # keep the data: copy the old volumes, once
+make hybrid-up FRESH=yes    # or start with an empty database
 ```
 
-It stops the old containers and copies the volumes. It never deletes the old ones, and it
-refuses to run while production containers run on the host. Without old data to keep,
-remove the old containers instead: `docker compose -p <old-directory-name> down`. The
-production-test stack also starts with empty volumes; run `make prod-test-down` on the old
-revision first if it is still running.
+The import stops the old containers and copies the volumes. It never deletes or changes the
+old ones, and it refuses to run while production containers run on the host. If it is
+interrupted, run it again. If you already started with an empty database, it says how to
+replace that one. If the checkout had another directory name when the data was created,
+nothing can be detected: run `make dev-import-volumes OLD_DEV_PROJECT=<old-directory-name>`
+before the first start.
+
+A bare `docker compose up` does not make these checks. If a start fails because the old
+containers still hold the names, remove them with
+`docker compose -p <old-directory-name> down`. The production-test stack also starts
+with empty volumes; run `make prod-test-down` on the old revision first if it is still
+running.
 
 ### Access points
 
