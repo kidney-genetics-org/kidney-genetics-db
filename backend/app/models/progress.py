@@ -92,8 +92,11 @@ class DataSourceProgress(Base):
 
 
 def _public_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
-    """Checkpoint metadata for status/WebSocket payloads: a gene count, not every gene ID."""
+    """Checkpoint metadata for status/WebSocket payloads: counts, not every gene ID or page."""
     public = dict(metadata or {})
     if isinstance(public.get("gene_ids"), list):
         public["gene_count"] = len(public.pop("gene_ids"))
+    if "retry_pages" in public:
+        entries = public.pop("retry_pages") or []
+        public["retry_page_count"] = sum(len(entry.get("pages") or []) for entry in entries)
     return public
