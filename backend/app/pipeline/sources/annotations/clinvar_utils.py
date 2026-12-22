@@ -15,7 +15,7 @@ _PROTEIN_CHANGE_RE = re.compile(r"\((p\..*?)\)")
 _PROTEIN_POSITION_RE = re.compile(r"[A-Za-z]{3}(\d+)")
 # Stop in the *resulting* protein: after the position, and not itself a position (Ter100Gln)
 _STOP_GAIN_RE = re.compile(r"\d.*(?:Ter|\*)(?!\d)")
-_STOP_LOST_RE = re.compile(r"^p\.\(?(?:[A-Z][a-z]{2}\d+_)?(?:Ter|\*)\d+")
+_STOP_LOST_RE = re.compile(r"^p\.\(?(?:[A-Z][a-z]{2}\d+_)?(?:Ter|\*)\d+(?!\d|ins)")
 # Met1 replaced, deleted or unknown; p.Met1ext-5 (N-terminal extension) is not a loss
 _START_LOST_RE = re.compile(r"^p\.\(?Met1(?:\?|_\S*del|del|(?!Met)[A-Z][a-z]{2}(?!ext))")
 # Exact c. positions, e.g. c.-15+1G>A, c.318_320+2del, c.*123del. Uncertain breakpoints

@@ -33,6 +33,8 @@ PKD1 = "NM_001009944.3(PKD1):"
         ("c.5014_5015del (p.Arg1672fs)", "truncating", "frameshift variant"),
         ("c.5014_5015del (p.Arg1672GlyfsTer98)", "truncating", "frameshift variant"),
         ("c.12901_12912del (p.Leu4301_Ter4304del)", "other", "stop lost"),
+        # The stop itself stays when residues are inserted in front of it
+        ("c.12909_12910insAAA (p.Val4303_Ter4304insLys)", "inframe", "inframe_indel"),
         # Start codon
         ("c.1A>G (p.Met1?)", "truncating", "start lost"),
         ("c.1A>G (p.Met1Val)", "truncating", "start lost"),
