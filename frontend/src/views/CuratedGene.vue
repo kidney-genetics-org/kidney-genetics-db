@@ -489,7 +489,9 @@ const pageDescription = computed(() => {
       ? 'completed'
       : state === 'declined'
         ? 'returned to pool'
-        : `${pendingCount.value} ${pendingCount.value === 1 ? 'association' : 'associations'} to review`
+        : state === 'withdrawn'
+          ? 'no longer assigned to you'
+          : `${pendingCount.value} ${pendingCount.value === 1 ? 'association' : 'associations'} to review`
   return pos != null && total != null
     ? `Gene ${pos} of ${total} in your batch · ${statusText}`
     : statusText
@@ -591,7 +593,13 @@ const loadReviewContext = async () => {
   reviewContextLoading.value = true
   try {
     const context = await reviewsApi.getGeneContext(props.symbol)
-    if (seq === contextSeq) reviewContext.value = context
+    if (seq !== contextSeq) return
+    const held = reviewContext.value
+    // The gene was taken back while the reviewer had it open: say so, and keep unsent text in view
+    reviewContext.value =
+      held?.assignment_id != null && context.assignment_id == null
+        ? { ...held, assigned: false, assignment_state: 'withdrawn' }
+        : context
   } catch {
     // First load: the public view. Refresh: keep the context, or the review panel would close
   } finally {

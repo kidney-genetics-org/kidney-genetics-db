@@ -326,6 +326,29 @@ describe('CuratedGene review drafts', () => {
     w.unmount()
   })
 
+  it('shows the unsent comment when a reload finds the gene taken back', async () => {
+    const { w, button, score } = await mountGene()
+    document.body.append(w.element)
+    await score(8).trigger('click')
+    await w.get('#review-comment').setValue('Worth keeping')
+    mockSubmit.mockRejectedValueOnce({ response: { status: 409 } })
+    await button('Release').trigger('click')
+    await flushPromises()
+
+    // The API leaves out a withdrawn assignment
+    mockContext.mockResolvedValue({
+      ...CONTEXT,
+      assigned: false,
+      assignment_id: null,
+      assignment_state: null
+    })
+    await button('Reload record').trigger('click')
+    await flushPromises()
+    expect(w.get('aside').text()).toContain('This gene is no longer assigned to you.')
+    expect(w.get('[data-testid="unsent-comment"]').text()).toContain('Worth keeping')
+    w.unmount()
+  })
+
   it.each([
     ['another association is left', [association(2)]],
     ['none is left', []]

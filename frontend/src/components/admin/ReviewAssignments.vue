@@ -162,7 +162,8 @@ async function release() {
       </CardTitle>
       <p v-if="stuck" class="text-sm text-muted-foreground">
         A stuck gene belongs to someone who can no longer review: the account is deactivated or has
-        no reviewing role. Nobody else can review the gene until it is released or reassigned.
+        no reviewing role. The gene returns to the pool when the next genes are assigned; you can
+        release or reassign it now.
       </p>
     </CardHeader>
     <CardContent class="px-0 pb-0">

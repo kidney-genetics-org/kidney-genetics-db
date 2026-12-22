@@ -1,6 +1,6 @@
 /** Response bodies the API can return for a failed request. */
 interface ApiErrorBody {
-  error?: { detail?: unknown; message?: unknown }
+  error?: { detail?: unknown; message?: unknown } | string // a string from the rate limiter
   detail?: unknown
 }
 
@@ -15,16 +15,21 @@ const text = (value: unknown): string | undefined =>
  * error's own message.
  */
 export function getApiErrorMessage(error: unknown, fallback?: string): string {
-  const err = error as { response?: { data?: ApiErrorBody }; message?: unknown } | null | undefined
+  const err = error as
+    { response?: { status?: number; data?: ApiErrorBody }; message?: unknown } | null | undefined
   const data = err?.response?.data
+  const body = typeof data?.error === 'object' ? data.error : undefined
   const first = Array.isArray(data?.detail)
     ? (data.detail[0] as { msg?: unknown } | undefined)
     : undefined
   return (
-    text(data?.error?.detail) ??
-    text(data?.error?.message) ??
+    text(body?.detail) ??
+    text(body?.message) ??
     text(data?.detail) ??
     text(first?.msg) ??
+    (err?.response?.status === 429
+      ? 'Too many requests. Please wait a minute and try again.'
+      : undefined) ??
     fallback ??
     text(err?.message) ??
     'Request failed'

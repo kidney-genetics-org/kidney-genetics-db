@@ -116,6 +116,14 @@ describe('AdminUserManagement status toggle (#317)', () => {
     expect(document.getElementById('role')!.hasAttribute('disabled')).toBe(false)
   })
 
+  it('names every role an account can have', async () => {
+    store.getAllUsers.mockResolvedValueOnce([{ ...user, role: 'reviewer' }, self])
+    await mountView()
+    rowButtons('curator1')[0].click()
+    await flushPromises()
+    expect(document.getElementById('role')!.textContent).toContain('reviewer')
+  })
+
   it('asks before deactivating another user; Cancel does nothing', async () => {
     await mountView()
     rowButtons('curator1')[1].click()

@@ -8,7 +8,8 @@ import type { EvidenceStrength } from './curation'
 export type ReviewState = 'in_review' | 'changes_requested' | 'under_discussion'
 export type ReviewDecision =
   'release' | 'release_minor_edits' | 'do_not_release' | 'outside_expertise'
-export type AssignmentState = 'assigned' | 'completed' | 'declined'
+/** 'withdrawn' is set by the page: the API leaves out a gene that was taken back */
+export type AssignmentState = 'assigned' | 'completed' | 'declined' | 'withdrawn'
 
 export interface ReviewChecks {
   entity: boolean

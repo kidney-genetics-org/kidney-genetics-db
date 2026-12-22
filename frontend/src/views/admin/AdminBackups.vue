@@ -214,9 +214,9 @@
         <AlertDialogHeader>
           <AlertDialogTitle>Delete expired backups?</AlertDialogTitle>
           <AlertDialogDescription>
-            This permanently deletes every completed backup whose expiry date is more than
-            {{ stats.retentionDays }} days in the past (the retention period), including its file.
-            This action cannot be undone.
+            This permanently deletes every backup past its expiry date, except the newest usable
+            one, and backup files older than {{ stats.retentionDays }} days that are not in this
+            list. This action cannot be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

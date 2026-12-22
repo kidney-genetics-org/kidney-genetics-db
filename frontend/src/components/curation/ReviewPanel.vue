@@ -409,7 +409,9 @@ async function submit(decision: ReviewDecision): Promise<void> {
         {{
           assignmentState === 'declined'
             ? 'This gene was returned to the pool as outside your expertise.'
-            : 'This assignment is complete.'
+            : assignmentState === 'withdrawn'
+              ? 'This gene is no longer assigned to you.'
+              : 'This assignment is complete.'
         }}
       </p>
       <!-- Closed by someone else while the reviewer was writing: let them copy the text -->

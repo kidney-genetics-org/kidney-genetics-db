@@ -27,6 +27,7 @@ import {
   UserPlus,
   UserX,
   ShieldCheck,
+  ClipboardCheck,
   PenLine,
   Eye
 } from 'lucide-vue-next'
@@ -111,7 +112,7 @@ const userFormData = ref({
   is_verified: false
 })
 
-const roles = ['admin', 'curator', 'viewer']
+const roles = ['admin', 'curator', 'reviewer', 'viewer']
 
 // Computed
 const filteredUsers = computed(() => {
@@ -130,6 +131,7 @@ const filteredUsers = computed(() => {
 const ROLE_INFO = {
   admin: { icon: ShieldCheck, tip: 'Admin: full access, including users, pipelines and backups' },
   curator: { icon: PenLine, tip: 'Curator: can curate genes and review staging' },
+  reviewer: { icon: ClipboardCheck, tip: 'Reviewer: can review the genes assigned to them' },
   viewer: { icon: Eye, tip: 'Viewer: read-only access' }
 }
 const loadError = ref(null)
@@ -731,7 +733,7 @@ onMounted(() => {
           <AlertDialogTitle>Deactivate user?</AlertDialogTitle>
           <AlertDialogDescription>
             "{{ deactivatingUser?.username }}" will no longer be able to sign in until the account
-            is activated again.
+            is activated again. Genes still waiting for this person's review go back to the pool.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

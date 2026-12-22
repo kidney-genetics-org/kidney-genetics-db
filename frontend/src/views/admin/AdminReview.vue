@@ -572,7 +572,11 @@ async function submitInvite() {
       copiedInviteUrl.value = false
     } else {
       inviteOpen.value = false
-      toast.success(`Invitation sent to ${res.email}.`)
+      toast.success(
+        res.created
+          ? `Invitation sent to ${res.email}.`
+          : `${res.email} already has an account and can review with it now.`
+      )
     }
   } catch (err) {
     inviteError.value = getApiErrorMessage(err, 'Could not send the invitation.')
