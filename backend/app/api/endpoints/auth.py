@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.email import email_enabled, send_email
 from app.core.logging import get_logger
+from app.core.logging.context import bind_context
 from app.core.rate_limit import LIMIT_AUTH_LOGIN, LIMIT_AUTH_REFRESH, LIMIT_AUTH_REGISTER, limiter
 from app.core.security import (
     create_access_token,
@@ -55,7 +56,9 @@ oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_e
 
 # Dependency to get current user from token
 async def get_current_user(
-    token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI passes it; direct calls need not
 ) -> User:
     """Get current authenticated user from JWT token"""
     credentials_exception = HTTPException(
@@ -86,6 +89,12 @@ async def get_current_user(
 
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user")
+
+    # For this request's log rows: the endpoint's through the context, the middleware's row
+    # through request.state, because a context set here does not reach the middleware
+    bind_context(user_id=user.id)
+    if request is not None:
+        request.state.user_id = user.id
 
     # A login lock stops password guessing; it does not end sessions already open (#374)
     return user
