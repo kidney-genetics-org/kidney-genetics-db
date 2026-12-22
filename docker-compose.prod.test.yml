@@ -192,8 +192,9 @@ services:
     ports:
       - "127.0.0.1:8080:8080"  # Bind to localhost only (port 8080 internal)
     environment:
-      API_BASE_URL: http://localhost:8001
-      WS_URL: ws://localhost:8001
+      # Same origin, through nginx: the CSP allows nothing else
+      API_BASE_URL: ""
+      WS_URL: /ws
       ENVIRONMENT: test
     depends_on:
       backend:
