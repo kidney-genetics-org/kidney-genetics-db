@@ -11,7 +11,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db
+from app.api.deps import get_db, reject_nul_bytes
 from app.core.cache_service import get_cache_service
 from app.core.datasource_config import API_DEFAULTS_CONFIG
 from app.core.dependencies import require_curator
@@ -35,7 +35,7 @@ from app.schemas.network import (
     HPOClassificationResponse,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
 logger = get_logger(__name__)
 
 # Cache constants for CacheService integration
@@ -45,9 +45,6 @@ METADATA_CACHE_TTL = 300  # 5 minutes
 
 HPO_CACHE_NAMESPACE = "hpo_classifications"
 HPO_CACHE_TTL = 3600  # 1 hour
-
-GENE_IDS_CACHE_NAMESPACE = "gene_ids"
-GENE_IDS_CACHE_TTL = 3600  # 1 hour
 
 # #447: a secondary neoplasia share this large still flags renal-tumour risk (PALB2: 0.33)
 RENAL_NEOPLASIA_MIN_SCORE = 0.25
@@ -121,32 +118,15 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
     return metadata
 
 
-async def invalidate_metadata_cache(db: Session) -> None:
-    """Invalidate metadata cache via CacheService."""
-    cache = get_cache_service(db)
-    await cache.clear_namespace(METADATA_CACHE_NAMESPACE)
+def invalidate_metadata_cache_sync() -> None:
+    """Drop cached filter metadata (called by the annotation pipeline)."""
+    cache = get_cache_service(None)
+    cache.clear_namespace_sync(METADATA_CACHE_NAMESPACE)
     logger.sync_info("Metadata cache invalidated")
 
 
-async def clear_gene_ids_cache(db: Session) -> None:
-    """Clear gene IDs cache via CacheService."""
-    cache = get_cache_service(db)
-    await cache.clear_namespace(GENE_IDS_CACHE_NAMESPACE)
-    logger.sync_info("Gene IDs cache cleared")
-
-
-def invalidate_metadata_cache_sync() -> None:
-    """Sync version for pipeline use."""
-    cache = get_cache_service(None)
-    cache.clear_namespace_sync(METADATA_CACHE_NAMESPACE)
-    logger.sync_info("Metadata cache invalidated (sync)")
-
-
 def clear_gene_ids_cache_sync() -> None:
-    """Sync version for pipeline use."""
-    cache = get_cache_service(None)
-    cache.clear_namespace_sync(GENE_IDS_CACHE_NAMESPACE)
-    logger.sync_info("Gene IDs cache cleared (sync)")
+    """No-op: nothing is cached under gene IDs. Kept until annotation_pipeline drops its call."""
 
 
 def log_slow_query(
@@ -292,10 +272,10 @@ async def get_genes(
     # Apply filters
     if search:
         base_where_clauses.append(
-            "(g.approved_symbol ILIKE :search OR g.hgnc_id ILIKE :search OR "
-            "gs.evidence_tier ILIKE :search OR gs.evidence_group ILIKE :search)"
+            "(g.approved_symbol ILIKE :search ESCAPE '\\' OR g.hgnc_id ILIKE :search ESCAPE '\\')"
         )
-        query_params["search"] = f"%{search}%"
+        escaped = search.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
+        query_params["search"] = f"%{escaped}%"
 
     min_score, max_score = score_range
     if min_score is not None:
@@ -367,7 +347,7 @@ async def get_genes(
         requested_ids = []
         for id_str in filter_ids.split(","):
             id_str = id_str.strip()
-            if id_str.isdigit():
+            if id_str.isdecimal():  # isdigit() also accepts "²", which int() rejects
                 requested_ids.append(int(id_str))
 
         if not requested_ids:
@@ -434,12 +414,15 @@ async def get_genes(
                 if column in field_mapping:
                     sort_fields.append(f"{field_mapping[column]} {direction}")
     else:
-        sort_fields = ["gs.percentage_score DESC NULLS LAST", "g.approved_symbol ASC"]
+        sort_fields = ["evidence_score DESC NULLS LAST", "g.approved_symbol ASC"]
     # Unique final key: without it, LIMIT/OFFSET over ties repeats or skips genes.
     sort_clause = f" ORDER BY {', '.join([*sort_fields, 'g.id ASC'])}"
 
     # Data query - sources and evidence_count fetched via CTE for efficiency
-    # Note: Uses a CTE to pre-aggregate evidence data instead of correlated subqueries
+    # Note: Uses a CTE to pre-aggregate evidence data instead of correlated subqueries.
+    # renal_neoplasia is read only for the page's genes: inside the paged query the planner
+    # detoasts every HPO annotation. The outer query aliases the page as ``g``, so the sort
+    # clause (output columns and g.*) holds in both.
     data_query = f"""
         WITH evidence_agg AS (
             SELECT gene_id,
@@ -447,7 +430,7 @@ async def get_genes(
                    array_agg(DISTINCT source_name ORDER BY source_name) as sources
             FROM gene_evidence
             GROUP BY gene_id
-        )
+        ), page AS MATERIALIZED (
         SELECT
             g.id,
             g.hgnc_id,
@@ -472,12 +455,16 @@ async def get_genes(
                 WHEN 'emerging_evidence' THEN 2
                 ELSE 999
             END as group_sort_order,
-            COALESCE(ea.sources, ARRAY[]::text[]) as sources,
-            {RENAL_NEOPLASIA_SQL} as renal_neoplasia
+            COALESCE(ea.sources, ARRAY[]::text[]) as sources
         FROM genes g
         LEFT JOIN gene_scores gs ON gs.gene_id = g.id
         LEFT JOIN evidence_agg ea ON ea.gene_id = g.id
         WHERE {where_clause}
+        {sort_clause}
+        LIMIT :limit OFFSET :offset
+        )
+        SELECT g.*, {RENAL_NEOPLASIA_SQL} as renal_neoplasia
+        FROM page g
         {sort_clause}
     """
 
@@ -486,7 +473,6 @@ async def get_genes(
     page_size = params["page_size"]
     offset = (page_number - 1) * page_size
 
-    final_query = f"{data_query} LIMIT :limit OFFSET :offset"
     data_params = {**query_params, "limit": page_size, "offset": offset}
 
     def _run_list_queries() -> tuple[int, int, list[Any], int]:
@@ -497,8 +483,8 @@ async def get_genes(
         total_nonzero = int(count_row.total_nonzero or 0)
 
         t1 = time.time()
-        rows = db.execute(text(final_query), data_params).fetchall()
-        log_slow_query("data_query", (time.time() - t1) * 1000, query_preview=final_query)
+        rows = db.execute(text(data_query), data_params).fetchall()
+        log_slow_query("data_query", (time.time() - t1) * 1000, query_preview=data_query)
 
         # Genes with no evidence rows at all (independent of filters); see docstring (#337)
         no_evidence = db.execute(
@@ -760,18 +746,21 @@ async def get_gene_evidence(
 
         evidence = db.query(GeneEvidence).filter(GeneEvidence.gene_id == gene.id).all()
 
-        normalized_scores: dict[int, float | None] = {}
-        if gene.id:
-            result = db.execute(
-                text("""
-                    SELECT evidence_id, normalized_score
-                    FROM combined_evidence_scores
-                    WHERE gene_id = :gene_id
-                """),
+        # Scores come from the gene_scores materialized view, like the gene header (#363): a live
+        # rescoring ranks the evidence of every gene. A source without a score there (nothing
+        # countable, or not refreshed since the evidence was added) reports null.
+        source_scores = (
+            db.execute(
+                text("SELECT source_scores FROM gene_scores WHERE gene_id = :gene_id"),
                 {"gene_id": gene.id},
-            )
-            for row in result:
-                normalized_scores[row[0]] = round(float(row[1]), 4) if row[1] is not None else None
+            ).scalar()
+            or {}
+        )
+        normalized_scores: dict[int, float | None] = {
+            int(e.id): float(source_scores[e.source_name])
+            for e in evidence
+            if source_scores.get(e.source_name) is not None
+        }
 
         evidence_data = transform_evidence_to_jsonapi(evidence, gene.id, normalized_scores)
 
