@@ -23,7 +23,7 @@ from app.pipeline.aggregate import update_all_curations
 logger = get_logger(__name__)
 
 # Indexes the migrations create on each registered materialized view; without the unique one
-# REFRESH ... CONCURRENTLY fails. An unlisted view is not created (KeyError, logged below).
+# REFRESH ... CONCURRENTLY fails.
 MATVIEW_INDEXES: dict[str, tuple[str, ...]] = {
     "gene_scores": (
         "CREATE UNIQUE INDEX idx_gene_scores_gene_id ON gene_scores (gene_id)",
@@ -120,53 +120,74 @@ async def create_database_views(db: Session) -> None:
     try:
         from app.db.views import ALL_VIEWS
 
-        # Check which views already exist (both regular views and materialized views)
-        result = db.execute(
-            text("""
-            SELECT table_name, false FROM information_schema.views
-            WHERE table_schema = 'public'
-            UNION
-            SELECT matviewname, true FROM pg_matviews
-            WHERE schemaname = 'public'
-        """)
+        # Existing views (False) and materialized views (True)
+        existing_views = {
+            row[0]: row[1]
+            for row in db.execute(
+                text("""
+                SELECT table_name, false FROM information_schema.views
+                WHERE table_schema = 'public'
+                UNION
+                SELECT matviewname, true FROM pg_matviews
+                WHERE schemaname = 'public'
+            """)
+            )
+        }
+        existing_indexes = set(
+            db.execute(
+                text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
+            ).scalars()
         )
-        existing_views = {row[0]: row[1] for row in result.fetchall()}
 
         # Create missing views in dependency order
         created_count = 0
         for view_def in ALL_VIEWS:
+            name = safe_identifier(view_def.name)
             materialized = view_def.object_type == "MATERIALIZED VIEW"
-            if materialized and existing_views.get(view_def.name) is False:
+            if materialized and existing_views.get(name) is False:
                 await logger.error(
-                    f"{view_def.name} is a plain view but must be a materialized view, so scores "
-                    f"cannot be refreshed. Run DROP VIEW {view_def.name} CASCADE and restart; "
+                    f"{name} is a plain view but must be a materialized view, so scores "
+                    f"cannot be refreshed. Run DROP VIEW {name} CASCADE and restart; "
                     "startup then creates it and its dependent views again",
-                    view_name=view_def.name,
+                    view_name=name,
                 )
-            elif view_def.name not in existing_views:
-                try:
-                    # Use CREATE OR REPLACE for safer operation
-                    name = safe_identifier(view_def.name)
-                    if materialized:
-                        db.execute(text(f"CREATE MATERIALIZED VIEW {name} AS {view_def.sqltext}"))
-                        for index_sql in MATVIEW_INDEXES[view_def.name]:
-                            db.execute(text(index_sql))
-                    else:
-                        db.execute(text(f"CREATE OR REPLACE VIEW {name} AS {view_def.sqltext}"))
-                    db.commit()  # Commit each view independently
-                    created_count += 1
-                    await logger.info(f"Created view: {view_def.name}")
-                except Exception as e:
-                    # CRITICAL: Rollback failed transaction to prevent subsequent errors
-                    db.rollback()
-                    await logger.warning(
-                        f"Could not create view {view_def.name}: {str(e)}",
-                        view_name=view_def.name,
-                        error_type=type(e).__name__,
-                    )
+                continue
+
+            statements: list[str] = []
+            if name not in existing_views:
+                kind = "MATERIALIZED VIEW" if materialized else "OR REPLACE VIEW"
+                statements.append(f"CREATE {kind} {name} AS {view_def.sqltext}")
+            if materialized:
+                # Only for indexes that are missing: even IF NOT EXISTS waits for a refresh
+                statements += [
+                    index_sql.replace("INDEX ", "INDEX IF NOT EXISTS ", 1)
+                    for index_sql in MATVIEW_INDEXES.get(name, ())
+                    if name not in existing_views
+                    or index_sql.split(" ON ")[0].split()[-1] not in existing_indexes
+                ]
+            if not statements:
+                continue
+            try:
+                for statement in statements:
+                    db.execute(text(statement))
+                db.commit()  # Commit each view independently
+                created_count += 1
+                await logger.info(
+                    f"Created view: {name}"
+                    if name not in existing_views
+                    else f"Restored missing indexes of {name}"
+                )
+            except Exception as e:
+                # CRITICAL: Rollback failed transaction to prevent subsequent errors
+                db.rollback()
+                await logger.warning(
+                    f"Could not create view {name}: {str(e)}",
+                    view_name=name,
+                    error_type=type(e).__name__,
+                )
 
         if created_count > 0:
-            await logger.info(f"Created {created_count} missing views")
+            await logger.info(f"Created or repaired {created_count} views")
         else:
             await logger.info("All required views already exist")
 

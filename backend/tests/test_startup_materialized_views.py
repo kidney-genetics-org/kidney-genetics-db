@@ -28,6 +28,21 @@ async def test_missing_gene_scores_comes_back_with_its_indexes(db_session: Sessi
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("index", ["idx_gene_scores_gene_id", "idx_gene_scores_evidence_tier"])
+async def test_missing_indexes_of_an_existing_view_are_restored(
+    db_session: Session, index: str
+) -> None:
+    migrated = db_session.execute(INDEXES).scalars().all()
+    oid = db_session.execute(text("SELECT 'gene_scores'::regclass::oid")).scalar_one()
+    db_session.execute(text(f"DROP INDEX {index}"))
+    db_session.commit()
+    await create_database_views(db_session)
+    assert db_session.execute(INDEXES).scalars().all() == migrated
+    # The view itself was not rebuilt
+    assert db_session.execute(text("SELECT 'gene_scores'::regclass::oid")).scalar_one() == oid
+
+
+@pytest.mark.integration
 async def test_a_plain_gene_scores_view_is_reported(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
