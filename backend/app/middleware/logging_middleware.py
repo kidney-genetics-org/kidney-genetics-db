@@ -5,10 +5,12 @@ Replaces the existing error handling middleware with enhanced logging
 capabilities, request correlation, and automatic context binding.
 """
 
+import re
 import time
 import traceback
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -18,6 +20,28 @@ from starlette.types import ASGIApp
 from app.core.logging import get_logger
 from app.core.logging.context import bind_context, clear_context, extract_context_from_request
 from app.core.rate_limit import get_client_ip
+
+REDACTED = "[REDACTED]"
+# OAuth code and state, and anything named like a token, secret or password
+_SENSITIVE_PARAM = re.compile(r"(^|_)(code|code_verifier|state)$|token$|secret$|password$", re.I)
+
+
+def redact_params(params: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Replace the values of token-like query parameters."""
+    return [(k, REDACTED if _SENSITIVE_PARAM.search(k) else v) for k, v in params]
+
+
+def redact_url(url: str) -> str:
+    """Replace the values of token-like query parameters in a URL; other URLs stay unchanged."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # a client can send any Referer
+        return "[INVALID URL]"
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    redacted = redact_params(params)
+    if redacted == params:
+        return url
+    return urlunsplit(parts._replace(query=urlencode(redacted, safe="[]/")))
 
 
 class LoggingMiddleware(BaseHTTPMiddleware):
@@ -63,9 +87,15 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             "x-auth-token",
             "x-access-token",
             "authentication",
+            "x-kgdb-service-token",
         }
+        url_headers = {"referer", "location"}  # reset and OAuth links carry their token
         return {
-            key: "[REDACTED]" if key.lower() in sensitive_headers else value
+            key: REDACTED
+            if key.lower() in sensitive_headers
+            else redact_url(value)
+            if key.lower() in url_headers
+            else value
             for key, value in headers.items()
         }
 
@@ -93,7 +123,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         return {
             "ip_address": get_client_ip(request),
             "user_agent": request.headers.get("User-Agent", "unknown"),
-            "referer": request.headers.get("Referer", ""),
+            "referer": redact_url(request.headers.get("Referer", "")),
         }
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
@@ -120,9 +150,9 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         await self.logger.info(
             "Request started",
             method=request.method,
-            url=str(request.url),
+            url=redact_url(str(request.url)),
             path=request.url.path,
-            query_params=dict(request.query_params),
+            query_params=dict(redact_params(request.query_params.multi_items())),
             headers=sanitized_headers,
             client_info=client_info,
             request_body=request_body,
@@ -143,7 +173,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                 error=e,
                 method=request.method,
                 path=request.url.path,
-                url=str(request.url),
+                url=redact_url(str(request.url)),
                 processing_time_ms=int(processing_time),
                 error_type=e.__class__.__name__,
                 error_message=str(e),
