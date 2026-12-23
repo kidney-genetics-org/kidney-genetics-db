@@ -274,13 +274,12 @@ def login(
         }
     )
     # secure=True requires HTTPS; disable in dev so cookies work on localhost
-    is_production = settings.ENVIRONMENT not in ("dev", "development", "test")
     json_response.set_cookie(
         key="refresh_token",
         value=refresh_token,
         httponly=True,
-        secure=is_production,
-        samesite="lax" if not is_production else "strict",
+        secure=settings.secure_cookies,
+        samesite="strict" if settings.secure_cookies else "lax",
         path="/api/auth",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
     )

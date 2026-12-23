@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.core.orcid import validate_orcid
+from app.models.user import RESERVED_USERNAMES
 
 ClinicalGroupKey = Literal[
     "complement",
@@ -41,7 +42,7 @@ class UserRegister(BaseModel):
     @field_validator("username")
     @classmethod
     def validate_username(cls, v: str) -> str:
-        if v.lower() in ["admin", "root", "administrator", "system", "gene-curator-import"]:
+        if v.lower() in RESERVED_USERNAMES:
             raise ValueError("Reserved username")
         return v
 

@@ -270,7 +270,7 @@ def pull_next_batch(
     if clinical_group is not None:
         if clinical_group not in CLINICAL_GROUPS:
             raise DomainValidationError("clinical_group", f"unknown group '{clinical_group}'")
-        if groups and clinical_group not in groups and reviewer.role != "admin":
+        if clinical_group not in groups and reviewer.role != "admin":
             raise PermissionDeniedError(
                 f"a reviewer assigned to '{clinical_group}'", "pulling a batch from this group"
             )

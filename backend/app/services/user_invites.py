@@ -19,7 +19,7 @@ from app.core.security import (
     hash_reset_token,
 )
 from app.models.expert_review import UserIdentity
-from app.models.user import User
+from app.models.user import RESERVED_USERNAMES, User
 
 INVITE_VALID_DAYS = 7
 
@@ -27,7 +27,7 @@ INVITE_VALID_DAYS = 7
 def unique_username(db: Session, email: str, fallback: str = "curator") -> str:
     base = (re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower()) or fallback)[:40]
     name, n = base, 1
-    while db.query(User.id).filter(User.username == name).first():
+    while name in RESERVED_USERNAMES or db.query(User.id).filter(User.username == name).first():
         n += 1
         name = f"{base}{n}"
     return name
@@ -137,9 +137,10 @@ def create_or_update_invited_user(
             "then invite the person again",
         )
 
+    # Whatever its role: the invited person's name, ORCID and groups must not go to a stranger
+    refuse_unproven_account(db, user)
     # Never downgrade an existing admin or curator when inviting as reviewer.
     if user.role == "viewer" and role in ("curator", "reviewer"):
-        refuse_unproven_account(db, user)
         user.role = role
     if full_name and not user.full_name:
         user.full_name = full_name

@@ -18,6 +18,9 @@ from sqlalchemy.orm import relationship, validates
 
 from app.models.base import Base, TimestampMixin
 
+# Not for people: system names, and the account that Gene Curator imports belong to
+RESERVED_USERNAMES = frozenset({"admin", "root", "administrator", "system", "gene-curator-import"})
+
 # Roles that may review, lowest first: the assignment pool and the reviewer endpoints use this
 REVIEWER_ROLES = ("reviewer", "curator", "admin")
 

@@ -1,6 +1,9 @@
 """Which KGDB account a Gene Curator sign-in may open, and how accounts get linked."""
 
+import threading
+import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -12,11 +15,12 @@ from pydantic import SecretStr
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.api.endpoints import oauth_federation
 from app.core.config import settings
 from app.core.exceptions import ResourceConflictError
 from app.core.security import create_access_token
 from app.models.expert_review import UserIdentity
-from app.models.user import User
+from app.models.user import RESERVED_USERNAMES, User
 from app.services import gene_curator_client, user_invites
 from app.services.gene_curator_client import GeneCuratorProvisionResult
 from tests.fixtures.auth import get_or_create_user
@@ -140,7 +144,7 @@ async def test_a_gene_curator_admin_becomes_a_curator_at_most(
             "email": "gc.admin@example.org",
             "email_verified": verified,
             "role": "admin",
-            "scopes": [{"role": "admin"}],
+            "scopes": [{"scope_name": "kidney-genetics", "role": "admin"}],
         }
     )
     assert "oauth_code" in query
@@ -487,3 +491,95 @@ async def test_only_changing_the_email_of_an_inactive_account_frees_the_subject(
     if not released:
         assert "inactive" in (await sign_in(claims))["oauth_error"][0]
         assert _linked_to(db_session, "gc-free") == account_id
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("role", ["reviewer", "curator"])
+async def test_an_unproven_account_with_a_role_is_not_invited(
+    sign_in: Callback, db_session: Session, role: str
+) -> None:
+    """The invited person's name, ORCID and groups must not go to whoever opened it."""
+    await sign_in(
+        {
+            "sub": "gc-held",
+            "email": "held@example.org",
+            "scopes": [{"scope_name": "kidney-genetics", "role": role}],
+        }
+    )
+    account = db_session.query(User).filter(User.email == "held@example.org").one()
+    assert account.role == role
+    with pytest.raises(ResourceConflictError, match="Delete that account"):
+        user_invites.create_or_update_invited_user(
+            db_session, email="held@example.org", full_name="Dr. Expert", role="reviewer"
+        )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("state", ["inactive", "unproven"])
+async def test_provisioning_is_refused_for_unusable_accounts(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session, state: str
+) -> None:
+    admin = _user(db_session, "link_pref", "admin")
+    if state == "inactive":
+        target = _user(db_session, "link_poff", "reviewer")
+        target.is_active = False
+        db_session.commit()
+    else:
+        await sign_in({"sub": "gc-unp", "email": "unproven@example.org"})
+        target = db_session.query(User).filter(User.email == "unproven@example.org").one()
+    with patch(f"{CLIENT}.provision_scope_member") as provision:
+        resp = await async_client.post(
+            f"/api/admin/reviews/users/{target.id}/provision-gene-curator",
+            headers=_bearer(admin),
+            json={"role": "reviewer"},
+        )
+    assert resp.status_code == 409, resp.text
+    provision.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("scope_id", "scope", "role"),
+    [
+        (None, {"scope_id": "k", "scope_name": "kidney-genetics"}, "curator"),
+        (None, {"scope_id": "c", "scope_name": "cardio"}, "viewer"),
+        (None, {}, "viewer"),
+        ("K", {"scope_id": "k", "scope_name": "renamed"}, "curator"),
+        ("k", {"scope_id": "c", "scope_name": "kidney-genetics"}, "viewer"),
+    ],
+)
+def test_only_roles_in_the_kidney_scope_count(
+    monkeypatch: pytest.MonkeyPatch, scope_id: str | None, scope: dict[str, str], role: str
+) -> None:
+    monkeypatch.setattr(settings, "GENE_CURATOR_SCOPE_ID", scope_id)
+    claims = {"role": "viewer", "scopes": [{**scope, "role": "curator"}]}
+    assert oauth_federation._map_gc_role(claims) == role
+
+
+@pytest.mark.unit
+def test_a_login_code_works_once_even_for_simultaneous_requests() -> None:
+    barrier = threading.Barrier(8)
+
+    def use(_: int) -> bool:
+        barrier.wait(5)
+        return oauth_federation._use_handoff("same-code", time.time() + 60)
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(use, range(8))) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("name", sorted(RESERVED_USERNAMES))
+def test_invited_accounts_never_get_a_reserved_username(db_session: Session, name: str) -> None:
+    assert user_invites.unique_username(db_session, name) not in RESERVED_USERNAMES
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("env", "secure"), [("development", False), ("test", False), ("prod", True)]
+)
+def test_cookies_need_https_outside_development(
+    monkeypatch: pytest.MonkeyPatch, env: str, secure: bool
+) -> None:
+    monkeypatch.setattr(settings, "ENVIRONMENT", env)
+    assert settings.secure_cookies is secure

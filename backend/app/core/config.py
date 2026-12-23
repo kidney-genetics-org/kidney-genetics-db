@@ -151,6 +151,11 @@ class Settings(BaseSettings):
     POSTGRES_PASSWORD: SecretStr
     POSTGRES_DB: str = "kidney_genetics"
 
+    @property
+    def secure_cookies(self) -> bool:
+        """Whether cookies need HTTPS: everywhere but in development and tests."""
+        return self.ENVIRONMENT not in ("dev", "development", "test")
+
     @model_validator(mode="before")
     @classmethod
     def skip_datasource_overrides(cls, data: dict[str, Any]) -> dict[str, Any]:

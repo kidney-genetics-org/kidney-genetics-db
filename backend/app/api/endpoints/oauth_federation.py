@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import secrets
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -40,7 +41,8 @@ router = APIRouter(prefix="/api/auth/oauth", tags=["Authentication - OAuth Feder
 _TX_COOKIE = "kgdb_oauth_tx"
 _TX_TTL_SECONDS = 600
 _HANDOFF_TTL_SECONDS = 60
-_USED_HANDOFF_JTIS: dict[str, float] = {}
+_USED_HANDOFF_JTIS: dict[str, float] = {}  # of this process; the API runs in one
+_HANDOFF_LOCK = threading.Lock()
 
 
 class OAuthProviderInfo(BaseModel):
@@ -120,17 +122,33 @@ def _safe_next_path(next_path: str | None, default: str = "/reviews") -> str:
     return default
 
 
-def _prune_used_handoffs() -> None:
+def _use_handoff(jti: str, expires: float) -> bool:
+    """Mark a login code as used; False if it was used before. Requests run in threads."""
     now = time.time()
-    expired = [jti for jti, exp in _USED_HANDOFF_JTIS.items() if exp <= now]
-    for jti in expired:
-        _USED_HANDOFF_JTIS.pop(jti, None)
+    with _HANDOFF_LOCK:
+        for used in [j for j, exp in _USED_HANDOFF_JTIS.items() if exp <= now]:
+            del _USED_HANDOFF_JTIS[used]
+        if jti in _USED_HANDOFF_JTIS:
+            return False
+        _USED_HANDOFF_JTIS[jti] = expires
+        return True
+
+
+def _is_our_scope(scope: dict[str, Any]) -> bool:
+    if settings.GENE_CURATOR_SCOPE_ID:
+        return str(scope.get("scope_id", "")).lower() == settings.GENE_CURATOR_SCOPE_ID.lower()
+    return scope.get("scope_name") == "kidney-genetics"
 
 
 def _map_gc_role(userinfo: dict[str, Any]) -> str:
-    """Role of a new account: curator at most, KGDB admins are only made in KGDB."""
+    """Role of a new account: curator at most, KGDB admins are only made in KGDB.
+
+    Only a role in the kidney-genetics scope counts: Gene Curator hosts other projects too.
+    """
     scopes = userinfo.get("scopes") or []
-    scope_roles = {str(s.get("role", "")).lower() for s in scopes if isinstance(s, dict)}
+    scope_roles = {
+        str(s.get("role", "")).lower() for s in scopes if isinstance(s, dict) and _is_our_scope(s)
+    }
     if userinfo.get("role") == "admin" or "admin" in scope_roles or "curator" in scope_roles:
         return "curator"
     if "reviewer" in scope_roles:
@@ -413,7 +431,7 @@ def _set_tx_cookie(response: Response, tx_jwt: str) -> None:
         max_age=_TX_TTL_SECONDS,
         httponly=True,
         samesite="lax",
-        secure=(settings.ENVIRONMENT != "dev"),
+        secure=settings.secure_cookies,
     )
 
 
@@ -536,7 +554,6 @@ def exchange_oauth_handoff(
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     """Exchange a short-lived single-use OAuth handoff code for KGDB JWT session tokens."""
-    _prune_used_handoffs()
     payload = _decode_token(body.code, "oauth_handoff")
     if payload is None:
         raise HTTPException(
@@ -544,12 +561,12 @@ def exchange_oauth_handoff(
             detail="OAuth login code is invalid or expired",
         )
     jti = str(payload.get("jti") or "")
-    if not jti or jti in _USED_HANDOFF_JTIS:
+    expires = float(payload.get("exp") or (time.time() + _HANDOFF_TTL_SECONDS))
+    if not jti or not _use_handoff(jti, expires):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="OAuth login code has already been used",
         )
-    _USED_HANDOFF_JTIS[jti] = float(payload.get("exp") or (time.time() + _HANDOFF_TTL_SECONDS))
 
     user_id = payload.get("user_id")
     user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
@@ -581,12 +598,11 @@ def exchange_oauth_handoff(
             "expires_in": expires_minutes * 60,
         }
     )
-    is_production = settings.ENVIRONMENT not in ("dev", "development", "test")
     json_response.set_cookie(
         key="refresh_token",
         value=refresh_token_str,
         httponly=True,
-        secure=is_production,
+        secure=settings.secure_cookies,
         samesite="lax",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         path="/api/auth",

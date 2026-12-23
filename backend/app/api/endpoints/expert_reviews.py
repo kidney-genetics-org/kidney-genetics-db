@@ -7,7 +7,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import require_admin, require_reviewer
 from app.core.email import email_enabled
-from app.core.exceptions import GeneNotFoundError
+from app.core.exceptions import GeneNotFoundError, ResourceConflictError
 from app.models.user import User
 from app.schemas.expert_review import (
     AdminReviewOverviewResponse,
@@ -226,6 +226,9 @@ def provision_user_gene_curator(
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:
         raise GeneNotFoundError(f"User {user_id} not found")
+    if not user.is_active:
+        raise ResourceConflictError("User", f"{user.email} belongs to a deactivated account")
+    user_invites.refuse_unproven_account(db, user)
 
     result = user_invites.invite_to_gene_curator(
         db,

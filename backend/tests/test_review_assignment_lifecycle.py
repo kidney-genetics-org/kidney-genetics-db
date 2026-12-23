@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import event
 
+from app.core.exceptions import PermissionDeniedError
 from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene_disease_association import GeneDiseaseAssociation as GDA
 from app.models.gene_disease_association import GeneDiseaseAssociationEvent as Event
@@ -325,3 +326,10 @@ def test_a_curator_may_return_an_import_and_then_edit_it(db_session, curator) ->
     workflow.return_to_draft(db_session, record.id, _seen(record), curator)
     workflow.update(db_session, record.id, AssociationUpdate(evidence_summary="New"), curator)
     assert (record.curator_id, record.reviewer_id) == (curator.id, None)
+
+
+def test_reviewer_without_groups_cannot_pull_from_any(db_session) -> None:
+    _record(db_session, 1)
+    reviewer = _make_reviewer(db_session, "ral_none", [])
+    with pytest.raises(PermissionDeniedError):
+        reviews.pull_next_batch(db_session, reviewer, GROUP)
