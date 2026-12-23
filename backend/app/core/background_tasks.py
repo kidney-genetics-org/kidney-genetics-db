@@ -98,6 +98,8 @@ class BackgroundTaskManager(TaskMixin):
             all_progress = db.query(DataSourceProgress).all()
 
             for progress in all_progress:
+                if progress.paused_by_admin:
+                    continue
                 metadata = progress.progress_metadata or {}
                 if metadata.get("auto_update", False) and progress.status in (
                     SourceStatus.idle,

@@ -112,9 +112,9 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
     return metadata
 
 
-def invalidate_metadata_cache_sync() -> None:
-    """Drop cached filter metadata (called by the annotation pipeline)."""
-    cache = get_cache_service(None)
+def invalidate_metadata_cache_sync(db: Session) -> None:
+    """Drop cached filter metadata, also from the database for the other processes."""
+    cache = get_cache_service(db)
     cache.clear_namespace_sync(METADATA_CACHE_NAMESPACE)
     logger.sync_info("Metadata cache invalidated")
 

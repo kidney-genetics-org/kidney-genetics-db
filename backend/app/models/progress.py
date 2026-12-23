@@ -22,6 +22,10 @@ class SourceStatus(PyEnum):
     paused = "paused"
 
 
+# How the current_operation of a run starts that stopped without anybody asking for it
+INTERRUPTED = "Interrupted"
+
+
 class DataSourceProgress(Base):
     """Model for tracking data source update progress"""
 
@@ -62,6 +66,12 @@ class DataSourceProgress(Base):
     estimated_completion = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    @property
+    def paused_by_admin(self) -> bool:
+        """Paused on purpose, so only an admin resumes it; an interrupted run goes on by itself."""
+        operation = self.current_operation or ""
+        return bool(self.status == SourceStatus.paused and not operation.startswith(INTERRUPTED))
 
     def to_dict(self) -> dict:
         """Convert to dictionary for API responses"""

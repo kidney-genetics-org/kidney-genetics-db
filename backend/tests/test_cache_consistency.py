@@ -7,11 +7,14 @@ import uuid
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 import app.core.cache_service as cache_module
+from app.api.endpoints import genes
 from app.core.cache_decorator import cache as cache_decorator
 from app.core.cache_service import MISS, CacheService
 from app.core.config import settings
+from app.db import safe_sql
 
 
 @pytest.fixture
@@ -371,3 +374,14 @@ async def test_cleanup_removes_expired_entries_from_both_layers(svc, ns, test_en
     assert [v.value for v in svc.memory_cache.values()] == [2]
     assert (await svc.get_stats(ns))["db_entries"] == 1
     assert svc.last_cleanup is not None
+
+
+async def test_new_scores_drop_cached_filter_counts_of_a_process_without_a_session(
+    svc, test_engine, monkeypatch
+):
+    """The CLI and a fresh worker have used no cache yet; the web server shares the rows."""
+    await svc.set("counts", {"n": 1}, genes.METADATA_CACHE_NAMESPACE)
+    monkeypatch.setattr(cache_module, "cache_service", None)
+    with Session(test_engine) as db:
+        safe_sql.refresh_score_views(db, views=())
+    assert await _other_process().get("counts", genes.METADATA_CACHE_NAMESPACE) is None

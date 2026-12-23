@@ -80,5 +80,5 @@ def refresh_score_views(session: Session, views: Iterable[str] = SCORE_VIEWS) ->
     # The cached tier counts of the gene list come from these views; a failure is only logged
     from app.api.endpoints.genes import invalidate_metadata_cache_sync
 
-    invalidate_metadata_cache_sync()
+    invalidate_metadata_cache_sync(session)
     return ok

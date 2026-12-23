@@ -90,15 +90,19 @@ async def test_auto_start_failure_does_not_stall_the_pipeline(monkeypatch, error
 
 async def test_paused_full_run_resumes_in_full_mode(monkeypatch):
     """A PubTator full run continued in smart mode would lose its run_started_at."""
-    from app.models.progress import SourceStatus
+    from app.models.progress import INTERRUPTED, DataSourceProgress, SourceStatus
 
-    def progress(name, status, **metadata):
-        return MagicMock(
-            source_name=name, status=status, progress_metadata={"auto_update": True, **metadata}
+    def progress(name, status, operation="", **metadata):
+        return DataSourceProgress(
+            source_name=name,
+            status=status,
+            current_operation=operation,
+            progress_metadata={"auto_update": True, **metadata},
         )
 
     rows = [
-        progress("PubTator", SourceStatus.paused, mode="full", last_page=7),
+        progress("PubTator", SourceStatus.paused, f"{INTERRUPTED}: restart", mode="full"),
+        progress("ClinGen", SourceStatus.paused, "Paused by user"),  # waits for the admin
         progress("HPO", SourceStatus.failed),
         progress("GenCC", SourceStatus.completed),
     ]
@@ -155,44 +159,6 @@ async def test_all_shutdown_waits_share_one_deadline(monkeypatch):
     await asyncio.wait([orchestrator._annotation_task, manager.running_tasks["HPO"]], timeout=2)
 
 
-async def test_cancelled_score_refresh_does_not_hold_up_the_loop(monkeypatch):
-    """The refresh thread must not share the session that the cancelled task closes."""
-    sessions, closed = [], []
-    refreshing, release = threading.Event(), threading.Event()
-    used_by_refresh = []
-
-    @contextmanager
-    def get_db_context():
-        db = MagicMock()
-        sessions.append(db)
-        yield db
-        closed.append(db)
-
-    def refresh(db):
-        used_by_refresh.append(db)
-        refreshing.set()
-        release.wait(5)
-
-    monkeypatch.setattr(task_decorator, "get_db_context", get_db_context)
-    monkeypatch.setattr(task_decorator, "ProgressTracker", MagicMock())
-    monkeypatch.setattr(task_decorator, "refresh_score_views", refresh)
-
-    @task_decorator.managed_task("HPO")
-    async def run(self, db, tracker, resume=False):
-        return {}
-
-    task = asyncio.create_task(run(None))
-    try:
-        assert await asyncio.to_thread(refreshing.wait, 5)
-        task.cancel()
-        await asyncio.wait([task], timeout=1)
-        assert task.done()
-        assert used_by_refresh[0] is not sessions[0]
-        assert used_by_refresh[0] not in closed
-    finally:
-        release.set()
-
-
 @pytest.mark.parametrize(
     ("result", "ends_stage"),
     [({"status": "paused"}, False), ({"incomplete": True, "warnings": ["1 page"]}, True)],
@@ -200,7 +166,6 @@ async def test_cancelled_score_refresh_does_not_hold_up_the_loop(monkeypatch):
 async def test_paused_source_holds_the_pipeline_until_resumed(monkeypatch, result, ends_stage):
     """An incomplete run is over (its next run repairs it); a paused one is not."""
     monkeypatch.setattr(task_decorator, "ProgressTracker", MagicMock())
-    monkeypatch.setattr(task_decorator, "refresh_score_views", refresh := MagicMock())
 
     @contextmanager
     def fake_db():
@@ -227,7 +192,6 @@ async def test_paused_source_holds_the_pipeline_until_resumed(monkeypatch, resul
 
     await run_hpo()
     assert annotate.await_count == ends_stage
-    assert refresh.call_count == ends_stage
     if not ends_stage:
         assert orchestrator.current_stage == PipelineStage.EVIDENCE
         assert not orchestrator._completed_sources & {"HPO"}

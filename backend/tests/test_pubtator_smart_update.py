@@ -745,3 +745,40 @@ async def test_smart_run_does_not_filter_genes_with_articles_still_to_come(db, u
     await source().update_data(session, None, mode="smart")
 
     assert _stored(session, api) == set(_names("G", 12))
+
+
+@pytest.mark.asyncio
+async def test_bounded_smart_run_does_not_filter_genes_it_has_not_read_to_the_end(db):
+    session, api = db
+    api.add("G0", "G1")
+    source = api.source(session)
+    source.filtering_enabled, source.min_publications, source.smart_max_pages = True, 2, 1
+    await source.update_data(session, None, mode="smart")
+    assert _stored(session, api) == {"G1"}
+
+
+@pytest.mark.asyncio
+async def test_new_genes_do_not_hide_how_many_old_ones_a_full_run_would_delete(db):
+    session, api = db
+    api.add(*_names("G", 60))
+    await _full(session, api)
+    del api.corpus[30:]
+    api.add(*_names("NEW", 600))
+
+    stats = await _full(session, api)
+
+    assert set(_names("G", 60)) <= _stored(session, api)
+    assert "30 of 60" in stats["warnings"][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["smart", "full"])
+async def test_finished_run_shows_in_the_scores(db, mode):
+    session, api = db
+    api.add("A", "B")
+    await api.source(session).update_data(session, None, mode=mode)
+    scored = session.execute(
+        text("SELECT count(*) FROM gene_scores WHERE approved_symbol IN (:a, :b)"),
+        {"a": api.symbol("A"), "b": api.symbol("B")},
+    ).scalar_one()
+    assert scored == 2

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.models.gene import Gene
 from app.models.gene_annotation import AnnotationSource, GeneAnnotation
@@ -196,3 +197,15 @@ async def test_refresh_view_endpoint_clears_the_annotation_cache():
     with patch("app.core.cache_service.get_cache_service", return_value=cache):
         await refresh_materialized_view(db=MagicMock(), current_user=MagicMock())
     cache.clear_namespace.assert_awaited_once_with("annotations")
+
+
+@pytest.mark.asyncio
+async def test_refresh_view_endpoint_reports_a_failed_refresh():
+    from app.api.endpoints import annotation_updates
+
+    with (
+        patch.object(annotation_updates, "refresh_score_views", return_value=False),
+        pytest.raises(HTTPException) as error,
+    ):
+        await annotation_updates.refresh_materialized_view(db=MagicMock(), current_user=MagicMock())
+    assert error.value.status_code == 500

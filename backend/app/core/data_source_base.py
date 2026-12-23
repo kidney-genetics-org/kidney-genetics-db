@@ -5,6 +5,7 @@ This module provides a unified architecture for data source implementations,
 enforcing consistent patterns for fetching, processing, and storing data.
 """
 
+import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -15,14 +16,22 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import CacheService
 from app.core.cached_http_client import CachedHttpClient
+from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.core.progress_tracker import ProgressTracker
 from app.crud.gene import gene_crud
+from app.db.safe_sql import refresh_score_views
 from app.models.gene import Gene, GeneEvidence
 from app.models.progress import DataSourceProgress, SourceStatus
 from app.schemas.gene import GeneCreate
 
 logger = get_logger(__name__)
+
+
+def _refresh_scores() -> bool:
+    """Refresh in a session of this thread: a cancelled task closes its own at once."""
+    with get_db_context() as db:
+        return refresh_score_views(db)
 
 
 class SourcePausedError(Exception):
@@ -219,6 +228,7 @@ class DataSourceClient(ABC):
                 evidence_created=stats["evidence_created"],
             )
 
+            await self._publish_scores(db, tracker, stats)
             self._complete(
                 tracker,
                 stats,
@@ -241,6 +251,17 @@ class DataSourceClient(ABC):
     def _incomplete_reason(self) -> str | None:
         """Why this run's gene list may miss valid genes, or None. A reason blocks the prune."""
         return None
+
+    async def _publish_scores(
+        self, db: Session, tracker: ProgressTracker | None, stats: dict[str, Any]
+    ) -> None:
+        """Refresh gene_scores, before the run counts as completed: whoever waits for that reads
+        the scores next."""
+        db.commit()
+        if tracker:
+            tracker.update(operation="Refreshing gene scores", force=True)
+        if not await asyncio.to_thread(_refresh_scores):
+            stats.setdefault("warnings", []).append("gene scores could not be refreshed")
 
     def _complete(self, tracker: ProgressTracker, stats: dict[str, Any], message: str) -> None:
         """Mark the run completed; warnings stay visible in the operation and error fields."""

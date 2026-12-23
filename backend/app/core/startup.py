@@ -10,11 +10,13 @@ from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+from sqlalchemy import and_, or_
+
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.datasource_config import DATA_SOURCE_CONFIG
 from app.core.logging import get_logger
-from app.models.progress import DataSourceProgress, SourceStatus
+from app.models.progress import INTERRUPTED, DataSourceProgress, SourceStatus
 
 logger = get_logger(__name__)
 
@@ -121,11 +123,17 @@ def reset_stale_running_status(running_in_worker: Collection[str] = ()) -> None:
 
     db = next(get_db())
     try:
-        # Find all sources with 'running' status
+        # Runs that were active; no task survives a restart
         running_sources = (
             db.query(DataSourceProgress)
             .filter(
-                DataSourceProgress.status == SourceStatus.running,
+                or_(
+                    DataSourceProgress.status == SourceStatus.running,
+                    and_(
+                        DataSourceProgress.status == SourceStatus.paused,
+                        DataSourceProgress.completed_at.is_(None),
+                    ),
+                ),
                 DataSourceProgress.source_name.not_in(list(running_in_worker)),
             )
             .all()
@@ -133,6 +141,10 @@ def reset_stale_running_status(running_in_worker: Collection[str] = ()) -> None:
 
         if running_sources:
             for source in running_sources:
+                if source.status == SourceStatus.paused:
+                    # Paused, but the server stopped before the run did
+                    source.completed_at = datetime.now(timezone.utc)
+                    continue
                 logger.sync_warning(
                     "Found stale running status, resetting to paused",
                     source_name=source.source_name,
@@ -141,7 +153,7 @@ def reset_stale_running_status(running_in_worker: Collection[str] = ()) -> None:
                     progress_percentage=source.progress_percentage,
                 )
                 source.status = SourceStatus.paused
-                source.current_operation = "Paused (server restarted)"
+                source.current_operation = f"{INTERRUPTED}: server restarted"
                 source.updated_at = datetime.now(timezone.utc)
                 source.completed_at = source.updated_at  # no task survives a restart (#359)
 

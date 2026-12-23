@@ -268,6 +268,7 @@ class PipelineOrchestrator:
     async def _run_annotations(self) -> None:
         """Execute the annotation pipeline, then advance to aggregation."""
         from app.core.database import SessionLocal
+        from app.models.progress import DataSourceProgress
         from app.pipeline.annotation_pipeline import (
             AnnotationPipeline,
             UpdateStrategy,
@@ -275,6 +276,13 @@ class PipelineOrchestrator:
 
         db = SessionLocal()
         try:
+            row = db.query(DataSourceProgress).filter_by(source_name="annotation_pipeline").first()
+            paused = row is not None and row.paused_by_admin
+            db.commit()
+            if paused:
+                logger.sync_info("Annotations stay paused until an admin resumes them")
+                self._current_stage = PipelineStage.IDLE
+                return
             pipeline = AnnotationPipeline(db)
             results = await pipeline.run_update(
                 strategy=UpdateStrategy.INCREMENTAL,

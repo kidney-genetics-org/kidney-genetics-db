@@ -22,7 +22,7 @@ from arq.constants import in_progress_key_prefix
 from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.core.task_decorator import TaskMixin, task_method_name
-from app.models.progress import DataSourceProgress, SourceStatus
+from app.models.progress import INTERRUPTED, DataSourceProgress, SourceStatus
 
 logger = get_logger(__name__)
 
@@ -60,8 +60,23 @@ async def _keep_in_progress(ctx: dict[str, Any]) -> None:
         await asyncio.sleep(IN_PROGRESS_REFRESH_SECONDS)
 
 
-def _end_run(source_name: str, status: SourceStatus, message: str) -> None:
-    """Record a run that was cut short; its own tracker never got to it."""
+def _stopped_by_admin(source_name: str) -> bool:
+    """True if an admin paused the run, which is then recorded as stopped, so it can be resumed."""
+    with get_db_context() as db:
+        progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+        if progress is None or not progress.paused_by_admin:
+            return False
+        progress.completed_at = progress.completed_at or datetime.now(timezone.utc)
+        return True
+
+
+def _end_run(source_name: str, status: SourceStatus, message: str) -> bool:
+    """Record a run that was cut short; its own tracker never got to it.
+
+    True if an admin had paused it: then it stays paused.
+    """
+    if _stopped_by_admin(source_name):
+        return True
     with get_db_context() as db:
         progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
         if progress and progress.status == SourceStatus.running:
@@ -70,6 +85,7 @@ def _end_run(source_name: str, status: SourceStatus, message: str) -> None:
             progress.error_message = message if status == SourceStatus.failed else None
             progress.completed_at = datetime.now(timezone.utc)
             progress.estimated_completion = None
+    return False
 
 
 def _is_transient(error: Exception) -> bool:
@@ -91,8 +107,12 @@ async def _run(
     if task is None:
         raise ValueError(f"No background task for source {source_name!r}")
 
-    # A rerun continues the interrupted try instead of repeating it
-    resume = resume or ctx.get("job_try", 1) > 1
+    if ctx.get("job_try", 1) > 1:
+        # A rerun continues the interrupted try instead of repeating it, unless an admin paused
+        # that one and its worker was killed
+        if _stopped_by_admin(source_name):
+            return {"status": "paused"}
+        resume = True
 
     keep_alive = asyncio.create_task(_keep_in_progress(ctx))
     limit = asyncio.timeout(timeout)
@@ -102,15 +122,19 @@ async def _run(
         # ARQ pickles the result for the web process; keep it to plain data
         return json.loads(json.dumps(result, default=str))
     except asyncio.CancelledError:
-        # The worker is stopping; ARQ keeps the job and runs it again
-        _end_run(
-            source_name, SourceStatus.paused, "Interrupted: worker stopped, the job will run again"
-        )
+        # The worker is stopping; ARQ keeps the job and runs it again, unless an admin paused it
+        if _end_run(
+            source_name,
+            SourceStatus.paused,
+            f"{INTERRUPTED}: worker stopped, the job will run again",
+        ):
+            return {"status": "paused"}
         raise
     except Exception as e:
         if limit.expired():
             message = f"Timed out after {timeout / 3600:g} h"
-            _end_run(source_name, SourceStatus.failed, message)
+            if _end_run(source_name, SourceStatus.failed, message):
+                return {"status": "paused"}
             raise RuntimeError(f"{source_name}: {message}") from None
         if _is_transient(e) and ctx.get("job_try", 1) < MAX_TRIES:
             logger.sync_warning(

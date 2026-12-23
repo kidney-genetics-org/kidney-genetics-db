@@ -14,7 +14,7 @@ from arq.worker import Worker, create_worker
 from redis.asyncio import Redis
 from sqlalchemy import text
 
-from app.core import arq_client, arq_tasks, background_tasks, startup, task_decorator
+from app.core import arq_client, arq_tasks, background_tasks, startup
 from app.core.arq_worker import WorkerSettings
 from app.core.background_tasks import BackgroundTaskManager
 from app.core.cache_service import CacheEntry, get_cache_service
@@ -42,7 +42,6 @@ async def arq_mode(monkeypatch, test_engine):
     monkeypatch.setattr(background_tasks, "ARQ_POLL_SECONDS", 0.05)
     monkeypatch.setattr(arq_client, "_arq_pool", None)
     monkeypatch.setattr(arq_client, "_arq_pool_lock", asyncio.Lock())
-    monkeypatch.setattr(task_decorator, "refresh_score_views", lambda db: True)
     table = DataSourceProgress.__table__
     with test_engine.begin() as conn:
         before = [dict(row) for row in conn.execute(table.select()).mappings()]
@@ -227,6 +226,40 @@ async def test_stopped_worker_leaves_the_job_for_the_next_one(arq_mode, monkeypa
     await manager.shutdown()
 
 
+async def test_stopped_worker_leaves_a_paused_job_alone(arq_mode, monkeypatch, test_engine):
+    """Paused by an admin just before the worker stops: only a resume may go on with it."""
+    started = asyncio.Event()
+    runs = []
+
+    async def work(resume, mode):
+        runs.append(resume)
+        started.set()
+        if len(runs) == 1:
+            await asyncio.sleep(60)
+        return {}
+
+    stub_source(monkeypatch, "HPO", work)
+    manager = BackgroundTaskManager()
+    await manager.run_source("HPO")
+    worker = make_worker(burst=False)
+    main = asyncio.create_task(worker.main())
+    await asyncio.wait_for(started.wait(), 10)
+    with test_engine.begin() as conn:
+        conn.execute(text("UPDATE data_source_progress SET status = 'paused'"))
+    main.cancel()
+    await worker.close()
+    await asyncio.gather(main, return_exceptions=True)
+    assert row(test_engine, "HPO")["completed_at"] is not None  # stopped, so a resume is allowed
+
+    await run_worker()
+    assert runs == [False]
+    assert row(test_engine, "HPO")["status"] == "paused"
+    await manager.run_source("HPO", resume=True)
+    await run_worker()
+    assert runs == [False, True]
+    await manager.shutdown()
+
+
 async def test_paused_source_is_not_reported_as_completed(arq_mode, monkeypatch, test_engine):
     results = [{"status": "paused"}, {"genes_found": 1}]
 
@@ -311,3 +344,42 @@ async def test_redis_password_is_not_logged(monkeypatch, caplog):
         await arq_client.close_arq_pool()
     assert "redis.example" in caplog.text
     assert "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize("operation", ["Paused by user", "Interrupted: worker stopped"])
+async def test_rerun_after_a_killed_worker_respects_a_pause(
+    arq_mode, monkeypatch, test_engine, operation
+):
+    """A killed worker records nothing; ARQ starts the job again."""
+    work = AsyncMock(return_value={})
+    stub_source(monkeypatch, "HPO", work)
+    with test_engine.begin() as conn:
+        conn.execute(text("DELETE FROM data_source_progress WHERE source_name = 'HPO'"))
+        conn.execute(
+            text(
+                "INSERT INTO data_source_progress (source_name, status, current_operation)"
+                " VALUES ('HPO', 'paused', :o)"
+            ),
+            {"o": operation},
+        )
+    ctx = {"job_id": "job", "job_try": 2, "redis": AsyncMock()}
+    result = await arq_tasks.run_pipeline_task(ctx, "HPO")
+    if operation == "Paused by user":
+        work.assert_not_awaited()
+        assert result == {"status": "paused"}
+        assert row(test_engine, "HPO")["completed_at"] is not None
+    else:
+        work.assert_awaited_once_with(resume=True, mode="smart")
+
+
+async def test_paused_job_that_times_out_stays_paused(arq_mode, monkeypatch, test_engine):
+    async def work(resume, mode):
+        with test_engine.begin() as conn:
+            conn.execute(text("UPDATE data_source_progress SET status = 'paused'"))
+        await asyncio.sleep(5)
+
+    stub_source(monkeypatch, "HPO", work)
+    monkeypatch.setattr(arq_tasks, "SINGLE_SOURCE_TIMEOUT", 0.3)
+    ctx = {"job_id": "job", "job_try": 1, "redis": AsyncMock()}
+    assert await arq_tasks.run_pipeline_task(ctx, "HPO") == {"status": "paused"}
+    assert row(test_engine, "HPO")["status"] == "paused"

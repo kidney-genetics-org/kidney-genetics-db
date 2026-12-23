@@ -16,7 +16,7 @@ from app.core.exceptions import GeneNotFoundError
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.core.logging import get_logger
 from app.core.rate_limit import LIMIT_PIPELINE, limiter
-from app.db.safe_sql import refresh_materialized_view as safe_refresh_matview
+from app.db.safe_sql import SCORE_VIEWS, refresh_score_views
 from app.models.gene import Gene
 from app.models.gene_annotation import AnnotationSource, GeneAnnotation
 from app.models.user import User
@@ -164,7 +164,7 @@ async def refresh_materialized_view(
     current_user: User = Depends(require_admin),
 ) -> dict[str, str]:
     """
-    Refresh the gene_annotations_summary materialized view.
+    Refresh the materialized views of scores and annotations.
 
     Args:
         db: Database session
@@ -178,32 +178,16 @@ async def refresh_materialized_view(
         username=current_user.username,
     )
 
-    views_to_refresh = ["gene_scores", "gene_annotations_summary"]
-    results = []
-
-    def refresh(view_name: str) -> str:
-        try:
-            safe_refresh_matview(db, view_name, True)
-            return f"{view_name}: refreshed concurrently"
-        except Exception:
-            db.rollback()
-            try:
-                safe_refresh_matview(db, view_name, False)
-                return f"{view_name}: refreshed (non-concurrent)"
-            except Exception as e2:
-                raise HTTPException(
-                    status_code=500, detail=f"Failed to refresh {view_name}: {str(e2)}"
-                ) from e2
-
-    for view_name in views_to_refresh:
-        results.append(await run_in_threadpool(refresh, view_name))
+    views = (*SCORE_VIEWS, "gene_annotations_summary")
+    if not await run_in_threadpool(refresh_score_views, db, views):
+        raise HTTPException(status_code=500, detail="Failed to refresh a view; see the logs")
 
     from app.core.cache_service import get_cache_service
 
     # /annotations/summary is served from this view and cached for hours
     await get_cache_service(db).clear_namespace("annotations")
 
-    return {"status": "success", "message": "; ".join(results)}
+    return {"status": "success", "message": f"Refreshed {', '.join(views)}"}
 
 
 # Pipeline Management Endpoints

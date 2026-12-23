@@ -17,6 +17,7 @@ from app.core.logging import get_logger
 from app.core.progress_tracker import ProgressTracker
 from app.core.resource_monitor import log_resource_checkpoint
 from app.core.retry_utils import RetryConfig, retry_with_backoff
+from app.core.threads import run_to_end
 from app.db.safe_sql import SCORE_VIEWS, refresh_score_views
 from app.models.gene import Gene
 from app.models.gene_annotation import AnnotationSource, GeneAnnotation
@@ -210,7 +211,9 @@ class AnnotationPipeline:
             logger.sync_info(
                 "Resuming from checkpoint", strategy=strategy.value, checkpoint=checkpoint
             )
-            # Restore state from checkpoint
+            # Restore state from checkpoint: the rest is updated the way the run was started
+            strategy = UpdateStrategy(checkpoint.get("strategy", strategy.value))
+            force = force or bool(checkpoint.get("force"))
             if not sources:
                 sources = checkpoint.get("sources_remaining")
             if not gene_ids:
@@ -321,6 +324,16 @@ class AnnotationPipeline:
                     _close_pipeline_session(source_db)
                     self._report(name, None)
 
+            # A run stopped during HGNC, too, goes on as what it was started
+            await self._save_checkpoint(
+                {
+                    "sources_remaining": list(sources_to_update),
+                    "gene_ids": gene_ids_to_update,
+                    "strategy": strategy.value,
+                    "force": force,
+                }
+            )
+
             # Phase 1: HGNC must complete first (provides Ensembl IDs)
             log_resource_checkpoint("pipeline.phase1_start")
             if "hgnc" in sources_to_update:
@@ -343,6 +356,7 @@ class AnnotationPipeline:
                         "sources_completed": sources_completed,
                         "gene_ids": gene_ids_to_update,
                         "strategy": strategy.value,
+                        "force": force,
                     }
                 )
 
@@ -370,19 +384,6 @@ class AnnotationPipeline:
             # have written part of its genes
             if results or errors:
                 await self._refresh_materialized_view()
-
-            # Invalidate API caches after pipeline completion
-            if results or errors:
-                try:
-                    from app.api.endpoints.genes import (
-                        invalidate_metadata_cache_sync as invalidate_metadata_cache,
-                    )
-
-                    invalidate_metadata_cache()
-                    logger.sync_info("API caches invalidated after pipeline completion")
-                except Exception as e:
-                    # Log but don't fail the pipeline
-                    logger.sync_error(f"Failed to invalidate API caches: {e}")
 
             # Update global percentiles for STRING PPI after batch completion
             if "string_ppi" in sources_completed:
@@ -420,6 +421,7 @@ class AnnotationPipeline:
                         "sources_completed": sources_completed,
                         "gene_ids": gene_ids_to_update,
                         "strategy": strategy.value,
+                        "force": force,
                     }
                 )
                 summary["status"] = "paused"
@@ -760,6 +762,7 @@ class AnnotationPipeline:
                 "gene_ids": state.get("gene_ids", []),
                 "batch_index": state.get("batch_index", 0),
                 "strategy": state.get("strategy", "incremental"),
+                "force": state.get("force", False),
                 "timestamp": datetime.utcnow().isoformat(),
                 "version": "2.0",
             }
@@ -970,7 +973,7 @@ class AnnotationPipeline:
 
                 # JSON-encoding and inserting thousands of rows must not block the event loop (#363);
                 # source_db is only used by this coroutine, which waits for the thread.
-                upsert_count = await asyncio.to_thread(
+                upsert_count = await run_to_end(
                     self._bulk_upsert_annotations_with_session,
                     source_name,
                     source.version,
@@ -1235,9 +1238,7 @@ class AnnotationPipeline:
                 get_cache_service(view_db).clear_namespace_sync("annotations")
                 return refreshed
 
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(get_thread_pool_executor(), refresh_sync)
-            return result
+            return await run_to_end(refresh_sync)
         except Exception as e:
             logger.sync_error(f"Materialized view refresh failed: {e}")
             try:
@@ -1314,7 +1315,7 @@ class AnnotationPipeline:
         Returns:
             Validation results
         """
-        return await asyncio.to_thread(self._validate_annotations_sync, source)
+        return await run_to_end(self._validate_annotations_sync, source)
 
     def _validate_annotations_sync(self, source: str | None) -> dict[str, Any]:
         # Count and list in SQL: the payloads are ~100 MB and must not be loaded for this

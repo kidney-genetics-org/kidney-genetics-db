@@ -298,6 +298,7 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                 evidence_created=stats.get("evidence_created", 0),
             )
 
+            await self._publish_scores(db, tracker, stats)
             if tracker:
                 # Push final stats to tracker before completing
                 tracker.update(
@@ -980,7 +981,9 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         if self._run_started_at is not None:
             data_complete = reached_end and not incomplete
         else:
-            data_complete = not unread and not self._interrupted_full
+            # A run that ends at PubTator.max_pages reads no further next time
+            to_the_end = finished or page_limit.startswith("max_pages")
+            data_complete = to_the_end and not unread and not self._interrupted_full
         # Apply final filtering if enabled
         if self.filtering_enabled and self.filter_after_complete and data_complete:
             logger.sync_info(
@@ -1057,14 +1060,14 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         An API that serves only a part of its index from page 1 on looks like a complete run.
         """
-        if self.db_session is None:
+        if self.db_session is None or self._run_started_at is None:
             return None
-        total = (
-            self.db_session.query(GeneEvidence.gene_id)
-            .filter(GeneEvidence.source_name == self.source_name)
-            .count()
+        rows = self.db_session.query(GeneEvidence.gene_id).filter(
+            GeneEvidence.source_name == self.source_name
         )
-        stale = total - len(touched)
+        stale = rows.count() - len(touched)
+        # Without the genes this run added, which would hide how many of the old ones are gone
+        total = rows.filter(GeneEvidence.created_at < self._run_started_at).count()
         if stale <= max(MIN_PRUNE_ROWS, self.max_prune_share * total):
             return None
         return (

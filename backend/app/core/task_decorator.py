@@ -13,7 +13,6 @@ from typing import Any, cast
 from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.core.progress_tracker import ProgressTracker
-from app.db.safe_sql import refresh_score_views
 
 logger = get_logger(__name__)
 
@@ -23,21 +22,12 @@ def is_paused(result: Any) -> bool:
     return isinstance(result, dict) and result.get("status") == "paused"
 
 
-def _refresh_scores() -> None:
-    """Refresh in a session of this thread: a cancelled task closes its own at once."""
-    with get_db_context() as db:
-        refresh_score_views(db)
-
-
-def managed_task(
-    source_name: str, refresh_scores: bool = True
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def managed_task(source_name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
     Decorator for background tasks with common setup/teardown.
 
     Args:
         source_name: Name of the data source for tracking
-        refresh_scores: Refresh gene_scores after success (evidence sources change it)
     """
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -68,8 +58,6 @@ def managed_task(
                     if is_paused(result):
                         logger.sync_info("Source update paused", source_name=source_name)
                         return result
-                    if refresh_scores:
-                        await asyncio.to_thread(_refresh_scores)
                     logger.sync_info(
                         "Source update completed", source_name=source_name, result=result
                     )
@@ -158,7 +146,7 @@ class TaskMixin:
         result: dict[str, Any] = await source.update_data(db, tracker, mode=mode)
         return result
 
-    @managed_task("Evidence_Aggregation", refresh_scores=False)
+    @managed_task("Evidence_Aggregation")
     async def _run_evidence_aggregation(
         self, db: Any, tracker: Any, resume: bool = False
     ) -> dict[str, Any]:
@@ -181,7 +169,7 @@ class TaskMixin:
         tracker.complete(f"Aggregated evidence for {result.get('genes_processed', 0)} genes")
         return result
 
-    @managed_task("annotation_pipeline", refresh_scores=False)  # refreshes itself
+    @managed_task("annotation_pipeline")
     async def _run_annotation_pipeline(
         self, db: Any, tracker: Any, resume: bool = False, mode: str = "smart"
     ) -> dict[str, Any]:
