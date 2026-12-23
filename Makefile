@@ -845,7 +845,12 @@ prod-health:
 	[ "$$unhealthy" -eq 0 ] || { echo "❌ $$unhealthy unhealthy container(s). db_backup is unhealthy when no dump succeeded within 26 h."; exit 1; }
 
 # Test mode (standalone with exposed ports)
+# Test mode uses the container names of production, stopped containers included
 prod-test-up:
+	@if docker ps -a --format '{{.Networks}}' | grep -Eq '(^|,)kidney_genetics_internal_net(,|$$)'; then \
+		echo "❌ Production containers exist on this host. Test mode uses the same container names."; \
+		exit 1; \
+	fi
 	@echo "🧪 Starting production TEST mode (ports exposed)..."
 	@echo "Access:"
 	@echo "  - Frontend: http://localhost:8080"

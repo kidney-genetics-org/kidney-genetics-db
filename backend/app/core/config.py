@@ -4,7 +4,7 @@ Configuration settings for the application
 
 from typing import Any, Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     MCP_SERVICE_TOKEN: SecretStr | None = None
     ARQ_QUEUE_NAME: str = "kidney_genetics_tasks"
     ARQ_MAX_JOBS: int = 3  # Max concurrent jobs per worker
-    ARQ_JOB_TIMEOUT: int = 21600  # 6 hours max per job (annotation pipelines need this)
+    ARQ_JOB_TIMEOUT: PositiveInt = 21600  # Max seconds per job; annotation runs need the 6 h
     USE_ARQ_WORKER: bool = False  # Feature flag: True = use ARQ, False = use in-process tasks
 
     # STRING-DB Configuration

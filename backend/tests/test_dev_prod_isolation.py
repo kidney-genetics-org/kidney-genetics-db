@@ -177,6 +177,22 @@ def test_prod_test_target_uses_the_prod_test_file(run_make, target):
     assert [c for c in docker_calls if c.startswith("compose -f docker-compose.prod.test.yml ")]
 
 
+@needs_make
+@pytest.mark.parametrize(
+    ("network", "starts"),
+    [
+        ("npm_default,kidney_genetics_internal_net", False),
+        # Its own containers, for a restart after a new build
+        ("kidney-genetics-db-prodtest_kidney_genetics_internal", True),
+    ],
+)
+def test_test_mode_does_not_start_next_to_production(run_make, network, starts):
+    result, docker_calls = run_make("prod-test-up", containers=network)
+    assert (result.returncode == 0) is starts, result.stdout
+    assert docker_calls[0].startswith("ps -a ")  # a stopped container keeps its name too
+    assert any(" up " in f"{call} " for call in docker_calls) is starts
+
+
 def test_recursive_make_calls_stand_alone():
     """make runs a recipe line with $(MAKE) even with -n, including everything else on it."""
     recipes = (ROOT / "Makefile").read_text().replace("\\\n", " ").splitlines()

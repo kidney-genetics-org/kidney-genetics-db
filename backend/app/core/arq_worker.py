@@ -105,8 +105,8 @@ class WorkerSettings:
     # The tasks enforce these limits themselves, to record the failure; ARQ's own limit
     # comes a minute later as a backstop.
     functions = [
-        func(run_pipeline_task, timeout=SINGLE_SOURCE_TIMEOUT + 60),  # 2 hours
-        func(run_annotation_pipeline_task, timeout=FULL_PIPELINE_TIMEOUT + 60),  # 6 hours
+        func(run_pipeline_task, timeout=SINGLE_SOURCE_TIMEOUT + 60),
+        func(run_annotation_pipeline_task, timeout=FULL_PIPELINE_TIMEOUT + 60),
     ]
 
     # Redis connection settings
@@ -119,7 +119,7 @@ class WorkerSettings:
     max_jobs = settings.ARQ_MAX_JOBS  # Max concurrent jobs
 
     # Timeout settings (default fallback, per-job timeouts override this)
-    job_timeout = settings.ARQ_JOB_TIMEOUT  # 6 hours default
+    job_timeout = settings.ARQ_JOB_TIMEOUT
 
     # Retry settings
     max_tries = MAX_TRIES
@@ -134,4 +134,4 @@ class WorkerSettings:
     health_check_interval = 30  # Seconds between health checks
 
     # Keep alive settings - match the longest job timeout
-    keep_result = FULL_PIPELINE_TIMEOUT  # Keep results for 6 hours
+    keep_result = FULL_PIPELINE_TIMEOUT

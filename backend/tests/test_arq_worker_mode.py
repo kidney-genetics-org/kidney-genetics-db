@@ -3,6 +3,8 @@
 import asyncio
 import logging
 import os
+import subprocess
+import sys
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
@@ -387,3 +389,17 @@ async def test_paused_job_that_times_out_stays_paused(arq_mode, monkeypatch, tes
     ctx = {"job_id": "job", "job_try": 1, "redis": AsyncMock()}
     assert await arq_tasks.run_pipeline_task(ctx, "HPO") == {"status": "paused"}
     assert row(test_engine, "HPO")["status"] == "paused"
+
+
+@pytest.mark.parametrize(("limit", "expected"), [("600", "600 600"), ("90000", "7200 90000")])
+def test_no_job_may_run_longer_than_the_configured_timeout(limit, expected):
+    code = "from app.core import arq_tasks as t; "
+    code += "print(t.SINGLE_SOURCE_TIMEOUT, t.FULL_PIPELINE_TIMEOUT)"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "ARQ_JOB_TIMEOUT": limit},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.splitlines()[-1] == expected

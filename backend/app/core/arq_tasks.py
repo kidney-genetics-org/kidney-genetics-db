@@ -19,6 +19,7 @@ from typing import Any
 from arq import Retry
 from arq.constants import in_progress_key_prefix
 
+from app.core.config import settings
 from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.core.task_decorator import TaskMixin, task_method_name
@@ -26,9 +27,9 @@ from app.models.progress import INTERRUPTED, DataSourceProgress, SourceStatus
 
 logger = get_logger(__name__)
 
-# Per-job timeout constants (in seconds)
-SINGLE_SOURCE_TIMEOUT = 7200  # 2 hours for single source updates
-FULL_PIPELINE_TIMEOUT = 21600  # 6 hours for full annotation pipeline
+# Per-job timeouts (in seconds); no job may run longer than ARQ_JOB_TIMEOUT
+FULL_PIPELINE_TIMEOUT = settings.ARQ_JOB_TIMEOUT  # the full annotation pipeline
+SINGLE_SOURCE_TIMEOUT = min(7200, FULL_PIPELINE_TIMEOUT)  # 2 hours for one source
 
 MAX_TRIES = 3
 
