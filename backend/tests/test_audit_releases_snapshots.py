@@ -3,7 +3,9 @@
 import asyncio
 import hashlib
 import json
+import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import text
@@ -187,6 +189,39 @@ async def test_corrupt_snapshot_is_generic_500_and_not_rehashed(
         assert str(service.export_dir) not in response.text
         assert "Release snapshot unavailable" in response.text
     assert len(hashes) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_restored_export_is_served_without_a_restart(
+    async_client, db_session, service, user_id, monkeypatch
+):
+    _add_gene(db_session, f"{PREFIX}A")
+    release = await _publish(service, user_id, "2999.6")
+    export = Path(release.export_file_path)
+    rs._sidecar_path(export).unlink()
+    aside = export.rename(export.with_suffix(".aside"))
+
+    async def status() -> int:
+        return (await async_client.get("/api/releases/2999.6/genes")).status_code
+
+    assert await status() == 500  # missing
+    export.write_text("{}")
+    assert await status() == 500  # damaged
+    aside.replace(export)
+    assert await status() == 200
+
+    # Unchanged export, but no room for the sidecar: tried again after a while
+    rs._sidecar_path(export).unlink()
+    rs._read_sidecar.cache_clear()
+    real_write = rs._write_sidecar
+    monkeypatch.setattr(rs, "_write_sidecar", MagicMock(side_effect=OSError(28, "disk full")))
+    assert await status() == 500
+    monkeypatch.setattr(rs, "_write_sidecar", real_write)
+    assert await status() == 500
+    now = time.monotonic()
+    monkeypatch.setattr(rs.time, "monotonic", lambda: now + rs._FAILED_SNAPSHOT_SECONDS + 1)
+    assert await status() == 200
 
 
 @pytest.mark.integration

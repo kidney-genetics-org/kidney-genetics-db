@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -40,7 +41,9 @@ logger = get_logger(__name__)
 
 GENE_ID_FIELDS = ("approved_symbol", "hgnc_id", "aliases")
 _sidecar_lock = threading.Lock()
-_failed_snapshots: set[tuple[str, str | None]] = set()
+# (export, checksum) -> the state of the file that failed, and until when to believe it
+_failed_snapshots: dict[tuple[str, str | None], tuple[tuple[int, ...] | None, float]] = {}
+_FAILED_SNAPSHOT_SECONDS = 300
 
 
 class ReleaseSnapshotError(Exception):
@@ -157,29 +160,43 @@ def _read_sidecar(sidecar: Path) -> tuple[dict[str, Any], ...]:
     return tuple(genes)
 
 
+def _file_state(path: str) -> tuple[int, ...] | None:
+    """Changes whenever the file is replaced, repaired or made readable; None if missing."""
+    try:
+        s = os.stat(path)
+    except OSError:
+        return None
+    return (s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+
 def _load_release_genes(export_path: str, checksum: str | None) -> tuple[dict[str, Any], ...]:
     """Release gene identifiers, served from the sidecar.
 
     Releases published before the sidecar existed get it built once from the
     verified export (chunked checksum, streamed parse); the export is never
-    modified. Failures are remembered so bad snapshots are not re-read per request.
+    modified. A failure is remembered for a few minutes, or until the export changes, so
+    that bad snapshots are not re-read per request.
     """
     sidecar = _sidecar_path(export_path)
     if not sidecar.exists():
         with _sidecar_lock:
-            if (export_path, checksum) in _failed_snapshots:
+            failure_key = (export_path, checksum)
+            state = _file_state(export_path)
+            failed_state, until = _failed_snapshots.pop(failure_key, (None, 0.0))
+            if state == failed_state and time.monotonic() < until:
+                _failed_snapshots[failure_key] = (failed_state, until)
                 raise ReleaseSnapshotError(export_path)
             if not sidecar.exists():
                 try:
                     if checksum and ReleaseService._calculate_checksum(export_path) != checksum:
                         raise ReleaseSnapshotError(f"checksum mismatch: {export_path}")
                     _write_sidecar(export_path, _iter_export_genes(export_path))
-                except (OSError, ValueError, KeyError) as e:
-                    _failed_snapshots.add((export_path, checksum))
+                except (OSError, ValueError, KeyError, ReleaseSnapshotError) as e:
+                    until = time.monotonic() + _FAILED_SNAPSHOT_SECONDS
+                    _failed_snapshots[failure_key] = (state, until)
+                    if isinstance(e, ReleaseSnapshotError):
+                        raise
                     raise ReleaseSnapshotError(export_path) from e
-                except ReleaseSnapshotError:
-                    _failed_snapshots.add((export_path, checksum))
-                    raise
     try:
         return _read_sidecar(sidecar)
     except (OSError, ValueError) as e:  # includes json.JSONDecodeError

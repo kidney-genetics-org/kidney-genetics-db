@@ -26,6 +26,7 @@ from app.core.exceptions import CacheError
 from app.core.logging import get_logger
 from app.core.monitoring import get_monitoring_service
 from app.models.user import User
+from app.services.network_analysis_service import network_service
 
 logger = get_logger(__name__)
 
@@ -292,6 +293,7 @@ async def clear_cache(
     Clear every namespace in memory and database.
     """
     try:
+        network_service.clear_cache()
         cleared = await get_cache_service(db).clear()
         return _clear_response(cleared, None, "all namespaces")
 
@@ -326,6 +328,9 @@ async def clear_namespace(
     Clear all cache entries in a specific namespace.
     """
     try:
+        if namespace == "network_analysis":
+            # Or the responses would be built from the same in-process graphs again
+            network_service.clear_cache()
         cleared = await get_cache_service(db).clear(namespace)
         return _clear_response(cleared, namespace, f"namespace '{namespace}'")
 
@@ -528,6 +533,7 @@ async def clear_all_caches(
     Use with caution as this will impact performance until caches are rebuilt.
     """
     try:
+        network_service.clear_cache()
         monitoring_service = get_monitoring_service(db)
         results = await monitoring_service.clear_all_caches()
 

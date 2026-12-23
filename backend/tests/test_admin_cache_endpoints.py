@@ -8,6 +8,7 @@ import pytest
 import app.core.cache_service as cache_module
 from app.core.dependencies import require_admin
 from app.main import app
+from app.services.network_analysis_service import network_service
 
 BASE = "/api/admin/cache"
 
@@ -142,3 +143,21 @@ async def test_pool_health_is_measured_against_capacity(admin, checked_out, stat
     assert body["status"] == status
     assert body["potential_leak"] is False
     assert body["pool"]["capacity"] == 35
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "cleared"),
+    [
+        ("DELETE", "", True),
+        ("DELETE", "/network_analysis", True),
+        ("POST", "/monitoring/clear-all", True),
+        ("DELETE", "/annotations", False),
+    ],
+)
+async def test_clearing_network_responses_also_drops_the_graphs_behind_them(
+    admin, svc, monkeypatch, method, path, cleared
+):
+    graphs = {("graph",): object()}
+    monkeypatch.setattr(network_service, "_graph_cache", graphs)
+    assert (await admin.request(method, f"{BASE}{path}")).status_code == 200
+    assert (not graphs) is cleared
