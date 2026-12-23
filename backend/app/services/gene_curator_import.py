@@ -903,9 +903,20 @@ def _loses_evidence(record: GDA, item: dict[str, Any], values: dict[str, Any]) -
 def _changes(record: GDA, item: dict[str, Any], values: dict[str, Any]) -> set[str]:
     """The fields in which an export row says something else than the record."""
     approval = _approval(item)
-    if approval["kind"] == (record.approval_kind or "human"):
+    same_kind = approval["kind"] == (record.approval_kind or "human")
+    if same_kind:
         values = {**values, "approval_model": approval["model"]}
-    return changed_fields(record, _keep_version(record, values))
+    changed = changed_fields(record, _keep_version(record, values))
+    # Who approved it over there no longer matters once a person decided about it here: signed
+    # it off, sent it back (reviewer_id stays) or objected to it
+    decided = (
+        _sign_off(record) is not None
+        or record.reviewer_id is not None
+        or record.review_state in ("changes_requested", "under_discussion")
+    )
+    if not same_kind and not decided:
+        changed.add("approval_kind")
+    return changed
 
 
 def _reimport(
@@ -931,8 +942,6 @@ def _reimport(
     values = _keep_version(record, values)
     approval = _approval(item)
     changed = _changes(record, item, values)
-    if approval["kind"] != (record.approval_kind or "human"):
-        changed.add("approval_kind")
     ref = {**ref, "record_id": record.id, "changed_fields": sorted(changed)}
     if changed <= BOOKKEEPING_FIELDS:
         for key in changed:

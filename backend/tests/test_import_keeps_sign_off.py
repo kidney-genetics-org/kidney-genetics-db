@@ -359,3 +359,62 @@ def test_a_sign_off_during_the_import_is_not_carried_to_the_new_version(
         assert record.evidence_summary == "Not what was signed."
         assert (record.human_reviewed_at, record.human_reviewer_id) == (None, None)
     assert [r["signed_off_by"] for r in report["sign_offs_reset"]] == [committed.reviewer_ids[0]]
+
+
+def test_changed_kind_of_approval_starts_the_review_over(db_session, genes, admin) -> None:  # noqa: F811
+    human = {"approval_kind": "human", "approval_model": None}
+    gc.import_export(db_session, [_row(AI, **human)], admin)
+    report = gc.import_export(db_session, [AI], admin)
+    assert [r["changed_fields"] for r in report["replaced"]] == [["approval_kind"]]
+
+
+def test_changed_kind_of_approval_keeps_a_sign_off_made_here(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+    curator,  # noqa: F811
+) -> None:
+    gc.import_export(db_session, [AI], admin)
+    [record] = _records(db_session)
+    _sign(db_session, record, curator)
+    signed_at = record.human_reviewed_at
+    human = _row(AI, approval_kind="human", approval_model=None)
+    report = gc.import_export(db_session, [human], admin)
+    assert report["replaced"] == report["sign_offs_reset"] == []
+    assert _records(db_session) == [record]
+    assert (record.status, record.human_reviewed_at) == ("published", signed_at)
+
+
+HUMAN = _row(AI, approval_kind="human", approval_model=None)
+
+
+def test_changed_kind_of_approval_does_not_republish_a_withdrawn_record(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+    curator,  # noqa: F811
+) -> None:
+    gc.import_export(db_session, [HUMAN], admin)
+    [record] = _records(db_session)
+    workflow.submit(db_session, record.id, admin)
+    for decide in (workflow.publish, workflow.return_to_draft):
+        seen = ReviewDecision(expected_updated_at=record.updated_at)
+        decide(db_session, record.id, seen, curator)
+    report = gc.import_export(db_session, [AI], admin)
+    assert report["replaced"] == []
+    assert (record.status, record.reviewer_id) == ("draft", curator.id)
+
+
+@pytest.mark.parametrize("objection", ["changes_requested", "under_discussion"])
+def test_changed_kind_of_approval_keeps_an_open_objection(
+    db_session,
+    genes,  # noqa: F811
+    admin,  # noqa: F811
+    objection,
+) -> None:
+    gc.import_export(db_session, [AI], admin)
+    [record] = _records(db_session)
+    record.review_state = objection
+    db_session.commit()
+    assert gc.import_export(db_session, [HUMAN], admin)["replaced"] == []
+    assert record.review_state == objection
