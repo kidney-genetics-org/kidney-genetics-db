@@ -30,6 +30,7 @@ interface RestoreResult {
   safety_backup_id?: number | null
   /** The backup has an older schema: restart the backend to upgrade it */
   migration_required?: boolean
+  newer_schema?: boolean
 }
 
 /** Backup list filter params */

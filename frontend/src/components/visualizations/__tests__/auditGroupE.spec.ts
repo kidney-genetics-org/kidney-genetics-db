@@ -743,7 +743,8 @@ describe('Admin modal, pagination & cache fixes', () => {
     mockState.loadBackupStats.mockResolvedValue({
       total_backups: 60,
       latest_backup_date: null,
-      total_size_gb: 1,
+      total_size_gb: 0,
+      total_size_bytes: 1536,
       retention_days: 30
     })
     mockState.loadBackups.mockResolvedValue({ backups: [], total: 60 })
@@ -753,6 +754,7 @@ describe('Admin modal, pagination & cache fixes', () => {
     await flushPromises()
 
     expect(w.text()).not.toContain('Time Range')
+    expect(w.text()).toContain('1.50 KB') // 0 when rounded to GB
 
     await w.get('button[aria-label="Next page"]').trigger('click')
     await flushPromises()

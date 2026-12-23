@@ -157,6 +157,16 @@ describe('database backups', () => {
     expect(messages('warning')[0]).toContain('restart the backend')
   })
 
+  it('says so when the restored backup is from a newer version', async () => {
+    routes['POST /api/admin/backups/restore/7'] = {
+      data: { success: true, backup_id: 7, migration_required: false, newer_schema: true }
+    }
+    await show(AdminBackups)
+    await click('Restore backup b.dump')
+    await click('Restore Database')
+    expect(messages('warning')[0]).toContain('deploy that version')
+  })
+
   it('gives the reason when a restore fails and keeps the dialog open', async () => {
     routes['POST /api/admin/backups/restore/7'] = failure(409, 'A pipeline run is active')
     await show(AdminBackups)

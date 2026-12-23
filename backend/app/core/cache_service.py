@@ -978,6 +978,13 @@ class CacheService:
         self._announce_clear(namespace)
         return count
 
+    def announce_clear(self) -> None:
+        """Have the other processes forget everything, after the database was replaced."""
+        try:
+            self._announce_clear(None)
+        except Exception as e:
+            logger.sync_error("Could not tell other processes to clear their cache", error=str(e))
+
     def _announce_clear(self, namespace: str | None) -> None:
         """Tell the other processes; this one drops its memory copies itself."""
         version_key, token = namespace or _ALL_NAMESPACES, uuid.uuid4().hex

@@ -385,7 +385,7 @@ const loadStats = async () => {
     stats.value = {
       totalBackups: data.total_backups || 0,
       latestBackupAge: formatRelativeTime(data.latest_backup_date),
-      totalSize: (data.total_size_gb || 0) * 1024 * 1024 * 1024,
+      totalSize: data.total_size_bytes || 0,
       retentionDays: data.retention_days ?? null
     }
   } catch (error) {
@@ -467,6 +467,11 @@ const handleRestoreBackup = async options => {
     if (result.migration_required) {
       toast.warning(
         `${restored}. Its schema is older than the application: restart the backend to upgrade it.`,
+        { duration: Infinity }
+      )
+    } else if (result.newer_schema) {
+      toast.warning(
+        `${restored}. It is from a newer version of the application: deploy that version or restore another backup.`,
         { duration: Infinity }
       )
     } else {

@@ -8,8 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from psycopg2.extensions import parse_dsn
@@ -17,7 +19,7 @@ from pydantic import SecretStr
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 
-from app.core.cache_service import CacheEntry, get_cache_service
+from app.core.cache_service import VERSION_NAMESPACE, CacheEntry, get_cache_service
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.security import create_access_token
@@ -80,7 +82,7 @@ def scratch(schema_sql, tmp_path, monkeypatch):
         monkeypatch.setattr(settings, "BACKUP_DIR", str(tmp_path))
         SessionLocal.configure(bind=engine)
         with engine.begin() as conn:
-            conn.execute(text("INSERT INTO alembic_version VALUES ('test')"))
+            conn.execute(text("INSERT INTO alembic_version VALUES ('0033')"))
             conn.execute(
                 text(
                     "INSERT INTO users (id, email, username, hashed_password, role, is_active,"
@@ -190,14 +192,16 @@ async def test_default_restore_brings_back_every_table(scratch, monkeypatch, old
     result = await _restore(backup_id)
 
     assert result["success"] and result["analyzed"]
-    assert result["migration_required"]  # the backup predates revision 'later'
+    assert result["migration_required"]  # the backup is of revision 0033
     assert not cache.memory_cache
     assert "stale" not in network_service._graph_cache
     with scratch.begin() as conn:
         assert _state(conn) == BACKED_UP
         # The audit trail survives; its user is unknown to the restored database
         assert _logs(conn) == [("before backup", 1), ("after backup", None)]
-        assert conn.execute(text("SELECT count(*) FROM cache_entries")).scalar_one() == 0
+        # Only the note for the other processes to forget what they cached
+        namespaces = conn.execute(text("SELECT namespace FROM cache_entries")).scalars().all()
+        assert namespaces == [VERSION_NAMESPACE]
         _log(conn, "sequence still works", 1)
     assert _schema(scratch.url) == schema
     assert not list(Path(settings.BACKUP_DIR).glob(".restore_*"))
@@ -354,8 +358,6 @@ async def test_cleanup_removes_expired_and_unrecorded_files_only(scratch, tmp_pa
     for path in (stale, active):
         path.mkdir()
         (path / "dump.sql").write_text("users")
-    two_days_ago = (now - timedelta(days=2)).timestamp()
-    os.utime(stale, (two_days_ago, two_days_ago))
     unrecorded, recent, foreign = (
         tmp_path / name
         for name in ("backup_20260102_000000.dump", "backup_20260103_000000.dump", "backup_x.dump")
@@ -365,7 +367,7 @@ async def test_cleanup_removes_expired_and_unrecorded_files_only(scratch, tmp_pa
     os.utime(unrecorded, (old, old))
     os.utime(foreign, (old, old))
 
-    with SessionLocal() as db:
+    with SessionLocal() as db, bs._locked_directory(active):
         assert await BackupService(db).cleanup_old_backups() == 5
         assert db.query(BackupJob).count() == 3
     assert {p.name for p in tmp_path.iterdir()} == {
@@ -532,3 +534,79 @@ async def test_impossible_restores_are_client_errors(admin_api, monkeypatch):
     assert missing.status_code == 404
     keep = await admin_api.post("/api/admin/backups/restore/1", json={"drop_existing": False})
     assert keep.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("restored", "migration_required", "newer_schema"),
+    [("head", False, False), ("0033", True, False), ("9999", False, True), (None, True, False)],
+)
+async def test_restore_compares_the_schema_with_the_one_the_code_needs(
+    scratch, restored, migration_required, newer_schema
+):
+    """The replaced database may have been outdated too, or newer than this version."""
+    with scratch.begin() as conn:
+        if restored is None:
+            conn.execute(text("DROP TABLE alembic_version"))
+        else:
+            revision = bs._code_revisions()[0] if restored == "head" else restored
+            conn.execute(text("UPDATE alembic_version SET version_num = :r"), {"r": revision})
+    backup_id = await _backup()
+    result = await _restore(backup_id, create_safety_backup=False)
+    assert result["success"]
+    assert (result["migration_required"], result["newer_schema"]) == (
+        migration_required,
+        newer_schema,
+    )
+
+
+async def test_restore_that_cannot_tell_its_schema_changes_nothing(scratch, monkeypatch):
+    backup_id = await _backup()
+    _change_after_backup(scratch)
+    monkeypatch.setattr(bs, "_code_revisions", MagicMock(side_effect=ValueError("two heads")))
+    with pytest.raises(ValueError, match="two heads"):
+        await _restore(backup_id)
+    with scratch.connect() as conn:
+        assert _state(conn) == CHANGED
+
+
+def test_cleanup_never_sees_a_restore_directory_before_its_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "BACKUP_DIR", str(tmp_path))
+    made, cleaned = threading.Event(), threading.Event()
+    real = bs.tempfile.TemporaryDirectory
+
+    def slow(*args, **kwargs):
+        directory = real(*args, **kwargs)
+        made.set()
+        cleaned.wait(0.3)  # the cleanup has to wait for the lock
+        return directory
+
+    def clean():
+        made.wait(5)
+        bs.remove_stale_restore_dirs()
+        cleaned.set()
+
+    monkeypatch.setattr(bs.tempfile, "TemporaryDirectory", slow)
+    cleaner = threading.Thread(target=clean)
+    cleaner.start()
+    with bs._restore_directory(tmp_path) as tmp:
+        cleaner.join(5)
+        assert cleaned.is_set() and Path(tmp).is_dir()
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_deleting_a_backup_leaves_no_transaction_open(scratch):
+    backup_id = await _backup()
+    with SessionLocal() as db:
+        await BackupService(db).delete_backup(backup_id)
+        assert not db.in_transaction()
+        with pytest.raises(ValueError, match="not found"):
+            await BackupService(db).delete_backup(backup_id)
+
+
+def test_total_size_of_small_backups_is_exact(scratch):
+    with SessionLocal() as db:
+        db.add(
+            BackupJob(filename="s", file_path="s", file_size=1234, status=BackupStatus.COMPLETED)
+        )
+        db.commit()
+        assert BackupService(db)._get_backup_stats_sync()["total_size_bytes"] == 1234

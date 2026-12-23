@@ -100,7 +100,8 @@ async def restore_backup(
 
     All or nothing: a failed restore leaves the database unchanged. The list of backups
     survives, and so do the system logs unless the backup contains log rows. If the result
-    says migration_required, restart the backend to upgrade the restored schema.
+    says migration_required, restart the backend to upgrade the restored schema. If it says
+    newer_schema, the backup is of a newer version: deploy that one or restore another backup.
 
     Options:
     - create_safety_backup: Create backup before restore (RECOMMENDED)
@@ -179,6 +180,9 @@ async def list_backups(
                 "duration_seconds": b.duration_seconds,
                 "description": b.description,
                 "trigger_source": b.trigger_source.value,
+                "compression_level": b.compression_level,
+                "include_logs": b.include_logs,
+                "include_cache": b.include_cache,
                 "checksum_sha256": b.checksum_sha256,
             }
             for b in backups

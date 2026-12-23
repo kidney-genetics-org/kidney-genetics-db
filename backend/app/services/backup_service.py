@@ -11,21 +11,26 @@ Implements automated database backup and restore with:
 """
 
 import asyncio
+import fcntl
 import hashlib
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
+from alembic.script import ScriptDirectory
 from psycopg2.extensions import make_dsn
 from sqlalchemy import or_, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from app.core.cache_service import get_cache_service
 from app.core.config import settings
 from app.core.constants import BACKUP_TIMEOUT_EXTENDED, BACKUP_TIMEOUT_STANDARD
 from app.core.database import SessionLocal, get_thread_pool_executor
@@ -48,10 +53,9 @@ RESTORE_LOCK_TIMEOUT = "60s"
 # other failure (killed, timed out, connection lost), the server may have committed.
 PSQL_SCRIPT_ERROR = 3
 
-# Holds the SQL of a dump during a restore. A restore takes far less than a day, so an older
-# directory was left behind by a killed process.
+# Holds the SQL of a dump during a restore, which locks it. The lock ends with the process, so an
+# unlocked directory was left behind by a killed one.
 RESTORE_DIR_PREFIX = ".restore_"
-RESTORE_DIR_MAX_AGE = timedelta(days=1)
 
 # Replaces the public schema with an empty one of the same owner and comment. Its privileges and
 # default privileges are kept, and the latter apply to the restored objects. Privileges granted
@@ -200,11 +204,50 @@ def _is_intact(backup: BackupJob) -> bool:
 
 def remove_stale_restore_dirs() -> None:
     """Delete the plaintext SQL that a restore leaves behind when its process is killed."""
-    cutoff = (datetime.now(timezone.utc) - RESTORE_DIR_MAX_AGE).timestamp()
-    for path in Path(settings.BACKUP_DIR).glob(f"{RESTORE_DIR_PREFIX}*"):
-        if path.is_dir() and not path.is_symlink() and path.stat().st_mtime < cutoff:
-            shutil.rmtree(path, ignore_errors=True)
-            logger.sync_warning("Deleted files of an interrupted restore", directory=path.name)
+    parent = Path(settings.BACKUP_DIR)
+    if not parent.is_dir():
+        return
+    with _locked_directory(parent, wait=True):  # no restore is just creating its directory
+        for path in parent.glob(f"{RESTORE_DIR_PREFIX}*"):
+            try:
+                with _locked_directory(path):
+                    shutil.rmtree(path)
+                logger.sync_warning("Deleted files of an interrupted restore", directory=path.name)
+            except (BlockingIOError, FileNotFoundError):
+                pass  # a restore is running, or just ended
+            except OSError as e:
+                logger.sync_error(
+                    "Could not delete restore files", directory=path.name, error=str(e)
+                )
+
+
+@contextmanager
+def _restore_directory(parent: Path) -> Iterator[str]:
+    """A temporary directory that is locked before remove_stale_restore_dirs can see it."""
+    with ExitStack() as stack:
+        with _locked_directory(parent, wait=True):
+            tmp = stack.enter_context(
+                tempfile.TemporaryDirectory(dir=parent, prefix=RESTORE_DIR_PREFIX)
+            )
+            stack.enter_context(_locked_directory(Path(tmp)))
+        yield tmp
+
+
+@contextmanager
+def _locked_directory(path: Path, wait: bool = False) -> Iterator[None]:
+    """Hold the lock of a directory; if another thread or process does: wait or BlockingIOError."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
+
+
+def _code_revisions() -> list[str]:
+    """The schema revisions this version of the application knows, the one it needs first."""
+    scripts = Path(__file__).resolve().parents[2] / "alembic"
+    return [s.revision for s in ScriptDirectory(str(scripts)).walk_revisions()]
 
 
 class BackupService:
@@ -507,10 +550,10 @@ class BackupService:
 
         safety_backup_id: int | None = None
         try:
+            known_revisions = await loop.run_in_executor(self._executor, _code_revisions)
             dump_listing = await loop.run_in_executor(
                 self._executor, self._list_dump, file_path_str
             )
-            revision = await loop.run_in_executor(self._executor, self._schema_revision)
 
             # Create safety backup, with the log rows if the restore replaces them
             if create_safety_backup:
@@ -547,14 +590,26 @@ class BackupService:
                     analyzed = False
                     await logger.warning("ANALYZE after restore failed", error=str(e))
 
-            restored_revision = await loop.run_in_executor(self._executor, self._schema_revision)
-            migration_required = restored_revision != revision
-            if migration_required:
+            restored_revision: str | None = None
+            try:
+                restored_revision = await loop.run_in_executor(
+                    self._executor, self._schema_revision
+                )
+            except Exception as e:  # the restore itself is done
+                await logger.warning("Schema revision after restore is unknown", error=str(e))
+            newer_schema = restored_revision is not None and (
+                restored_revision not in known_revisions
+            )
+            migration_required = not newer_schema and restored_revision != known_revisions[0]
+            if newer_schema or migration_required:
                 await logger.warning(
-                    "Restored database has another schema revision; run 'alembic upgrade head' "
+                    "Restored database is of another version of the application; deploy that "
+                    "version or restore another backup"
+                    if newer_schema
+                    else "Restored database has an older schema; run 'alembic upgrade head' "
                     "(done on every container start) before using the application",
                     backup_id=backup_id,
-                    revision=revision,
+                    expected_revision=known_revisions[0],
                     restored_revision=restored_revision,
                 )
 
@@ -574,6 +629,7 @@ class BackupService:
                 "safety_backup_id": safety_backup_id,
                 "analyzed": analyzed,
                 "migration_required": migration_required,
+                "newer_schema": newer_schema,
             }
 
         except Exception as e:
@@ -598,7 +654,7 @@ class BackupService:
         the database is touched; psql then runs it together with our own statements.
         """
         before, after = _restore_scripts(backup_id, dump_listing)
-        with tempfile.TemporaryDirectory(dir=self.backup_dir, prefix=RESTORE_DIR_PREFIX) as tmp:
+        with _restore_directory(self.backup_dir) as tmp:
             scripts = [Path(tmp) / name for name in ("before.sql", "dump.sql", "after.sql")]
             scripts[0].write_text(before)
             scripts[2].write_text(after)
@@ -639,6 +695,7 @@ class BackupService:
                 from app.core.background_tasks import _drop_in_process_caches
 
                 _drop_in_process_caches()
+                get_cache_service().announce_clear()
 
     def _schema_revision(self) -> str | None:
         """Alembic revision of the database (sync, runs in thread pool)"""
@@ -831,6 +888,7 @@ class BackupService:
                 "total_backups": total_backups,
                 "completed_backups": completed_backups,
                 "total_size_gb": round(total_size / (1024**3), 2),
+                "total_size_bytes": int(total_size),
                 "latest_backup_date": latest_backup.completed_at if latest_backup else None,
                 "retention_days": settings.BACKUP_RETENTION_DAYS,
                 "backup_directory": str(self.backup_dir),
@@ -841,7 +899,7 @@ class BackupService:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, self._get_backup_stats_sync)
 
-    def _delete_backup_sync(self, backup_id: int, filename: str) -> None:
+    def _delete_backup_sync(self, backup_id: int) -> None:
         """Delete backup file and record (sync for thread pool)"""
         with SessionLocal() as db:
             backup_job = db.get(BackupJob, backup_id)
@@ -854,6 +912,7 @@ class BackupService:
                 file_path.unlink()
 
             # Delete record
+            filename = backup_job.filename
             db.delete(backup_job)
             db.commit()
 
@@ -861,14 +920,9 @@ class BackupService:
 
     async def delete_backup(self, backup_id: int) -> bool:
         """Delete a specific backup by ID (non-blocking)"""
-        # Get filename before deletion
-        backup_job = self.db.get(BackupJob, backup_id)
-        if not backup_job:
-            raise ValueError(f"Backup {backup_id} not found")
-
-        filename = backup_job.filename
-
+        # self.db stays unused: with a transaction open there, a restore and this deletion would
+        # wait for each other
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(self._executor, self._delete_backup_sync, backup_id, filename)
+        await loop.run_in_executor(self._executor, self._delete_backup_sync, backup_id)
 
         return True

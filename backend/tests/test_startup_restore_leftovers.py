@@ -1,11 +1,10 @@
 """A killed restore leaves plaintext SQL behind; the next start removes it."""
 
-import os
-import time
 from unittest.mock import MagicMock
 
 from app.core import startup
 from app.core.config import settings
+from app.services.backup_service import _locked_directory
 
 
 async def test_startup_deletes_files_of_an_interrupted_restore(monkeypatch, tmp_path):
@@ -19,9 +18,8 @@ async def test_startup_deletes_files_of_an_interrupted_restore(monkeypatch, tmp_
     for path in (old, active):
         path.mkdir()
         (path / "dump.sql").write_text("users")
-    two_days_ago = time.time() - 2 * 86400
-    os.utime(old, (two_days_ago, two_days_ago))
 
-    startup.run_startup_tasks()
+    with _locked_directory(active):  # a restore of another process
+        startup.run_startup_tasks()
 
     assert [p.name for p in tmp_path.iterdir()] == [active.name]
