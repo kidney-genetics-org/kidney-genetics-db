@@ -148,14 +148,13 @@
         <p v-if="decideError" role="alert" class="text-sm text-destructive">{{ decideError }}</p>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <!-- Not an AlertDialogAction: that closes the dialog, and the error in it -->
-          <Button
+          <PendingButton
             :variant="decision === 'rejected' ? 'destructive' : 'default'"
-            :disabled="deciding"
+            :pending="deciding"
             @click="confirm"
           >
             {{ decision === 'approved' ? 'Approve' : 'Reject' }}
-          </Button>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -183,6 +182,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
+import PendingButton from '@/components/admin/PendingButton.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'

@@ -263,14 +263,15 @@
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="actionLoading || !rejectForm.notes?.trim()"
+          <PendingButton
+            variant="destructive"
+            :pending="actionLoading"
+            :disabled="!rejectForm.notes?.trim()"
             @click="confirmReject"
           >
             <CircleX class="size-4 mr-1" />
             {{ actionLoading ? 'Rejecting...' : 'Reject as Invalid' }}
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -351,7 +352,8 @@ import * as stagingApi from '@/api/admin/staging'
 import { toast } from 'vue-sonner'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button, buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -373,7 +375,6 @@ import {
 } from '@/components/ui/dialog'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,

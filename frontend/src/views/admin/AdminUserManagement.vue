@@ -33,6 +33,7 @@ import {
 } from 'lucide-vue-next'
 import { DataTable, dataTableFeatures } from '@/components/ui/data-table'
 import { Card, CardContent } from '@/components/ui/card'
+import PendingButton from '@/components/admin/PendingButton.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -240,7 +241,9 @@ const columns = [
           () => requestToggleUserStatus(user),
           { disabled: self }
         ),
-        iconButton('Assign Gene Curator account', Link2, () => openGcDialog(user)),
+        iconButton('Assign Gene Curator account', Link2, () => openGcDialog(user), {
+          disabled: !user.is_active // the server refuses it
+        }),
         iconButton(`Delete ${user.username}`, Trash2, () => confirmDelete(user), {
           disabled: self,
           danger: true
@@ -760,14 +763,10 @@ onMounted(() => {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel @click="showDeleteDialog = false">Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="deleting"
-            @click="deleteUser"
-          >
+          <PendingButton variant="destructive" :pending="deleting" @click="deleteUser">
             <Loader2 v-if="deleting" class="size-4 mr-2 animate-spin" />
             Delete
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

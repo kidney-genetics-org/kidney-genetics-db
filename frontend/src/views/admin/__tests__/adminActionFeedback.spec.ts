@@ -223,6 +223,7 @@ describe('database backups', () => {
     await show(AdminBackups)
     await click('Delete backup b.dump')
     await click('Delete')
+    expect(isOpen('b.dump')).toBe(true) // with its progress, until the answer
     await click('Delete backup other.dump')
     removal.answer({ data: { success: true } })
     await settle()
@@ -241,14 +242,14 @@ describe('database backups', () => {
     await click('Download backup b.dump')
     expect(sent.at(-1)!.key).toBe('GET /api/admin/backups/7/download')
     await click('Restore backup b.dump')
-    expect(button('Restore Database').hasAttribute('disabled')).toBe(true)
+    expect(button('Restore Database').hasAttribute('aria-disabled')).toBe(true)
     await click('Restore Database')
     expect(sent.filter(r => r.key.startsWith('POST'))).toHaveLength(1)
 
     restore.answer({ data: { success: true } })
     await settle()
     await click('Restore backup b.dump')
-    expect(button('Restore Database').hasAttribute('disabled')).toBe(false)
+    expect(button('Restore Database').hasAttribute('aria-disabled')).toBe(false)
   })
 
   it('offers to restore a backup that was restored before', async () => {
@@ -453,6 +454,7 @@ describe('data releases', () => {
     await click('Publish 2026.11')
     await click('Publish Release')
     expect(messages('error')).toEqual(['Failed to publish release: 2026.11 is being published'])
+    expect(isOpen('Publish Release 2026.11')).toBe(false) // it asked about the old state
     expect(document.querySelector('tbody')!.textContent).toContain('Publishing')
   })
 
@@ -466,6 +468,7 @@ describe('data releases', () => {
     await click('Publish Release')
     expect(messages('error')).toEqual([])
     expect(messages('warning')[0]).toContain('2026.11 may still be being published')
+    expect(isOpen('Publish Release 2026.11')).toBe(false) // no second attempt with one click
   })
 
   it('shows what the server says about an unknown DOI outcome', async () => {
@@ -496,6 +499,50 @@ describe('data releases', () => {
     await settle()
     expect(isOpen('Publish Release 2026.12')).toBe(true)
     expect(messages('success')).toEqual(['Release 2026.11 published successfully'])
+  })
+
+  it('shows the progress of publishing and deleting in their dialogs', async () => {
+    const publish = pending()
+    const removal = pending()
+    routes = {
+      'GET /api/releases/': { data: { data: [draft] } },
+      'POST /api/releases/1/publish': publish.route,
+      'DELETE /api/releases/1': removal.route
+    }
+    await show(AdminReleases)
+    await click('Publish 2026.11')
+    await click('Publish Release')
+    const confirm = button('Publishing...')
+    confirm.focus()
+    await click('Publishing...')
+    expect(sent.filter(s => s.key.endsWith('/publish'))).toHaveLength(1)
+    // Still focusable: otherwise Tab would continue behind the open dialog
+    expect(document.activeElement).toBe(confirm)
+    expect(confirm.getAttribute('aria-disabled')).toBe('true')
+    publish.answer({ data: draft })
+    await settle()
+    expect(isOpen('Publish Release 2026.11')).toBe(false)
+
+    await click('Delete 2026.11')
+    await click('Delete')
+    expect(button('Deleting...').getAttribute('aria-disabled')).toBe('true')
+    removal.answer(failure(409, 'Not a draft any more'))
+    await settle()
+    expect(isOpen('Delete Release?')).toBe(true)
+  })
+
+  it('takes 2026.10 for later than 2026.9', async () => {
+    const versions = ['2026.9', '2026.10', '2025.12']
+    routes = {
+      'GET /api/releases/': {
+        data: { data: versions.map((version, id) => ({ ...draft, id, version })) }
+      }
+    }
+    await show(AdminReleases)
+    const latest = [...document.querySelectorAll('*')].findLast(e =>
+      /^\s*Latest/.test(e.textContent ?? '')
+    )!
+    expect(latest.parentElement!.textContent).toContain('2026.10')
   })
 
   it('offers only a new publish attempt while a release is being published', async () => {
@@ -536,6 +583,7 @@ describe('cache management', () => {
     await click('Clear All Cache')
     await click('Clear Cache')
     expect(messages('error')).toEqual(['Failed to clear cache: Cache database is unavailable'])
+    expect(isOpen('clear ALL cache entries')).toBe(true) // to try again
   })
 
   it('opens the details of a namespace', async () => {

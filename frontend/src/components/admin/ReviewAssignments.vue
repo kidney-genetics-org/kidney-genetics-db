@@ -22,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
+import PendingButton from '@/components/admin/PendingButton.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -270,10 +271,13 @@ async function release() {
 
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <!-- Not an AlertDialogAction: that closes the dialog before the answer is known -->
-          <Button :disabled="releasing || (reassignTo !== '' && !dueDaysValid)" @click="release">
+          <PendingButton
+            :pending="releasing"
+            :disabled="reassignTo !== '' && !dueDaysValid"
+            @click="release"
+          >
             {{ reassignTo === '' ? 'Return to pool' : 'Reassign' }}
-          </Button>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

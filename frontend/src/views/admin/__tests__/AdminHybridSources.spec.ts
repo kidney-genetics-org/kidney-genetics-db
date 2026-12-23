@@ -17,6 +17,7 @@ vi.mock('@/api/admin/ingestion', () => ({
   listUploads: vi.fn(async () => ({ data: { data: [] } })),
   getAuditTrail: vi.fn(async () => ({ data: { data: [] } })),
   listIdentifiers: vi.fn(async () => ({ data: { data: { identifiers: [] } } })),
+  deleteByIdentifier: vi.fn(),
   uploadSourceFile: vi.fn(() => new Promise(resolve => (finishUpload = resolve)))
 }))
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -101,6 +102,41 @@ describe('AdminHybridSources upload', () => {
       null,
       'replace'
     )
+  })
+})
+
+describe('AdminHybridSources deletion', () => {
+  it('shows the progress and stays open if the server refuses', async () => {
+    let refuse!: (_e: Error) => void
+    vi.mocked(ingestionApi.deleteByIdentifier)
+      .mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)))
+      .mockResolvedValueOnce({} as never)
+    vi.mocked(ingestionApi.listIdentifiers).mockResolvedValueOnce({
+      data: { data: { identifiers: [{ identifier: 'panel-a', gene_count: 3 }] } }
+    } as never)
+    wrapper = mount(() => h(TooltipProvider, () => h(AdminHybridSources)), {
+      global: { stubs: { AdminHeader: true, AdminStatsCard: true } },
+      attachTo: document.body
+    })
+    await flushPromises()
+    const manage = [...document.querySelectorAll('[role="tab"]')].find(t =>
+      t.textContent?.includes('Manage')
+    ) as HTMLElement
+    manage.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    await flushPromises()
+    ;[...document.querySelectorAll<HTMLElement>('tbody button')].at(-1)!.click()
+    await flushPromises()
+    const confirm = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="alertdialog"] button')].at(-1)!
+    confirm().click()
+    await flushPromises()
+    expect(confirm().textContent).toContain('Deleting...')
+    refuse(new Error('offline'))
+    await flushPromises()
+    expect(confirm().textContent?.trim()).toBe('Delete')
+    confirm().click()
+    await flushPromises()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
   })
 })
 

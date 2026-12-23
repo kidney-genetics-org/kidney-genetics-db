@@ -213,6 +213,36 @@ describe('AdminUserManagement answers that arrive late', () => {
       .find(r => r.textContent?.includes(username))!
       .querySelectorAll('button')
 
+  it('keeps the delete question open until the server agrees', async () => {
+    let refuse!: (_e: object) => void
+    store.deleteUser.mockReturnValueOnce(new Promise<void>((_, reject) => (refuse = reject)))
+    ;[...actions('curator1')].at(-1)!.click()
+    await flushPromises()
+    await click('Delete')
+    const dialog = () => document.querySelector('[role="alertdialog"]')
+    const confirm = () => [...dialog()!.querySelectorAll('button')].at(-1)!
+    expect(confirm().getAttribute('aria-disabled')).toBe('true')
+    refuse({ response: { data: { detail: 'Has records' } } })
+    await flushPromises()
+    expect(confirm().hasAttribute('aria-disabled')).toBe(false)
+    await click('Delete')
+    expect(dialog()).toBeNull()
+  })
+
+  it('offers no Gene Curator account for an inactive user', async () => {
+    wrapper!.unmount()
+    store.getAllUsers.mockResolvedValueOnce([{ ...user, is_active: false }, other])
+    wrapper = mount(() => h(TooltipProvider, () => h(AdminUserManagement)), {
+      global: { stubs: { AdminHeader: true } },
+      attachTo: document.body
+    })
+    await flushPromises()
+    const assignButton = (username: string) =>
+      [...actions(username)].find(b => b.getAttribute('aria-label')?.includes('Gene Curator'))!
+    expect(assignButton('curator1').disabled).toBe(true)
+    expect(assignButton('curator2').disabled).toBe(false)
+  })
+
   it('removes the deleted user while the question about another one stays open', async () => {
     let deleted!: () => void
     store.deleteUser.mockReturnValueOnce(new Promise<void>(resolve => (deleted = resolve)))

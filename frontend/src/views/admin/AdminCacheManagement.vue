@@ -28,7 +28,8 @@ import {
 } from 'lucide-vue-next'
 import { DataTable, dataTableFeatures } from '@/components/ui/data-table'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button, buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -39,7 +40,6 @@ import {
 } from '@/components/ui/dialog'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -244,7 +244,8 @@ const executeClear = async () => {
       : await cacheApi.clearAllCache()
     toast.success(data.message, { duration: 5000 })
 
-    // Confirming closed the dialog; by now it may ask about another namespace
+    // By now the dialog may ask about another namespace
+    if (clearingNamespace.value === namespace) showClearDialog.value = false
 
     // Reload data
     await loadData()
@@ -483,14 +484,10 @@ onUnmounted(() => {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel @click="showClearDialog = false">Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="clearing"
-            @click="executeClear"
-          >
+          <PendingButton variant="destructive" :pending="clearing" @click="executeClear">
             <Loader2 v-if="clearing" class="size-4 mr-2 animate-spin" />
             Clear Cache
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

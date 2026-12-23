@@ -96,6 +96,28 @@ describe('AdminGeneStaging review dialogs', () => {
       notes: null
     })
   })
+
+  it('keeps the reason for a rejection that the server did not take', async () => {
+    vi.mocked(stagingApi.rejectStaging).mockRejectedValueOnce(new Error('offline'))
+    await mountView()
+    ;(document.querySelector('button[aria-label="Reject PKD1"]') as HTMLElement).click()
+    await flushPromises()
+    const notes = document.querySelector('[role="alertdialog"] textarea') as HTMLElement & {
+      value: string
+    }
+    notes.value = 'Not a gene'
+    notes.dispatchEvent(new Event('input'))
+    await flushPromises()
+    buttonByText('Reject as Invalid').click()
+    await flushPromises()
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(notes.value).toBe('Not a gene')
+    buttonByText('Reject as Invalid').click()
+    await flushPromises()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(stagingApi.rejectStaging).toHaveBeenLastCalledWith(7, { notes: 'Not a gene' })
+  })
+
   it('offers no row selection or bulk actions the API cannot perform (#318)', async () => {
     await mountView()
     expect(document.querySelectorAll('table [role="checkbox"]')).toHaveLength(0)

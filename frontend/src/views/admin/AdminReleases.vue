@@ -200,13 +200,9 @@
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="deleting"
-            @click="deleteRelease"
-          >
+          <PendingButton variant="destructive" :pending="deleting" @click="deleteRelease">
             {{ deleting ? 'Deleting...' : 'Delete' }}
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -235,9 +231,9 @@
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction :disabled="publishing" @click="publishRelease">
+          <PendingButton :pending="publishing" @click="publishRelease">
             {{ publishing ? 'Publishing...' : 'Publish Release' }}
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -404,7 +400,8 @@ import { toast } from 'vue-sonner'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { isUnanswered } from '@/api/admin/unanswered'
 import { Card, CardContent } from '@/components/ui/card'
-import { Button, buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -418,7 +415,6 @@ import {
 } from '@/components/ui/dialog'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -552,6 +548,9 @@ const loadReleases = async () => {
   }
 }
 
+// CalVer by number: as text, 2026.9 would come after 2026.10
+const isNewer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0
+
 const updateStats = () => {
   statsLoading.value = true
   stats.value = {
@@ -560,7 +559,8 @@ const updateStats = () => {
     draft: releases.value.filter(r => r.status === 'draft').length,
     latest:
       releases.value.length > 0
-        ? releases.value.reduce((latest, r) => (r.version > latest.version ? r : latest)).version
+        ? releases.value.reduce((latest, r) => (isNewer(r.version, latest.version) ? r : latest))
+            .version
         : null
   }
   statsLoading.value = false
@@ -711,7 +711,8 @@ const publishRelease = async () => {
         duration: Infinity
       })
     }
-    // A draft again, or still being published
+    // A draft again, or still being published: the question is out of date either way
+    if (publishingRelease.value === release) showPublishDialog.value = false
     await loadReleases()
   } finally {
     publishing.value = false

@@ -409,7 +409,8 @@
     <ConfirmAction
       v-model:open="deleteDialog"
       :title="`Delete ${deleteTarget?.identifier}?`"
-      confirm-label="Delete"
+      :confirm-label="deleting ? 'Deleting...' : 'Delete'"
+      :pending="deleting"
       danger
       @confirm="executeDelete"
     >
@@ -422,7 +423,8 @@
     <ConfirmAction
       v-model:open="softDeleteDialog"
       title="Mark upload as deleted?"
-      confirm-label="Mark as deleted"
+      :confirm-label="deleting ? 'Marking...' : 'Mark as deleted'"
+      :pending="deleting"
       @confirm="executeSoftDelete"
     >
       <p>
@@ -574,6 +576,7 @@ const replaceDialog = ref(false)
 const deleteDialog = ref(false)
 const deleteTarget = ref(null)
 const softDeleteDialog = ref(false)
+const deleting = ref(false)
 const softDeleteTarget = ref(null)
 // The input sits inside a v-for, so the template ref is an array
 const fileInput = ref([])
@@ -696,6 +699,7 @@ const executeDelete = async () => {
   const target = deleteTarget.value
   if (!target) return
 
+  deleting.value = true
   try {
     await ingestionApi.deleteByIdentifier(selectedSource.value, target.identifier)
     toast.success(`${target.identifier} deleted`, { duration: 5000 })
@@ -705,6 +709,8 @@ const executeDelete = async () => {
   } catch (error) {
     window.logService.error('Delete failed:', error)
     toast.error(`Delete failed: ${getApiErrorMessage(error)}`, { duration: Infinity })
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -717,6 +723,7 @@ const executeSoftDelete = async () => {
   const target = softDeleteTarget.value
   if (!target) return
 
+  deleting.value = true
   try {
     await ingestionApi.softDeleteUpload(selectedSource.value, target.id)
     toast.success('Upload marked as deleted', { duration: 5000 })
@@ -725,6 +732,8 @@ const executeSoftDelete = async () => {
   } catch (error) {
     window.logService.error('Soft delete failed:', error)
     toast.error(`Soft delete failed: ${getApiErrorMessage(error)}`, { duration: Infinity })
+  } finally {
+    deleting.value = false
   }
 }
 
