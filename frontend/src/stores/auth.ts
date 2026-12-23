@@ -118,13 +118,24 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Actions
 
-  /** Start the session of whoever `token` belongs to; nothing of a previous user may remain */
-  async function startSession(token: string): Promise<void> {
+  /**
+   * Start the session of whoever `token` belongs to; nothing of a previous user may remain.
+   * False if the user could not be loaded: a token alone is neither signed in nor signed out.
+   */
+  async function startSession(token: string): Promise<boolean> {
     user.value = null
     forget('localStorage', 'user')
     // Access token in memory only (refresh token is in HttpOnly cookie)
     accessToken.value = token
     await fetchCurrentUser()
+    if (user.value) return true
+    // Also a token that a refresh has replaced meanwhile
+    if (accessToken.value && tokenSubject(accessToken.value) === tokenSubject(token)) {
+      accessToken.value = null
+      dropSession()
+    }
+    error.value = 'Your profile could not be loaded. Please sign in again.'
+    return false
   }
 
   /**
@@ -151,8 +162,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       const response = await authApi.login(username, password)
-      await startSession(response.access_token)
-      return true
+      return await startSession(response.access_token)
     } catch (err: unknown) {
       // No response at all means the request never reached the API
       error.value = (err as { response?: unknown }).response
@@ -388,7 +398,8 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       await authApi.changePassword(currentPassword, newPassword)
-      // The server revokes the refresh token on password change: sign in again now
+      // The new password ended this session on the server: no logout request, sign in again now
+      accessToken.value = null
       await logout('/login?reason=password_changed')
       return true
     } catch (err: unknown) {
@@ -520,8 +531,7 @@ export const useAuthStore = defineStore('auth', () => {
     error.value = null
     try {
       const response = await authApi.exchangeOAuthCode(code)
-      await startSession(response.access_token)
-      return true
+      return await startSession(response.access_token)
     } catch (err: unknown) {
       error.value = getApiErrorMessage(err, 'Federated sign-in failed')
       window.logService.error('OAuth login exchange error:', err)

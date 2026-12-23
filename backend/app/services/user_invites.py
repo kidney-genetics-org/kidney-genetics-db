@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 if TYPE_CHECKING:
     from app.services.gene_curator_client import GeneCuratorProvisionResult
 
+from app.core.email import email_enabled
 from app.core.exceptions import ResourceConflictError
 from app.core.security import (
     generate_password_reset_token,
@@ -77,6 +78,27 @@ def release_disowned_identity(db: Session, user: User) -> None:
     identity.subject = released
 
 
+def hand_over_to_address_owner(db: Session, user: User) -> bool:
+    """Give an account opened on an unproven address to the person who proved to own it.
+
+    Call it only for somebody who opened a link mailed to the account's address, with the user
+    row locked. Nothing of whoever opened the account may stay: not the identities they could
+    sign in with again, nor their role, name and ORCID. If it was the same person all along,
+    they can link Gene Curator again from their profile, and an admin can restore the role.
+
+    A deactivated account stays as it is, so that a blocked person cannot free their identity.
+    Returns whether the account was handed over.
+    """
+    if not user.is_active or not opened_on_unverified_email(db, user):
+        return False
+    db.query(UserIdentity).filter(UserIdentity.user_id == user.id).delete()
+    user.role = "viewer"
+    user.full_name = user.orcid = user.affiliation = user.clinical_groups = None
+    user.display_consent = False
+    user.is_verified = True
+    return True
+
+
 def refuse_unproven_account(db: Session, user: User) -> None:
     """Refuse to vouch for or promote an account somebody else may hold.
 
@@ -84,12 +106,18 @@ def refuse_unproven_account(db: Session, user: User) -> None:
     and could link again. A new account, whose password link goes to the address, is safe.
     """
     if opened_on_unverified_email(db, user):
+        by_reset = (
+            ". Or ask them to reset its password by email: that proves the address and leaves "
+            "the account to them alone"
+            if user.is_active and email_enabled()
+            else ""
+        )
         raise ResourceConflictError(
             "User",
             f"{user.email} belongs to an account opened through Gene Curator without a verified "
             "email address, so it may not be this person's. Delete that account (or, if other "
             "records refer to it, first deactivate it and then change its email address, in that "
-            "order), then invite the person again",
+            f"order), then invite the person again{by_reset}",
         )
 
 

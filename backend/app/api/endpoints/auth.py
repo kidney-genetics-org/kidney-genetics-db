@@ -28,6 +28,7 @@ from app.core.security import (
     get_password_hash,
     hash_reset_token,
     hash_token,
+    is_current_password_key,
     validate_password_strength,
     verify_password,
     verify_token,
@@ -45,7 +46,12 @@ from app.schemas.auth import (
 )
 from app.services.expert_review_service import free_ineligible_assignments
 from app.services.settings_service import runtime_int
-from app.services.user_invites import refuse_unproven_account, release_disowned_identity
+from app.services.user_invites import (
+    hand_over_to_address_owner,
+    opened_on_unverified_email,
+    refuse_unproven_account,
+    release_disowned_identity,
+)
 
 logger = get_logger(__name__)
 
@@ -90,6 +96,10 @@ async def get_current_user(
 
     user = await run_in_threadpool(_find_user, db, username)
     if user is None:
+        raise credentials_exception
+
+    # A new password ends the sessions of whoever held the account before
+    if not is_current_password_key(payload, user.hashed_password):
         raise credentials_exception
 
     # A token issued before this account existed belonged to an earlier user of the name (#374)
@@ -241,6 +251,7 @@ def login(
         expires_delta=timedelta(minutes=expires_minutes),
         role=user.role,
         permissions=user.get_permissions(),
+        hashed_password=user.hashed_password,
     )
     refresh_token = create_refresh_token(subject=user.username)
 
@@ -248,7 +259,11 @@ def login(
     now = datetime.now(timezone.utc)
     signed_in = db.execute(
         update(User)
-        .where(User.id == user.id, _not_locked(now))
+        .where(
+            User.id == user.id,
+            User.hashed_password == user.hashed_password,  # not changed meanwhile either
+            _not_locked(now),
+        )
         .values(
             last_login=now,
             failed_login_attempts=0,
@@ -342,6 +357,7 @@ def _refresh_access_token(db: Session, token: str) -> dict[str, Any]:
         expires_delta=timedelta(minutes=expires_minutes),
         role=user.role,
         permissions=user.get_permissions(),
+        hashed_password=user.hashed_password,
     )
     release_connection(db)
 
@@ -434,12 +450,14 @@ def reset_password(
     """
     Reset password using reset token.
     """
-    # Find user by reset token
+    # Find user by reset token. Locked, so that no sign-in slips in before the old sessions end.
     result = db.execute(
-        select(User).where(
+        select(User)
+        .where(
             User.password_reset_token == hash_reset_token(body.token),
             User.password_reset_expires > datetime.now(timezone.utc),
         )
+        .with_for_update()
     )
     user = result.scalar_one_or_none()
 
@@ -463,7 +481,11 @@ def reset_password(
     user.password_reset_expires = None
     user.failed_login_attempts = 0
     user.locked_until = None
+    # The link was mailed to the account's address
+    handed_over = hand_over_to_address_owner(db, user)
     db.commit()
+    if handed_over:
+        _free_reviews(db)
 
     logger.sync_info("Password reset completed", username=user.username)
 
@@ -523,6 +545,7 @@ def update_current_user_profile(
 @router.post("/change-password")
 def change_password(
     request: PasswordChange,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
@@ -549,6 +572,7 @@ def change_password(
     current_user.password_reset_token = None  # an older reset link must not undo it (#374)
     current_user.password_reset_expires = None
     db.commit()
+    response.delete_cookie("refresh_token", path="/api/auth")
 
     logger.sync_info("Password changed", username=current_user.username)
 
@@ -668,8 +692,8 @@ def update_user(
             status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can update users"
         )
 
-    # Get user to update
-    result = db.execute(select(User).where(User.id == user_id))
+    # Get user to update. Locked: a reset link requested meanwhile must not outlive a new address.
+    result = db.execute(select(User).where(User.id == user_id).with_for_update())
     user = result.scalar_one_or_none()
 
     if not user:
@@ -731,6 +755,10 @@ def update_user(
 
     if user.email.lower() != old_email.lower():
         release_disowned_identity(db, user)
+        if opened_on_unverified_email(db, user):
+            # A link mailed to the old address proves nothing about the new one
+            user.password_reset_token = None
+            user.password_reset_expires = None
     db.commit()
     if not user.is_active or user.role not in REVIEWER_ROLES:
         _free_reviews(db)

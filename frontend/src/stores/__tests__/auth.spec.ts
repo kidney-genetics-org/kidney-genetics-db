@@ -141,6 +141,19 @@ describe('useAuthStore', () => {
       expect(localStorage.getItem('access_token')).toBeNull()
     })
 
+    it('keeps no token if the profile fails after a refresh replaced the token', async () => {
+      const token = (nonce: number) =>
+        `h.${window.btoa(JSON.stringify({ sub: 'admin', nonce })).replace(/=/g, '')}.s`
+      const store = useAuthStore()
+      mockAuthApi.login.mockResolvedValue({ access_token: token(1), token_type: 'bearer' })
+      mockAuthApi.getCurrentUser.mockImplementation(async () => {
+        store.accessToken = token(2)
+        throw { response: { status: 503 } }
+      })
+      expect(await store.login('admin', 'password')).toBe(false)
+      expect(store.accessToken).toBeNull()
+    })
+
     it('returns false and sets error on failed login', async () => {
       mockAuthApi.login.mockRejectedValue({
         response: { data: { detail: 'Invalid credentials' } }
@@ -322,7 +335,8 @@ describe('useAuthStore', () => {
       store.accessToken = 'token'
       expect(await store.changePassword('old', 'New-pass1!')).toBe(true)
 
-      expect(mockAuthApi.logout).toHaveBeenCalled()
+      // The server has ended the session already and would answer 401
+      expect(mockAuthApi.logout).not.toHaveBeenCalled()
       expect(store.isAuthenticated).toBe(false)
       expect(localStorage.getItem('user')).toBeNull()
       expect(location.href).toBe('/login?reason=password_changed')

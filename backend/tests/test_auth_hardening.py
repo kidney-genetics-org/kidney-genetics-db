@@ -160,3 +160,22 @@ async def test_staging_texts_need_a_curator(async_client: AsyncClient, user) -> 
     for url in ("/api/staging/staging/pending", "/api/staging/normalization/logs"):
         assert (await async_client.get(url)).status_code == 401, url
         assert (await async_client.get(url, headers=_bearer(user))).status_code == 200, url
+
+
+@pytest.mark.integration
+async def test_a_password_change_ends_every_open_session(async_client: AsyncClient, user) -> None:
+    sessions = [
+        {"Authorization": f"Bearer {(await _login(async_client)).json()['access_token']}"}
+        for _ in range(2)
+    ]
+    changed = await async_client.post(
+        "/api/auth/change-password",
+        headers=sessions[0],
+        json={"current_password": PASSWORD, "new_password": "Synthetic-New-643-Ok!"},
+    )
+    assert changed.status_code == 200
+    assert "Max-Age=0" in changed.headers["set-cookie"]
+    for bearer in sessions:
+        assert (await async_client.get("/api/auth/me", headers=bearer)).status_code == 401
+    # Issued before tokens carried the password claim: valid until it expires
+    assert (await async_client.get("/api/auth/me", headers=_bearer(user))).status_code == 200

@@ -91,6 +91,25 @@ async def test_a_lock_set_during_the_password_check_still_holds(
 
 
 @pytest.mark.integration
+async def test_a_password_changed_during_the_password_check_ends_the_sign_in(
+    racing_client: AsyncClient, committed_user: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.endpoints import auth
+
+    def reset_meanwhile(_password: str, _hash: str) -> bool:
+        with SessionLocal() as db:
+            changed = {"hashed_password": "changed", "refresh_token": None}
+            db.query(User).filter(User.id == committed_user).update(changed)
+            db.commit()
+        return True
+
+    monkeypatch.setattr(auth, "verify_password", reset_meanwhile)
+    assert await _login(racing_client, PASSWORD) == 401
+    with SessionLocal() as db:
+        assert db.get(User, committed_user).refresh_token is None
+
+
+@pytest.mark.integration
 async def test_one_typo_after_an_expired_lock_does_not_lock_again(
     async_client: AsyncClient, db_session: Session
 ) -> None:

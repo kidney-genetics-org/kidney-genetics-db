@@ -1,24 +1,28 @@
 """Which KGDB account a Gene Curator sign-in may open, and how accounts get linked."""
 
+import asyncio
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from httpx import AsyncClient, Response
+from httpx import ASGITransport, AsyncClient, Response
 from pydantic import SecretStr
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.endpoints import oauth_federation
+from app.api.endpoints import auth, oauth_federation
 from app.core.config import settings
+from app.core.database import SessionLocal, get_db
 from app.core.exceptions import ResourceConflictError
-from app.core.security import create_access_token
+from app.core.security import create_access_token, get_password_hash, hash_reset_token
+from app.main import app
 from app.models.expert_review import UserIdentity
 from app.models.user import RESERVED_USERNAMES, User
 from app.services import gene_curator_client, user_invites
@@ -583,3 +587,192 @@ def test_cookies_need_https_outside_development(
 ) -> None:
     monkeypatch.setattr(settings, "ENVIRONMENT", env)
     assert settings.secure_cookies is secure
+
+
+RESET = "reset-link-of-the-address"
+NEW_PASSWORD = "Synthetic-Reset-1-Ok!"
+
+
+def _mail_reset_link(db: Session, account: User) -> None:
+    account.password_reset_token = hash_reset_token(RESET)
+    account.password_reset_expires = datetime.now(UTC) + timedelta(hours=1)
+    db.commit()
+
+
+async def _reset_password(client: AsyncClient) -> Response:
+    return await client.post(
+        "/api/auth/reset-password", json={"token": RESET, "new_password": NEW_PASSWORD}
+    )
+
+
+@pytest.mark.integration
+async def test_resetting_the_password_by_email_hands_the_account_to_the_address_owner(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session
+) -> None:
+    admin = _user(db_session, "link_hadm", "admin")
+    claims = {
+        "sub": "gc-squat2",
+        "email": "owner@example.org",
+        "name": "S. Quatter",
+        "orcid_id": ORCID,
+        "institution": "Elsewhere",
+        "role": "admin",
+    }
+    opened = await sign_in(claims)
+    tokens = await async_client.post(
+        "/api/auth/oauth/exchange", json={"code": opened["oauth_code"][0]}
+    )
+    squatter = {"Authorization": f"Bearer {tokens.json()['access_token']}"}
+    account = db_session.query(User).filter(User.email == "owner@example.org").one()
+
+    # Everything the squatter can have open when the owner resets the password
+    unused_code = (await sign_in(claims))["oauth_code"][0]
+    begun_link = await async_client.post(
+        "/api/auth/oauth/gene-curator/link", headers=squatter, json={}
+    )
+    link_cookie = begun_link.cookies["kgdb_oauth_tx"]
+
+    _mail_reset_link(db_session, account)
+    assert (await _reset_password(async_client)).status_code == 200
+
+    async_client.cookies.set("kgdb_oauth_tx", link_cookie)
+    back = await _callback(async_client, begun_link, {**claims, "sub": "gc-squat3"})
+    assert "password+has+changed" in back
+    async_client.cookies.clear()
+    code = await async_client.post("/api/auth/oauth/exchange", json={"code": unused_code})
+    assert code.status_code == 401
+    assert (await async_client.get("/api/auth/me", headers=squatter)).status_code == 401
+    assert "oauth_error" in await sign_in(claims)
+    assert _linked_to(db_session, "gc-squat2") is None
+    assert _linked_to(db_session, "gc-squat3") is None
+
+    # The owner has an ordinary account now: they can sign in, link, and get a role
+    login = await async_client.post(
+        "/api/auth/login", data={"username": "owner@example.org", "password": NEW_PASSWORD}
+    )
+    owner = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    me = await async_client.get("/api/auth/me", headers=owner)
+    profile = {k: me.json()[k] for k in ("role", "full_name", "orcid", "affiliation")}
+    assert profile == {"role": "viewer", "full_name": None, "orcid": None, "affiliation": None}
+    assert me.json()["is_verified"] is True
+    begun = await async_client.post("/api/auth/oauth/gene-curator/link", headers=owner, json={})
+    await _callback(async_client, begun, {"sub": "gc-owner", "email": "owner@example.org"})
+    assert _linked_to(db_session, "gc-owner") == account.id
+    resp = await async_client.put(
+        f"/api/auth/users/{account.id}", json={"role": "reviewer"}, headers=_bearer(admin)
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.fixture
+async def racing_client(test_engine: Any) -> AsyncGenerator[AsyncClient, None]:
+    """Requests with a committed session each, so that they can race."""
+
+    def own_session() -> Iterator[Session]:
+        with SessionLocal() as db:
+            yield db
+
+    def clean() -> None:
+        with SessionLocal() as db:
+            db.query(User).filter(User.email == "raced@example.org").delete()
+            db.commit()
+
+    clean()
+    app.dependency_overrides[get_db] = own_session
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+    app.dependency_overrides.clear()
+    clean()
+
+
+@pytest.mark.integration
+async def test_a_gene_curator_sign_in_during_the_reset_does_not_get_through(
+    racing_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = {"sub": "gc-race", "email": "raced@example.org"}
+    start = "/api/auth/oauth/gene-curator/start"
+    await _callback(racing_client, await racing_client.get(start), claims)
+    with SessionLocal() as db:
+        _mail_reset_link(db, db.query(User).filter(User.email == "raced@example.org").one())
+
+    hashing, go_on = threading.Event(), threading.Event()
+
+    def slow_hash(password: str) -> str:
+        hashing.set()
+        assert go_on.wait(10)
+        return get_password_hash(password)
+
+    begun = await racing_client.get(start)
+    monkeypatch.setattr(auth, "get_password_hash", slow_hash)
+    reset = asyncio.create_task(_reset_password(racing_client))
+    assert await asyncio.to_thread(hashing.wait, 10)
+    squatter = asyncio.create_task(_callback(racing_client, begun, claims))
+    await asyncio.sleep(0.5)  # the sign-in has read the account and waits for the reset
+    assert not squatter.done()
+    go_on.set()
+    assert (await reset).status_code == 200
+    assert "oauth_error" in await squatter
+
+
+@pytest.mark.integration
+async def test_a_blocked_person_cannot_free_their_identity_with_a_reset(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session
+) -> None:
+    claims = {"sub": "gc-blocked", "email": "blocked@example.org"}
+    await sign_in(claims)
+    account = db_session.query(User).filter(User.email == "blocked@example.org").one()
+    account.is_active = False
+    _mail_reset_link(db_session, account)
+    await _reset_password(async_client)
+    assert _linked_to(db_session, "gc-blocked") == account.id
+    assert "inactive" in (await sign_in({**claims, "email": "x@example.org"}))["oauth_error"][0]
+
+
+@pytest.mark.integration
+async def test_the_reset_is_only_suggested_where_it_can_work(
+    sign_in: Callback, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await sign_in({"sub": "gc-hint", "email": "hint@example.org"})
+    account = db_session.query(User).filter(User.email == "hint@example.org").one()
+
+    def suggested() -> bool:
+        with pytest.raises(ResourceConflictError) as refused:
+            user_invites.refuse_unproven_account(db_session, account)
+        return "reset its password" in str(refused.value)
+
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    assert not suggested()
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.org")
+    assert suggested()
+    account.is_active = False
+    assert not suggested()
+
+
+@pytest.mark.integration
+async def test_a_reset_keeps_the_links_of_an_ordinary_account(
+    async_client: AsyncClient, db_session: Session
+) -> None:
+    user = _user(db_session, "link_keep", "reviewer")
+    user.is_verified = False
+    db_session.add(UserIdentity(user_id=user.id, provider="gene_curator", subject="gc-keep"))
+    _mail_reset_link(db_session, user)
+    assert (await _reset_password(async_client)).status_code == 200
+    assert _linked_to(db_session, "gc-keep") == user.id
+    db_session.refresh(user)
+    assert user.is_verified is False
+
+
+@pytest.mark.integration
+async def test_a_reset_link_mailed_to_the_old_address_does_not_prove_the_new_one(
+    async_client: AsyncClient, sign_in: Callback, db_session: Session
+) -> None:
+    admin = _user(db_session, "link_oadm", "admin")
+    await sign_in({"sub": "gc-old", "email": "old@example.org"})
+    account = db_session.query(User).filter(User.email == "old@example.org").one()
+    _mail_reset_link(db_session, account)
+    changed = await async_client.put(
+        f"/api/auth/users/{account.id}", json={"email": "new@example.org"}, headers=_bearer(admin)
+    )
+    assert changed.status_code == 200
+    assert (await _reset_password(async_client)).status_code == 400
+    assert _linked_to(db_session, "gc-old") == account.id

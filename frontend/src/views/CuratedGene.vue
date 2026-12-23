@@ -383,9 +383,8 @@ const loading = ref(true)
 const loadedSymbol = ref<string | null>(null)
 const error = ref<Error | null>(null)
 
-const canComment = computed(() =>
-  ['reviewer', 'curator', 'admin'].includes(authStore.user?.role ?? '')
-)
+// Not the stored role alone: without a session the comments cannot load
+const canComment = computed(() => authStore.canReview)
 
 const typeOf = (r: Association) => r.relationship_type ?? 'mendelian'
 

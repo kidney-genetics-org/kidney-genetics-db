@@ -211,11 +211,14 @@ describe('a change while a request is in flight', () => {
 it.each([
   ['login', (store: ReturnType<typeof useAuthStore>) => store.login('bob', 'pw')],
   ['OAuth login', (store: ReturnType<typeof useAuthStore>) => store.completeOAuthLogin('code')]
-])("does not show the previous user with the new user's token (%s)", async (_, signIn) => {
+])('fails and shows no previous user if the new user cannot be loaded (%s)', async (_, signIn) => {
   const store = aliceTab()
+  document.documentElement.classList.add('has-session')
   meStatus = 503
-  await signIn(store)
-  expect(tokenSubject(store.accessToken)).toBe('bob')
+  expect(await signIn(store)).toBe(false)
+  expect(store.error).toContain('profile could not be loaded')
+  expect(store.accessToken).toBeNull() // neither signed in nor half signed in
+  expect(document.documentElement.classList.contains('has-session')).toBe(false)
   expect(store.user).toBeNull()
   expect(localStorage.getItem('user')).toBeNull()
 })

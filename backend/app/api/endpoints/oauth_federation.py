@@ -28,6 +28,8 @@ from app.core.security import (
     create_refresh_token,
     get_password_hash,
     hash_token,
+    is_current_password_key,
+    password_key,
 )
 from app.models.expert_review import UserIdentity
 from app.models.user import REVIEWER_ROLES, User
@@ -210,6 +212,7 @@ def _resolve_or_create_user(
     userinfo: dict[str, Any],
     mode: str,
     link_user_id: int | None,
+    link_session: dict[str, Any],
 ) -> User:
     sub = str(userinfo.get("sub") or "").strip()
     if not sub:
@@ -237,9 +240,16 @@ def _resolve_or_create_user(
     )
 
     if mode == "link" and link_user_id is not None:
-        target = db.query(User).filter(User.id == link_user_id, User.is_active.is_(True)).first()
+        target = (
+            db.query(User)
+            .filter(User.id == link_user_id, User.is_active.is_(True))
+            .with_for_update()
+            .first()
+        )
         if target is None:
             raise ValueError("Signed-in KGDB account not found")
+        if not is_current_password_key(link_session, target.hashed_password):
+            raise ValueError("The password has changed. Please sign in again, then link")
         if existing_link is not None and existing_link.user_id != target.id:
             raise ValueError("This Gene Curator account is already linked to another KGDB user")
         if existing_link is None:
@@ -266,7 +276,10 @@ def _resolve_or_create_user(
     # 1. Immutable provider + subject match (primary OIDC standard)
     user: User | None = None
     if existing_link is not None:
-        user = db.query(User).filter(User.id == existing_link.user_id).first()
+        # Wait for a password reset that is taking the account away from this identity
+        user = db.query(User).filter(User.id == existing_link.user_id).with_for_update().first()
+        if not db.query(UserIdentity.id).filter(UserIdentity.id == existing_link.id).first():
+            raise ValueError(_SIGN_IN_AND_LINK)
         if user is not None:
             existing_link.email = email or existing_link.email
             existing_link.external_metadata = _keep_opening_mark(existing_link, meta)
@@ -388,7 +401,7 @@ def unlink_my_identity(
 
 
 def _begin_authorization(
-    *, mode: Literal["login", "link"], next_path: str, link_user_id: int | None = None
+    *, mode: Literal["login", "link"], next_path: str, link_user: User | None = None
 ) -> tuple[str, str]:
     """Return the Gene Curator authorize URL and the signed transaction for the cookie."""
     gc_public = gene_curator_client.public_base_url()
@@ -406,7 +419,8 @@ def _begin_authorization(
             "code_verifier": verifier,
             "mode": mode,
             "next": next_path,
-            "link_user_id": link_user_id,
+            "link_user_id": link_user.id if link_user else None,
+            "pwd": password_key(link_user.hashed_password) if link_user else None,
         },
         _TX_TTL_SECONDS,
     )
@@ -461,7 +475,7 @@ def link_gene_curator_account(
     url, tx_jwt = _begin_authorization(
         mode="link",
         next_path=_safe_next_path(body.next, default="/profile"),
-        link_user_id=current_user.id,
+        link_user=current_user,
     )
     _set_tx_cookie(response, tx_jwt)
     return OAuthLinkResponse(authorization_url=url)
@@ -516,6 +530,7 @@ def gene_curator_oauth_callback(
             userinfo=userinfo,
             mode=mode,
             link_user_id=tx.get("link_user_id"),
+            link_session=tx,
         )
     except (httpx.HTTPError, ValueError) as exc:
         logger.sync_warning("Gene Curator OAuth callback failed", error=str(exc))
@@ -536,6 +551,7 @@ def gene_curator_oauth_callback(
             "type": "oauth_handoff",
             "jti": secrets.token_urlsafe(16),
             "user_id": user.id,
+            "pwd": password_key(user.hashed_password),
         },
         _HANDOFF_TTL_SECONDS,
     )
@@ -569,8 +585,13 @@ def exchange_oauth_handoff(
         )
 
     user_id = payload.get("user_id")
-    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
-    if user is None:
+    user = (
+        db.query(User)
+        .filter(User.id == user_id, User.is_active.is_(True))
+        .with_for_update()
+        .first()
+    )
+    if user is None or not is_current_password_key(payload, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Associated user account is unavailable",
@@ -583,6 +604,7 @@ def exchange_oauth_handoff(
         expires_delta=timedelta(minutes=expires_minutes),
         role=user.role,
         permissions=permissions,
+        hashed_password=user.hashed_password,
     )
     refresh_token_str = create_refresh_token(subject=user.username)
     user.last_login = datetime.now(UTC)
