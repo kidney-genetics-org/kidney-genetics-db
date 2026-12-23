@@ -210,8 +210,12 @@ async def test_stopped_worker_leaves_the_job_for_the_next_one(arq_mode, monkeypa
     main = asyncio.create_task(worker.main())
     await asyncio.wait_for(started.wait(), 10)
     # The mark of a running job expires soon if its worker is killed, not after hours
-    ttl = await worker.pool.ttl(in_progress_key_prefix + job_id)
-    assert 0 < ttl <= arq_tasks.IN_PROGRESS_TTL_SECONDS
+    async with asyncio.timeout(10):  # a task beside the job sets it
+        while True:
+            ttl = await worker.pool.ttl(in_progress_key_prefix + job_id)
+            if 0 < ttl <= arq_tasks.IN_PROGRESS_TTL_SECONDS:
+                break
+            await asyncio.sleep(0.02)
     with pytest.raises(ResourceConflictError):
         await manager.run_source("HPO")
     main.cancel()
