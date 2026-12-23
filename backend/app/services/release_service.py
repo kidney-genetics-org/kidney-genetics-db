@@ -92,19 +92,32 @@ def _sidecar_path(export_path: str | Path) -> Path:
     return Path(export_path).with_suffix(".genes.json")
 
 
-def _write_sidecar(export_path: str | Path, genes: Iterable[dict[str, Any]]) -> None:
-    sidecar = _sidecar_path(export_path)
-    # Unique temp file + fsync so concurrent workers never see a partial sidecar
-    fd, tmp = tempfile.mkstemp(dir=sidecar.parent, suffix=".tmp")
+def _write_json(
+    path: Path, data: Any, abandoned: threading.Event | None = None, indent: int | None = None
+) -> None:
+    """Write a file that others see complete or not at all, and not once ``abandoned`` is set."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump([{k: g[k] for k in GENE_ID_FIELDS} for g in genes], f, ensure_ascii=False)
+            json.dump(data, f, indent=indent, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, sidecar)
+        os.chmod(tmp, 0o644)  # mkstemp's 0600 would shut out jobs that copy the exports
+        if abandoned is not None and abandoned.is_set():
+            raise RuntimeError(f"{path.name} belongs to a cancelled publish attempt")
+        os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def _write_sidecar(
+    export_path: str | Path,
+    genes: Iterable[dict[str, Any]],
+    abandoned: threading.Event | None = None,
+) -> None:
+    ids = [{k: g[k] for k in GENE_ID_FIELDS} for g in genes]
+    _write_json(_sidecar_path(export_path), ids, abandoned)
 
 
 def _iter_export_genes(export_path: str | Path) -> Iterator[dict[str, Any]]:
@@ -393,6 +406,8 @@ class ReleaseService:
 
         loop = asyncio.get_running_loop()
         zenodo = self._get_zenodo_service()
+        store_error: Exception | None = None
+        abandoned = threading.Event()
         try:
             deposition: dict[str, Any] | None = None
             if deposition_id and not doi:
@@ -417,7 +432,7 @@ class ReleaseService:
                 snapshot = self._export_snapshot(self.db, version, publish_time)
             else:
                 snapshot = await loop.run_in_executor(
-                    self._executor, self._export_snapshot, None, version, publish_time
+                    self._executor, self._export_snapshot, None, version, publish_time, abandoned
                 )
 
             if zenodo is None:
@@ -425,9 +440,14 @@ class ReleaseService:
                 return snapshot
 
             def store_deposition(new_id: int) -> None:
-                self._update_claimed(
-                    release_id, publish_time, zenodo_deposition_id=new_id, **snapshot
-                )
+                nonlocal store_error
+                try:
+                    self._update_claimed(
+                        release_id, publish_time, zenodo_deposition_id=new_id, **snapshot
+                    )
+                except Exception as e:
+                    store_error = e
+                    raise
 
             try:
                 minted = await zenodo.mint_doi_for_release(
@@ -444,6 +464,11 @@ class ReleaseService:
                     "to find out; no second DOI will be minted"
                 ) from e
             except Exception as e:
+                if store_error is not None:
+                    # Not Zenodo's failure, and publishing is final: better try again
+                    raise ReleasePublishError(
+                        "The release could not be updated, so no DOI was minted. Publish again"
+                    ) from store_error
                 # DOI minting failure should NOT block release publish
                 await logger.warning(
                     "Zenodo DOI minting failed, continuing without DOI",
@@ -457,6 +482,7 @@ class ReleaseService:
             await logger.info("DOI minted for release", version=version, doi=minted["doi"])
             return {}
         finally:
+            abandoned.set()  # a cancelled export goes on in its thread
             if zenodo:
                 await zenodo.close()
 
@@ -525,7 +551,11 @@ class ReleaseService:
         )
 
     def _export_snapshot(
-        self, db: Session | None, version: str, publish_time: datetime
+        self,
+        db: Session | None,
+        version: str,
+        publish_time: datetime,
+        abandoned: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Write the export files; returns the release columns that describe them.
 
@@ -537,7 +567,7 @@ class ReleaseService:
             with SessionLocal() as own:
                 payload = self._fetch_export_payload(own, version, publish_time)
         export_data, gene_count, association_count, no_association_count = payload
-        export_path, checksum = self._write_export_files(version, export_data)
+        export_path, checksum = self._write_export_files(version, export_data, abandoned)
         return {
             "published_at": publish_time,
             "export_file_path": str(export_path),
@@ -691,16 +721,17 @@ class ReleaseService:
         }
         return export_data, len(genes), association_count, no_association_count
 
-    def _write_export_files(self, version: str, export_data: dict[str, Any]) -> tuple[Path, str]:
+    def _write_export_files(
+        self, version: str, export_data: dict[str, Any], abandoned: threading.Event | None = None
+    ) -> tuple[Path, str]:
         """Write export JSON + sidecar and compute SHA256 checksum (pure file I/O, thread-safe)."""
         self.export_dir.mkdir(exist_ok=True, parents=True)
         export_file = self.export_dir / _export_file_name(version)
 
         logger.sync_info("Exporting release to JSON", version=version, file_path=str(export_file))
 
-        with open(export_file, "w", encoding="utf-8") as f:
-            json.dump(export_data, f, indent=2, ensure_ascii=False)
-        _write_sidecar(export_file, export_data["genes"])
+        _write_json(export_file, export_data, abandoned, indent=2)
+        _write_sidecar(export_file, export_data["genes"], abandoned)
         checksum = self._calculate_checksum(export_file)
 
         logger.sync_info(

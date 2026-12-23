@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.core.config import settings
 from app.core.exceptions import ResourceConflictError
@@ -623,3 +625,39 @@ def test_export_is_reproducible_and_keeps_infinity(db_session, exports):
     db_session.execute(text("UPDATE gene_annotations SET source = source WHERE source = 'clingen'"))
     path, *_ = service._export_release_sync(VERSION, now)
     assert path.read_bytes() == first
+
+
+@pytest.mark.integration
+async def test_publishing_stops_when_the_deposition_cannot_be_stored(
+    db_session, draft, exports, zenodo, monkeypatch
+):
+    """Published without a DOI is final, so our own failure must not end there."""
+    service = ReleaseService(db_session)
+    real = service._update_claimed
+
+    def update(release_id, claim, **values):
+        if "zenodo_deposition_id" in values:
+            raise OperationalError("UPDATE", {}, Exception("connection lost"))
+        return real(release_id, claim, **values)
+
+    monkeypatch.setattr(service, "_update_claimed", update)
+    with pytest.raises(rs.ReleasePublishError, match="no DOI was minted"):
+        await service.publish_release(draft.id, None)
+    db_session.refresh(draft)
+    assert draft.status == "draft"
+    assert zenodo.minted == []
+
+
+@pytest.mark.unit
+def test_an_abandoned_export_leaves_the_files_alone(tmp_path):
+    path = tmp_path / "release.json"
+    path.write_text("published")
+    abandoned = threading.Event()
+    abandoned.set()
+    with pytest.raises(RuntimeError, match="cancelled publish attempt"):
+        rs._write_json(path, {"a": 1}, abandoned)
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+    assert path.read_text() == "published"
+    rs._write_json(path, {"a": 1})
+    assert json.loads(path.read_text()) == {"a": 1}
+    assert path.stat().st_mode & 0o777 == 0o644  # other users copy the exports
