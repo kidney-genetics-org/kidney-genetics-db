@@ -225,12 +225,15 @@ async def test_concurrent_edits_do_not_block_the_event_loop(real_app):
     start = time.monotonic()
 
     url = f"/api/releases/{published}"
-    refused = await asyncio.gather(
+    patched, deleted, republished = await asyncio.gather(
         client.patch(url, json={"release_notes": "x"}),
         client.delete(url),
         client.post(f"{url}/publish"),
     )
-    assert {r.status_code for r in refused} == {422}
+    assert (patched.status_code, deleted.status_code) == (422, 422)
+    # Publishing never waits, so it may meet the lock of one of the others
+    assert republished.status_code in (409, 422)
+    assert (await client.post(f"{url}/publish")).status_code == 422
     edits = await asyncio.gather(
         *(
             client.patch(f"/api/releases/{draft_id}", json={"release_notes": str(n)})
