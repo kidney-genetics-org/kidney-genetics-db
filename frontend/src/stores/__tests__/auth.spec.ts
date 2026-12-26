@@ -6,7 +6,7 @@
  * - Login success/failure
  * - Logout behavior
  * - Initialize with silent refresh
- * - isAdmin / hasRole computed properties
+ * - isAdmin and the other role getters
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -98,7 +98,6 @@ describe('useAuthStore', () => {
 
       expect(store.user).toBeNull()
       expect(store.accessToken).toBeNull()
-      expect(store.refreshToken).toBeNull()
       expect(store.isLoading).toBe(false)
       expect(store.error).toBeNull()
     })
@@ -111,7 +110,6 @@ describe('useAuthStore', () => {
 
       // Tokens should be null — no longer read from localStorage
       expect(store.accessToken).toBeNull()
-      expect(store.refreshToken).toBeNull()
     })
 
     it('isAuthenticated is false when user is null even with token', () => {
@@ -216,21 +214,6 @@ describe('useAuthStore', () => {
 
       expect(store.isAdmin).toBe(false)
       expect(store.isCurator).toBe(true)
-    })
-
-    it('hasRole returns true when role matches', async () => {
-      mockAuthApi.login.mockResolvedValue({
-        access_token: 'tok',
-        token_type: 'bearer'
-      })
-      mockAuthApi.getCurrentUser.mockResolvedValue(mockAdminUser)
-
-      const store = useAuthStore()
-      await store.login('admin', 'pass')
-
-      expect(store.hasRole('admin')).toBe(true)
-      expect(store.hasRole(['admin', 'curator'])).toBe(true)
-      expect(store.hasRole('curator')).toBe(false)
     })
 
     it('userRole returns "anonymous" when not logged in', () => {

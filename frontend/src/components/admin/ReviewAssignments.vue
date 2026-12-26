@@ -35,13 +35,13 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
+import { REVIEWER_ROLES } from '@/stores/auth'
 import type { User } from '@/types/auth'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { formatDate } from '@/utils/formatDate'
 
 const emit = defineEmits<{ changed: [] }>()
 
-const REVIEWING_ROLES: readonly string[] = ['reviewer', 'curator', 'admin']
 const COLLAPSED_ROWS = 10
 const DEFAULT_DUE_DAYS = 21
 
@@ -95,7 +95,7 @@ const nameOf = (user: User) => user.full_name || user.username
 const candidates = computed(() =>
   users.value
     .filter(
-      u => u.is_active && REVIEWING_ROLES.includes(u.role) && u.id !== target.value?.reviewer_id
+      u => u.is_active && REVIEWER_ROLES.includes(u.role) && u.id !== target.value?.reviewer_id
     )
     .sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
 )

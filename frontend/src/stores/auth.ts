@@ -1,3 +1,4 @@
+/* global AbortController -- browser global; the shared ESLint globals list predates it */
 /**
  * Authentication Store
  * Manages user authentication state and operations
@@ -19,7 +20,7 @@ const INITIAL_RETRY_DELAYS_MS = [1_000, 3_000]
 const BACKGROUND_RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000]
 
 // Roles that can be assigned expert reviews (backend: REVIEWER_ROLES in app/models/user.py)
-const REVIEWER_ROLES: UserRole[] = ['reviewer', 'curator', 'admin']
+export const REVIEWER_ROLES: readonly UserRole[] = ['reviewer', 'curator', 'admin']
 
 /** Remove a browser storage entry; blocked storage has nothing to remove */
 function forget(storage: 'localStorage' | 'sessionStorage', key: string): void {
@@ -45,10 +46,7 @@ function announceSignOut(): void {
 }
 
 // Module-level references to deduplicate window listeners across Pinia instances / HMR
-let _activeLogoutHandler: (() => void) | null = null
-let _activeRefreshHandler: ((_e: Event) => void) | null = null
-let _activeUserChangedHandler: (() => void) | null = null
-let _activeStorageHandler: ((_e: Event) => void) | null = null
+let _windowListeners: AbortController | null = null
 
 export const useAuthStore = defineStore('auth', () => {
   // State - using refs for reactivity
@@ -56,7 +54,6 @@ export const useAuthStore = defineStore('auth', () => {
   // Refresh token is now in HttpOnly cookie — not accessible from JS
   const user = ref<User | null>(null)
   const accessToken = ref<string | null>(null)
-  const refreshToken = ref<string | null>(null)
   const isLoading = ref(false)
   const isInitializing = ref(false)
   const error = ref<string | null>(null)
@@ -96,25 +93,6 @@ export const useAuthStore = defineStore('auth', () => {
   )
   const canReview = computed<boolean>(() => isAuthenticated.value && hasReviewerRole.value)
   const userRole = computed<UserRole | 'anonymous'>(() => user.value?.role ?? 'anonymous')
-  const userPermissions = computed<string[]>(() => [])
-
-  // Check if user has specific permission
-  // eslint-disable-next-line no-unused-vars
-  const hasPermission = computed<(permission: string) => boolean>(() => (permission: string) => {
-    return userPermissions.value.includes(permission)
-  })
-
-  // Check if user has any of the required roles
-  // eslint-disable-next-line no-unused-vars
-  const hasRole = computed<(role: UserRole | UserRole[]) => boolean>(
-    () => (role: UserRole | UserRole[]) => {
-      if (!user.value) return false
-      if (Array.isArray(role)) {
-        return role.includes(user.value.role)
-      }
-      return user.value.role === role
-    }
-  )
 
   // Actions
 
@@ -203,7 +181,6 @@ export const useAuthStore = defineStore('auth', () => {
       // Clear local state (refresh token cookie is cleared by server)
       user.value = null
       accessToken.value = null
-      refreshToken.value = null
       isInitializing.value = false
       forget('localStorage', 'user')
       forget('sessionStorage', 'kgdb-reviews-cache')
@@ -490,40 +467,36 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Listen for token-refresh and logout events from API client (deduplicated per window)
   if (typeof window !== 'undefined') {
-    if (_activeLogoutHandler) {
-      window.removeEventListener('auth:logout', _activeLogoutHandler)
-    }
-    if (_activeRefreshHandler) {
-      window.removeEventListener('auth:token-refreshed', _activeRefreshHandler)
-    }
-    if (_activeUserChangedHandler) {
-      window.removeEventListener('auth:user-changed', _activeUserChangedHandler)
-    }
-    if (_activeStorageHandler) {
-      window.removeEventListener('storage', _activeStorageHandler)
-    }
-    _activeUserChangedHandler = leaveSession
+    _windowListeners?.abort()
+    _windowListeners = new AbortController()
+    const { signal } = _windowListeners
+    window.addEventListener(
+      'auth:logout',
+      () => {
+        accessToken.value = null
+        void logout('/', true)
+      },
+      { signal }
+    )
+    window.addEventListener(
+      'auth:token-refreshed',
+      event => {
+        const token = (event as CustomEvent<string>).detail
+        if (typeof token === 'string') accessToken.value = token
+      },
+      { signal }
+    )
+    window.addEventListener('auth:user-changed', leaveSession, { signal })
     // Another tab signed out, or signed in a different user
-    _activeStorageHandler = (event: Event) => {
-      const { key, newValue } = event as Event & { key: string | null; newValue: string | null }
-      if (!user.value || !newValue) return
-      const switched = key === 'user' && readStoredUser(newValue)?.id !== user.value.id
-      if (key === 'kgdb-signed-out' || switched) leaveSession()
-    }
-    _activeLogoutHandler = () => {
-      accessToken.value = null
-      void logout('/', true)
-    }
-    _activeRefreshHandler = (event: Event) => {
-      const token = (event as CustomEvent<string>).detail
-      if (typeof token === 'string') {
-        accessToken.value = token
-      }
-    }
-    window.addEventListener('auth:logout', _activeLogoutHandler)
-    window.addEventListener('auth:token-refreshed', _activeRefreshHandler)
-    window.addEventListener('auth:user-changed', _activeUserChangedHandler)
-    window.addEventListener('storage', _activeStorageHandler)
+    window.addEventListener(
+      'storage',
+      ({ key, newValue }) => {
+        if (!user.value || !newValue) return
+        const switched = key === 'user' && readStoredUser(newValue)?.id !== user.value.id
+        if (key === 'kgdb-signed-out' || switched) leaveSession()
+      },
+      { signal }
+    )
   }
 
   async function completeOAuthLogin(code: string): Promise<boolean> {
@@ -556,7 +529,6 @@ export const useAuthStore = defineStore('auth', () => {
     // State
     user,
     accessToken,
-    refreshToken,
     isLoading,
     isInitializing,
     error,
@@ -571,9 +543,6 @@ export const useAuthStore = defineStore('auth', () => {
     isReviewer,
     canReview,
     userRole,
-    userPermissions,
-    hasPermission,
-    hasRole,
 
     // Actions
     login,

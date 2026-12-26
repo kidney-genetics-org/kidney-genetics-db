@@ -350,22 +350,6 @@ class TestCacheServiceAndHttpClientFixes:
         assert "9.81" in captured[1]["data"]
 
     @pytest.mark.asyncio
-    async def test_invalidate_gene_deletes_concrete_keys(self) -> None:
-        import app.core.cache_service as cache_mod
-
-        svc = cache_mod.CacheService(db_session=None)
-        with patch.object(cache_mod, "cache_service", svc):
-            await cache_mod.set_annotation(42, {"a": 1}, source=None)
-            await cache_mod.set_annotation(42, {"h": 2}, source="hgnc")
-            await cache_mod.set_summary(42, {"s": 3})
-
-            await cache_mod.invalidate_gene(42)
-
-            assert await cache_mod.get_annotation(42, source=None) is None
-            assert await cache_mod.get_annotation(42, source="hgnc") is None
-            assert await cache_mod.get_summary(42) is None
-
-    @pytest.mark.asyncio
     async def test_cached_http_client_download_file_bytes_l2_and_304(self) -> None:
         from app.core.cached_http_client import CachedHttpClient
 

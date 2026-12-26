@@ -763,6 +763,7 @@ endef
 # Verify all version files are in sync
 release-verify: ## Verify all version files are in sync
 	@echo "🔍 Checking version sync..."
+	@cd backend && uv lock --check || { echo "❌ backend/uv.lock check failed; if it is stale, run: cd backend && uv lock"; exit 1; }
 	@BACKEND=$$(cd backend && uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])") && \
 	FRONTEND=$$(cd frontend && node -p "require('./package.json').version") && \
 	CONFIG=$$(grep 'APP_VERSION' backend/app/core/config.py | grep -oP '"[^"]+"' | tr -d '"') && \
@@ -773,7 +774,6 @@ release-verify: ## Verify all version files are in sync
 	echo "   config.py:      $$CONFIG" && \
 	echo "   CITATION.cff:   $$CFF" && \
 	echo "   README.md:      $$README" && \
-	(cd backend && uv lock --check >/dev/null 2>&1) || { echo "❌ backend/uv.lock is stale, run: cd backend && uv lock"; exit 1; } && \
 	if [ "$$BACKEND" = "$$FRONTEND" ] && [ "$$BACKEND" = "$$CONFIG" ] && [ "$$BACKEND" = "$$CFF" ] && [ "$$BACKEND" = "$$README" ]; then \
 		echo "" && echo "✅ All versions in sync: $$BACKEND"; \
 	else \
