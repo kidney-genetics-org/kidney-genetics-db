@@ -180,16 +180,6 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         self._retry_pages: list[dict[str, Any]] = []
         # Load optimized chunk configuration
         self.chunk_size = get_source_parameter("PubTator", "chunk_size", 300)  # Reduced from 1000
-        self.transaction_size = get_source_parameter(
-            "PubTator", "transaction_size", 1000
-        )  # Reduced from 5000
-
-        # PubTator3 search API URL (different from the older pubtator-api)
-        self.search_api_url = get_source_parameter(
-            "PubTator",
-            "search_api_url",
-            "https://www.ncbi.nlm.nih.gov/research/pubtator3-api",
-        )
 
         logger.sync_info(
             f"{self.source_name} initialized with rate limiting and filtering",
@@ -199,7 +189,6 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             filtering_enabled=self.filtering_enabled,
             filter_after_complete=self.filter_after_complete,
             chunk_size=self.chunk_size,
-            transaction_size=self.transaction_size,
         )
 
     def _get_default_ttl(self) -> int:
@@ -1166,21 +1155,13 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         failed_symbols: set[str] = set()
         # Use parent class method to store genes; _merge_into_existing handles merging
-        if tracker is not None and self.db_session is not None:
+        if self.db_session is not None:
             await self._store_genes_in_database(
                 self.db_session,
                 processed_genes,
                 stats,
-                tracker,  # Pass the tracker
+                tracker,
                 failed_symbols=failed_symbols,
-            )
-        elif self.db_session is not None:
-            # No tracker, process without progress updates
-            await self._store_genes_without_tracker(
-                self.db_session,
-                processed_genes,
-                stats,
-                failed_symbols,
             )
 
         # Update stats
@@ -1193,75 +1174,6 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         )
         failed_pages: set[int] = set().union(*(gene_buffer[s]["pages"] for s in failed_symbols))
         return failed_pages
-
-    async def _store_genes_without_tracker(
-        self,
-        db: Session,
-        gene_data: dict[str, dict[str, Any]],
-        stats: dict[str, Any],
-        failed_symbols: set[str],
-    ) -> None:
-        """
-        Store genes without progress tracking.
-
-        Used when tracker is None.
-        """
-        from app.core.gene_normalizer import normalize_genes_batch_async
-
-        gene_symbols = list(gene_data.keys())
-        batch_size = 50
-        total_batches = (len(gene_symbols) + batch_size - 1) // batch_size
-
-        for batch_num in range(total_batches):
-            start_idx = batch_num * batch_size
-            end_idx = min(start_idx + batch_size, len(gene_symbols))
-            batch_symbols = gene_symbols[start_idx:end_idx]
-
-            normalization_results = await normalize_genes_batch_async(
-                db, batch_symbols, self.source_name
-            )
-
-            self._lock_evidence_writes(db)
-            for symbol in batch_symbols:
-                errors_before = stats["errors"]
-                try:
-                    stats["genes_processed"] += 1
-                    data = gene_data[symbol]
-
-                    norm_result = normalization_results.get(symbol, {})
-                    if norm_result.get("status") != "normalized":
-                        # An HGNC outage must block the prune; staged not-founds do not.
-                        if norm_result.get("status") == "error":
-                            stats["errors"] += 1
-                        continue
-
-                    gene = await self._get_or_create_gene(db, norm_result, symbol, stats)
-                    if gene:
-                        await self._create_or_update_evidence(db, gene, data, stats)
-                except Exception as e:
-                    logger.sync_error("Error processing gene", symbol=symbol, error=str(e))
-                    stats["errors"] += 1
-                    # Rollback broken transaction so subsequent queries work
-                    try:
-                        db.rollback()
-                    except Exception:
-                        pass
-                finally:
-                    if stats["errors"] > errors_before:
-                        failed_symbols.add(symbol)
-
-            try:
-                db.commit()
-            except Exception as e:
-                logger.sync_error(
-                    "Batch commit failed, rolling back",
-                    batch_num=batch_num + 1,
-                    error=str(e),
-                )
-                db.rollback()
-                # The whole batch was lost: count it so a full run does not prune (#291).
-                stats["errors"] += len(batch_symbols)
-                failed_symbols.update(batch_symbols)
 
     def _merge_into_existing(
         self, existing: GeneEvidence, evidence_data: dict[str, Any]

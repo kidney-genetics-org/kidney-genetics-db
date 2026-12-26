@@ -352,7 +352,7 @@ class DataSourceClient(ABC):
         db: Session,
         gene_data: dict[str, Any],
         stats: dict[str, Any],
-        tracker: ProgressTracker,
+        tracker: ProgressTracker | None,
         reported_gene_ids: set[int] | None = None,
         failed_symbols: set[str] | None = None,
     ) -> None:
@@ -391,11 +391,12 @@ class DataSourceClient(ABC):
             batch_symbols = gene_symbols[start_idx:end_idx]
 
             self._raise_if_paused(tracker)
-            tracker.update(
-                operation=f"Processing gene batch {batch_num + 1}/{total_batches}",
-                current_item=start_idx,
-                total_items=len(gene_symbols),
-            )
+            if tracker:
+                tracker.update(
+                    operation=f"Processing gene batch {batch_num + 1}/{total_batches}",
+                    current_item=start_idx,
+                    total_items=len(gene_symbols),
+                )
 
             # Track batch-level additions for tracker update
             batch_added = 0
@@ -477,11 +478,12 @@ class DataSourceClient(ABC):
                 batch_failed = len(batch_symbols)
 
             # Update tracker with batch results
-            tracker.update(
-                items_added=batch_added,
-                items_updated=batch_updated,
-                items_failed=batch_failed,
-            )
+            if tracker:
+                tracker.update(
+                    items_added=batch_added,
+                    items_updated=batch_updated,
+                    items_failed=batch_failed,
+                )
 
     def _merge_evidence_data(
         self, existing_data: dict[str, Any], new_data: dict[str, Any]

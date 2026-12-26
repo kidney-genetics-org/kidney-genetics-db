@@ -53,7 +53,6 @@ class TestPubTatorUnifiedSource:
         assert pubtator_source.kidney_query is not None
         assert pubtator_source.min_publications >= 0
         assert pubtator_source.chunk_size > 0
-        assert pubtator_source.transaction_size > 0
 
     def test_rate_limiter_exists(self, pubtator_source):
         """Test that rate limiter is configured."""
@@ -183,8 +182,3 @@ class TestPubTatorConfiguration:
         """Test chunk size is reasonable for API requests."""
         source = PubTatorUnifiedSource()
         assert 1 <= source.chunk_size <= 1000
-
-    def test_transaction_size_reasonable(self):
-        """Test transaction size is reasonable for database operations."""
-        source = PubTatorUnifiedSource()
-        assert source.transaction_size >= source.chunk_size

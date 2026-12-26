@@ -52,7 +52,6 @@ datasources:
     batch_size: 100  # PMIDs per batch for annotation fetching
     # Optimized chunking for more frequent saves and reduced memory
     chunk_size: 300  # Reduced from 1000 - more frequent saves
-    transaction_size: 1000  # Reduced from 5000 - more frequent commits
     # Cache settings
     cache_ttl: 604800  # 7 days - literature updates periodically
 

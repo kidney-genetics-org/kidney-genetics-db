@@ -184,7 +184,8 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         if hgnc_id in by_id:
             return [by_id[hgnc_id]]
         symbols = {g.strip() for g in (row.get("GeneSymbol") or "").split(";")} & target_genes
-        if hgnc_id.startswith("HGNC:"):
+        # Most rows name no gene of ours; building the set for each of them takes an hour
+        if symbols and hgnc_id.startswith("HGNC:"):
             symbols -= set(by_id.values())  # that is another gene than ours of the same name
         return sorted(symbols)
 

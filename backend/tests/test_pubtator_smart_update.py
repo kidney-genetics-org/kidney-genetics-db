@@ -417,6 +417,24 @@ async def test_article_is_read_again_after_a_transient_gene_lookup_failure(db):
 
 
 @pytest.mark.asyncio
+async def test_gene_that_cannot_be_stored_does_not_undo_the_others(db):
+    session, api = db
+    api.add("A", "BAD", "C")
+    source = api.source(session)
+    source.chunk_size = 3  # one batch for all three
+    get_or_create = source._get_or_create_gene
+
+    async def fail_for_one(db_session, norm_result, symbol, stats):
+        if symbol == api.symbol("BAD"):
+            raise RuntimeError("cannot store")
+        return await get_or_create(db_session, norm_result, symbol, stats)
+
+    source._get_or_create_gene = fail_for_one
+    await source.update_data(session, None, mode="full")
+    assert _stored(session, api) == {"A", "C"}
+
+
+@pytest.mark.asyncio
 async def test_pause_stops_after_the_current_page_and_resume_continues(db):
     session, api = db
     api.add(*_names("G", 6))

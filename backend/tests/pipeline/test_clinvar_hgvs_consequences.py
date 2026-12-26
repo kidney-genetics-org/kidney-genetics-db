@@ -150,6 +150,19 @@ def test_rows_join_by_hgnc_id_before_symbol(tmp_path):
     assert _parse(tmp_path, rows) == {"CPLANE1": 1, "PKD1": 2, "NOID": 1}
 
 
+@pytest.mark.unit
+def test_rows_of_other_genes_do_not_scan_all_target_genes():
+    """Most of the millions of rows name no gene of ours: a scan for each took about an hour."""
+
+    class Ids(dict):
+        def values(self):
+            raise AssertionError("scanned all target genes")
+
+    source = ClinVarAnnotationSource.__new__(ClinVarAnnotationSource)
+    source._target_hgnc_ids = Ids({"HGNC:9008": "PKD1"})
+    assert source._row_genes({"GeneSymbol": "BRCA2", "HGNC_ID": "HGNC:1101"}, {"PKD1"}) == []
+
+
 def _target_ids(db_session, stored_id, record):
     """Which HGNC IDs ClinVar joins on for a DLX4 stored with ``stored_id``."""
     db_session.query(Gene).filter(Gene.hgnc_id == stored_id).delete()
