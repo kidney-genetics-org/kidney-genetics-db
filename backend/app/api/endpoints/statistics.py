@@ -11,14 +11,14 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db, reject_nul_bytes
+from app.api.deps import get_db
 from app.core.database import SessionLocal
 from app.core.exceptions import ValidationError
 from app.core.rate_limit import LIMIT_STATISTICS, limiter
 from app.core.responses import ResponseBuilder
 from app.crud.statistics import statistics_crud
 
-router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
+router = APIRouter()
 
 _VALID_TIERS = (
     "comprehensive_support",

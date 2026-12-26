@@ -2,11 +2,11 @@
 
 from textwrap import shorten
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.exceptions import (
-    GeneNotFoundError,
     PermissionDeniedError,
 )
 from app.core.exceptions import (
@@ -75,7 +75,7 @@ def _mirror_body(author: User, body: str, gene_symbol: str, reply_to: str | None
 def _get_association_or_404(db: Session, association_id: int) -> GDA:
     assoc = db.query(GDA).filter(GDA.id == association_id).first()
     if assoc is None:
-        raise GeneNotFoundError(f"Association {association_id} not found")
+        raise HTTPException(status_code=404, detail=f"Association {association_id} not found")
     return assoc
 
 
@@ -179,7 +179,7 @@ def update_review_comment(
         .first()
     )
     if comment is None:
-        raise GeneNotFoundError(f"Comment {comment_id} not found")
+        raise HTTPException(status_code=404, detail=f"Comment {comment_id} not found")
 
     if payload.body is not None:
         if comment.author_id != actor.id:

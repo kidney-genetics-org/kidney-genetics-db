@@ -15,6 +15,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 
+from app.api.deps import reject_nul_bytes
 from app.api.endpoints import (
     admin_backups,
     admin_gene_curator,
@@ -160,7 +161,7 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan,
-    dependencies=[Depends(enforce_default_limit)],
+    dependencies=[Depends(enforce_default_limit), Depends(reject_nul_bytes)],
 )
 
 # Middleware stack (Starlette applies LIFO: last added is outermost):

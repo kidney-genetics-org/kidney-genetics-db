@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db, reject_nul_bytes, release_connection
+from app.api.deps import get_db, release_connection
 from app.core.background_tasks import task_manager
 from app.core.cache_service import get_cache_service
 from app.core.constants import CACHE_TTL_LONG
@@ -26,7 +26,7 @@ from app.models.gene import PipelineRun
 from app.models.user import User
 from app.schemas.datasource import DataSource, DataSourceStats
 
-router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
+router = APIRouter()
 logger = get_logger(__name__)
 
 AGGREGATES_CACHE_NAMESPACE = "datasources"

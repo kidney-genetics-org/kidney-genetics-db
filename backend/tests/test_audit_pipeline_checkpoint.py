@@ -141,7 +141,10 @@ def test_restart_ends_a_run_that_was_being_paused(db_session, monkeypatch):
     assert row.completed_at is not None
 
 
-@pytest.mark.parametrize("operation", ["Paused by user", "Interrupted: server restarted"])
+@pytest.mark.parametrize(
+    "operation",
+    ["Paused by user", "Interrupted: server restarted", "Paused (server restarted)"],  # last: <=0.36
+)
 async def test_start_of_the_server_leaves_a_paused_run_alone(db_session, monkeypatch, operation):
     """A new run would wipe the checkpoint that the admin wants to go on from."""
     row = _progress(db_session, SourceStatus.paused, CHECKPOINT)

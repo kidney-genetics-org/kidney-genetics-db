@@ -2,8 +2,8 @@
 API dependencies
 """
 
-from fastapi import Request
 from sqlalchemy.orm import Session
+from starlette.requests import HTTPConnection
 
 from app.core.database import get_db
 from app.core.exceptions import ValidationError
@@ -28,9 +28,11 @@ def release_connection(db: Session) -> None:
         db.expire_on_commit = expire
 
 
-async def reject_nul_bytes(request: Request) -> None:
+async def reject_nul_bytes(connection: HTTPConnection) -> None:
     """422 for NUL characters in path or query values: PostgreSQL text cannot hold them."""
-    values = [*request.path_params.items(), *request.query_params.multi_items()]
+    if connection.scope["type"] != "http":
+        return
+    values = [*connection.path_params.items(), *connection.query_params.multi_items()]
     for name, value in values:
         if "\x00" in name or "\x00" in str(value):
             raise ValidationError(field=name.replace("\x00", ""), reason="NUL is not allowed")

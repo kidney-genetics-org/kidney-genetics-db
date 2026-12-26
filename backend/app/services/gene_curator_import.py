@@ -137,6 +137,8 @@ def schema_errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[s
     kind = schema.get("type")
     if kind and not _TYPES[kind](value):
         return [f"{path}: expected {kind}"]
+    if kind == "string" and "\x00" in value:  # PostgreSQL text cannot hold it
+        return [f"{path}: NUL is not allowed"]
     fmt = schema.get("format", "")
     if kind == "string" and fmt in _FORMATS and not _FORMATS[fmt](value):
         return [f"{path}: not a {fmt}"]

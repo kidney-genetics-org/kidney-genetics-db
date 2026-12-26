@@ -161,8 +161,6 @@ async def list_backups(
     current_user: User = Depends(require_admin),
 ) -> dict[str, Any]:
     """List backups, newest first; total counts all that match the filters"""
-    if search and "\x00" in search:  # PostgreSQL text cannot hold it
-        raise HTTPException(status_code=422, detail="search must not contain NUL characters")
     service = BackupService(db)
     backups, total = await service.list_backups(
         limit=limit, offset=offset, status=status, trigger_source=trigger_source, search=search

@@ -71,7 +71,9 @@ class DataSourceProgress(Base):
     def paused_by_admin(self) -> bool:
         """Paused on purpose, so only an admin resumes it; an interrupted run goes on by itself."""
         operation = self.current_operation or ""
-        return bool(self.status == SourceStatus.paused and not operation.startswith(INTERRUPTED))
+        # Versions up to 0.36 wrote "Paused (server restarted)" for an interrupted run
+        interrupted = operation.startswith((INTERRUPTED, "Paused (server restarted)"))
+        return bool(self.status == SourceStatus.paused and not interrupted)
 
     def to_dict(self) -> dict:
         """Convert to dictionary for API responses"""

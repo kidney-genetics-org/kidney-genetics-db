@@ -3,11 +3,12 @@
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
+from fastapi import HTTPException
 from sqlalchemy import column, func, or_, table, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.core.exceptions import GeneNotFoundError, PermissionDeniedError, ResourceConflictError
+from app.core.exceptions import PermissionDeniedError, ResourceConflictError
 from app.core.exceptions import ValidationError as DomainValidationError
 from app.core.logging import get_logger
 from app.models.expert_review import GdaReview, ReviewAssignment
@@ -355,7 +356,7 @@ def admin_assign_genes(
     """Admin assigns an explicit list of unassigned AI-pending genes to a specific reviewer."""
     reviewer = db.query(User).filter(User.id == payload.reviewer_id).first()
     if reviewer is None:
-        raise GeneNotFoundError(f"User {payload.reviewer_id} not found")
+        raise HTTPException(status_code=404, detail=f"User {payload.reviewer_id} not found")
     if not _can_review(reviewer):
         raise DomainValidationError(
             "reviewer_id", "target user must be an active reviewer, curator, or admin"
@@ -514,7 +515,7 @@ def admin_release_assignment(
     _serialize_assignments(db)
     assignment = db.query(ReviewAssignment).filter(ReviewAssignment.id == assignment_id).first()
     if assignment is None:
-        raise GeneNotFoundError(f"Assignment {assignment_id} not found")
+        raise HTTPException(status_code=404, detail=f"Assignment {assignment_id} not found")
     if payload.reassign_to == assignment.reviewer_id:
         raise DomainValidationError("reassign_to", "the gene is already assigned to this reviewer")
     returned = _withdraw(db, assignment, admin)

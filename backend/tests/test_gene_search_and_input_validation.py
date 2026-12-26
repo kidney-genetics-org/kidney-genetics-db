@@ -83,6 +83,10 @@ async def test_absurd_page_number_is_a_validation_error(async_client):
         "/api/annotations/genes/1/annotations?source=%00",
         "/api/statistics/source-overlaps?sources=HPO&sources=%00",
         "/api/datasources/%00",
+        "/api/releases/?status=%00",
+        "/api/releases/2026.1%00",
+        "/api/curation/associations/?gene_symbol=PKD1%00",
+        "/api/progress/status/HPO%00",
     ],
 )
 async def test_nul_byte_is_a_validation_error(async_client, url):
@@ -92,8 +96,19 @@ async def test_nul_byte_is_a_validation_error(async_client, url):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_unknown_data_source_is_not_found(async_client):
-    assert (await async_client.get("/api/datasources/NoSuchSource")).status_code == 404
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/api/datasources/NoSuchSource",
+        "/api/progress/status/NoSuchSource",
+        "/api/ingestion/NoSuchSource/status",
+        "/api/ingestion/NoSuchSource/identifiers",
+    ],
+)
+async def test_unknown_data_source_is_not_found(async_client, url):
+    resp = await async_client.get(url)
+    assert resp.status_code == 404
+    assert "NoSuchSource" in resp.text
 
 
 @pytest.mark.integration

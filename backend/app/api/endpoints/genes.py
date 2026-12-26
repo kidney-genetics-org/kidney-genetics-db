@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db, reject_nul_bytes, release_connection
+from app.api.deps import get_db, release_connection
 from app.core.cache_service import get_cache_service
 from app.core.datasource_config import API_DEFAULTS_CONFIG
 from app.core.dependencies import require_curator
@@ -36,7 +36,7 @@ from app.schemas.network import (
     HPOClassificationResponse,
 )
 
-router = APIRouter(dependencies=[Depends(reject_nul_bytes)])
+router = APIRouter()
 logger = get_logger(__name__)
 
 # Cache constants for CacheService integration

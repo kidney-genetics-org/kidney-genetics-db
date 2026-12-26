@@ -22,7 +22,7 @@ from app.core.datasource_config import (
 )
 from app.core.dependencies import require_admin
 from app.core.events import EventTypes, event_bus
-from app.core.exceptions import DataSourceError, ResourceConflictError
+from app.core.exceptions import ResourceConflictError
 from app.core.logging import get_logger
 from app.core.responses import ResponseBuilder
 from app.models.progress import DataSourceProgress, SourceStatus
@@ -231,7 +231,7 @@ def _find_progress(db: Session, source_name: str) -> DataSourceProgress:
     progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
     release_connection(db)
     if not progress:
-        raise DataSourceError(source_name, "status_check", "Source not found")
+        raise HTTPException(status_code=404, detail=f"Unknown data source '{source_name}'")
     return progress
 
 

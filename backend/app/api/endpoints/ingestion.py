@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,15 @@ router = APIRouter()
 
 # Define which sources support file uploads
 UPLOAD_SOURCES = {"DiagnosticPanels", "Literature"}
+
+
+def _require_upload_source(source_name: str) -> None:
+    if source_name not in UPLOAD_SOURCES:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown upload source '{source_name}'. "
+            f"Available: {', '.join(sorted(UPLOAD_SOURCES))}",
+        )
 
 
 @router.post("/{source_name}/upload")
@@ -59,13 +68,7 @@ async def upload_evidence_file(
     Returns:
         Upload status and statistics
     """
-    # Validate source
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name,
-            "upload",
-            f"Source does not support file uploads. Available: {', '.join(UPLOAD_SOURCES)}",
-        )
+    _require_upload_source(source_name)
 
     # Validate mode
     if mode not in ["merge", "replace"]:
@@ -356,10 +359,7 @@ def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[s
     Returns:
         Source status and statistics
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "status", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Get evidence statistics
     stmt = select(
@@ -461,10 +461,7 @@ async def delete_by_identifier(
     Returns:
         Deletion statistics and audit record
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "delete", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     await logger.info(
         "Deleting evidence by identifier",
@@ -527,10 +524,7 @@ def soft_delete_upload(
     Returns:
         Updated upload record
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "delete", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Look up source first so upload_id is strictly scoped to this source
     from app.models.static_sources import StaticSource
@@ -611,10 +605,7 @@ def list_uploads(
     Returns:
         List of upload records
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "list", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Get source ID
     from app.models.static_sources import StaticSource
@@ -690,10 +681,7 @@ def get_audit_trail(
     Returns:
         List of audit records
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "audit", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Get source ID
     from app.models.static_sources import StaticSource
@@ -757,10 +745,7 @@ def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> dict[st
     Returns:
         List of identifiers with gene counts
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "list", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     logger.sync_info("Listing identifiers", source=source_name)
 

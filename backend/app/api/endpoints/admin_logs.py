@@ -48,15 +48,6 @@ def query_logs(
 
     Returns logs from the system_logs table with various filters.
     """
-    for name, value in (
-        ("level", level),
-        ("source", source),
-        ("request_id", request_id),
-        ("search", search),
-    ):
-        if value and "\x00" in value:  # PostgreSQL text cannot hold NUL
-            raise HTTPException(status_code=422, detail=f"'{name}' must not contain NUL")
-
     try:
         # Build filters, shared by the page and the total count
         where = "WHERE 1=1"
