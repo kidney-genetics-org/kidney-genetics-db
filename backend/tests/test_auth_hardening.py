@@ -137,6 +137,27 @@ async def test_password_change_voids_an_older_reset_link(
 
 
 @pytest.mark.integration
+async def test_corrected_address_voids_the_link_sent_to_the_old_one(
+    async_client: AsyncClient, db_session, user, admin
+) -> None:
+    """Whoever received an invite by mistake must not get into the account."""
+    user.password_reset_token = hash_reset_token("mistyped-invite-643")
+    user.password_reset_expires = datetime.now(timezone.utc) + timedelta(days=7)
+    db_session.commit()
+    resp = await async_client.put(
+        f"/api/auth/users/{user.id}",
+        json={"email": "corrected-643@example.org"},
+        headers=_bearer(admin),
+    )
+    assert resp.status_code == 200, resp.text
+    resp = await async_client.post(
+        "/api/auth/reset-password",
+        json={"token": "mistyped-invite-643", "new_password": "Synthetic-Evil-643-Ok!"},
+    )
+    assert resp.status_code == 400
+
+
+@pytest.mark.integration
 async def test_logout_clears_the_refresh_cookie(async_client: AsyncClient, user) -> None:
     resp = await async_client.post("/api/auth/logout", headers=_bearer(user))
     assert resp.status_code == 200

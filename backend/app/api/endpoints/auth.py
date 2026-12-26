@@ -48,7 +48,6 @@ from app.services.expert_review_service import free_ineligible_assignments
 from app.services.settings_service import runtime_int
 from app.services.user_invites import (
     hand_over_to_address_owner,
-    opened_on_unverified_email,
     refuse_unproven_account,
     release_disowned_identity,
 )
@@ -755,10 +754,9 @@ def update_user(
 
     if user.email.lower() != old_email.lower():
         release_disowned_identity(db, user)
-        if opened_on_unverified_email(db, user):
-            # A link mailed to the old address proves nothing about the new one
-            user.password_reset_token = None
-            user.password_reset_expires = None
+        # An invite or reset link mailed to the old address must not open the account
+        user.password_reset_token = None
+        user.password_reset_expires = None
     db.commit()
     if not user.is_active or user.role not in REVIEWER_ROLES:
         _free_reviews(db)
