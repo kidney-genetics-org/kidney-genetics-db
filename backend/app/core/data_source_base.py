@@ -5,6 +5,7 @@ This module provides a unified architecture for data source implementations,
 enforcing consistent patterns for fetching, processing, and storing data.
 """
 
+import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -15,13 +16,26 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import CacheService
 from app.core.cached_http_client import CachedHttpClient
+from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.core.progress_tracker import ProgressTracker
 from app.crud.gene import gene_crud
+from app.db.safe_sql import refresh_score_views
 from app.models.gene import Gene, GeneEvidence
+from app.models.progress import DataSourceProgress, SourceStatus
 from app.schemas.gene import GeneCreate
 
 logger = get_logger(__name__)
+
+
+def _refresh_scores() -> bool:
+    """Refresh in a session of this thread: a cancelled task closes its own at once."""
+    with get_db_context() as db:
+        return refresh_score_views(db)
+
+
+class SourcePausedError(Exception):
+    """An admin paused this source: stop at the current boundary, keep what is stored."""
 
 
 class DataSourceClient(ABC):
@@ -143,6 +157,7 @@ class DataSourceClient(ABC):
             else:
                 raw_data = await self.fetch_raw_data(tracker=tracker)
             stats["data_fetched"] = True
+            self._raise_if_paused(tracker)
 
             # Step 2: Process data
             tracker.update(operation="Processing and filtering data")
@@ -172,7 +187,12 @@ class DataSourceClient(ABC):
                 db, processed_data, stats, tracker, reported_gene_ids
             )
 
-            if mode == "full":
+            incomplete = self._incomplete_reason()
+            if incomplete:
+                # The gene list may lack valid genes: absence from it proves nothing (#438)
+                stats["warnings"].append(incomplete)
+                logger.sync_warning(incomplete, source_name=self.source_name, mode=mode)
+            elif mode == "full":
                 stats["entries_deleted"] = self._prune_unreported_evidence(
                     db, reported_gene_ids, stats
                 )
@@ -208,12 +228,18 @@ class DataSourceClient(ABC):
                 evidence_created=stats["evidence_created"],
             )
 
-            tracker.complete(
+            await self._publish_scores(db, tracker, stats)
+            self._complete(
+                tracker,
+                stats,
                 f"{self.source_name}: {total_genes} genes, {total_evidence} evidence "
-                f"(+{stats['genes_created']} new genes, +{stats['evidence_created']} new evidence)"
+                f"(+{stats['genes_created']} new genes, +{stats['evidence_created']} new evidence)",
             )
 
             return stats
+
+        except SourcePausedError:
+            return self._paused_result(tracker, stats)
 
         except Exception as e:
             logger.sync_error("Data update failed", source_name=self.source_name, error=str(e))
@@ -221,6 +247,58 @@ class DataSourceClient(ABC):
             stats["error"] = str(e)
             stats["completed_at"] = datetime.now(timezone.utc).isoformat()
             raise
+
+    def _incomplete_reason(self) -> str | None:
+        """Why this run's gene list may miss valid genes, or None. A reason blocks the prune."""
+        return None
+
+    async def _publish_scores(
+        self, db: Session, tracker: ProgressTracker | None, stats: dict[str, Any]
+    ) -> None:
+        """Refresh gene_scores, before the run counts as completed: whoever waits for that reads
+        the scores next."""
+        db.commit()
+        if tracker:
+            tracker.update(operation="Refreshing gene scores", force=True)
+        if not await asyncio.to_thread(_refresh_scores):
+            stats.setdefault("warnings", []).append("gene scores could not be refreshed")
+
+    def _complete(self, tracker: ProgressTracker, stats: dict[str, Any], message: str) -> None:
+        """Mark the run completed; warnings stay visible in the operation and error fields."""
+        if stats.get("warnings"):
+            warning = "; ".join(stats["warnings"])
+            message = f"{message}. WARNING: {warning}"
+            tracker.progress_record.error_message = warning
+        tracker.complete(message)
+
+    def _is_paused(self, tracker: ProgressTracker | None) -> bool:
+        """True once an admin paused this source (the API writes the status in its own session)."""
+        if tracker is None:
+            return False
+        idle = not tracker.db.in_transaction()
+        status = (
+            tracker.db.query(DataSourceProgress.status)
+            .filter_by(source_name=self.source_name)
+            .scalar()
+        )
+        if idle:
+            tracker.db.commit()  # callers await network next (#249)
+        return bool(status == SourceStatus.paused)
+
+    def _raise_if_paused(self, tracker: ProgressTracker | None) -> None:
+        if self._is_paused(tracker):
+            raise SourcePausedError(self.source_name)
+
+    def _paused_result(
+        self, tracker: ProgressTracker | None, stats: dict[str, Any]
+    ) -> dict[str, Any]:
+        """End a paused run: the status stays paused and the stored rows stay stored."""
+        logger.sync_info("Data update paused", source_name=self.source_name)
+        if tracker:
+            tracker.pause()  # brings the tracker's own stale status in line and broadcasts it
+        stats["status"] = "paused"
+        stats["completed_at"] = datetime.now(timezone.utc).isoformat()
+        return stats
 
     def _initialize_stats(self) -> dict[str, Any]:
         """Initialize statistics dictionary with common fields."""
@@ -234,6 +312,7 @@ class DataSourceClient(ABC):
             "evidence_created": 0,
             "evidence_updated": 0,
             "errors": 0,
+            "warnings": [],
             "started_at": datetime.now(timezone.utc).isoformat(),
             "completed_at": None,
             "duration": None,
@@ -273,8 +352,9 @@ class DataSourceClient(ABC):
         db: Session,
         gene_data: dict[str, Any],
         stats: dict[str, Any],
-        tracker: ProgressTracker,
+        tracker: ProgressTracker | None,
         reported_gene_ids: set[int] | None = None,
+        failed_symbols: set[str] | None = None,
     ) -> None:
         """
         Store processed gene data in the database.
@@ -289,6 +369,9 @@ class DataSourceClient(ABC):
             gene_data: Processed gene data from process_data()
             stats: Statistics dictionary to update
             tracker: Progress tracker for updates
+            reported_gene_ids: Collects the genes this data resolved to
+            failed_symbols: Collects symbols whose evidence was not stored because of an error
+                (a definitively unknown symbol is not an error)
         """
         from app.core.gene_normalizer import normalize_genes_batch_async
 
@@ -307,11 +390,13 @@ class DataSourceClient(ABC):
             end_idx = min(start_idx + batch_size, len(gene_symbols))
             batch_symbols = gene_symbols[start_idx:end_idx]
 
-            tracker.update(
-                operation=f"Processing gene batch {batch_num + 1}/{total_batches}",
-                current_item=start_idx,
-                total_items=len(gene_symbols),
-            )
+            self._raise_if_paused(tracker)
+            if tracker:
+                tracker.update(
+                    operation=f"Processing gene batch {batch_num + 1}/{total_batches}",
+                    current_item=start_idx,
+                    total_items=len(gene_symbols),
+                )
 
             # Track batch-level additions for tracker update
             batch_added = 0
@@ -323,8 +408,13 @@ class DataSourceClient(ABC):
                 db, batch_symbols, self.source_name
             )
 
+            # Before the first gene, so writers of one source never wait for each other's genes
+            # while holding their own
+            self._lock_evidence_writes(db)
+
             # Process each gene in the batch
             for symbol in batch_symbols:
+                errors_before = stats["errors"]
                 try:
                     # Use SAVEPOINT so failures only rollback this gene.
                     # The context manager auto-commits on success and
@@ -365,6 +455,9 @@ class DataSourceClient(ABC):
                     logger.sync_error("Error processing gene", symbol=symbol, error=str(e))
                     stats["errors"] += 1
                     batch_failed += 1
+                finally:
+                    if failed_symbols is not None and stats["errors"] > errors_before:
+                        failed_symbols.add(symbol)
 
             # Commit batch (with rollback recovery)
             try:
@@ -379,15 +472,18 @@ class DataSourceClient(ABC):
                 # The whole batch was lost: count it so the run is not reported clean and a
                 # full refresh does not prune old evidence (#291).
                 stats["errors"] += len(batch_symbols)
+                if failed_symbols is not None:
+                    failed_symbols.update(batch_symbols)
                 batch_added = batch_updated = 0
                 batch_failed = len(batch_symbols)
 
             # Update tracker with batch results
-            tracker.update(
-                items_added=batch_added,
-                items_updated=batch_updated,
-                items_failed=batch_failed,
-            )
+            if tracker:
+                tracker.update(
+                    items_added=batch_added,
+                    items_updated=batch_updated,
+                    items_failed=batch_failed,
+                )
 
     def _merge_evidence_data(
         self, existing_data: dict[str, Any], new_data: dict[str, Any]
@@ -509,111 +605,94 @@ class DataSourceClient(ABC):
 
         return gene
 
+    def _lock_evidence_writes(self, db: Session) -> None:
+        """Serialise evidence writers of this source until the current transaction ends.
+
+        Two overlapping runs would otherwise both see "no row yet" and insert one each. The
+        timeout turns a wait that can never end (two sessions on one event loop) into an error.
+        """
+        db.execute(
+            text(
+                "SELECT set_config('lock_timeout', '10s', true), "
+                "pg_advisory_xact_lock(hashtext(:key))"
+            ),
+            {"key": f"gene_evidence:{self.source_name}"},
+        )
+
+    def _find_evidence(self, db: Session, gene: Gene) -> GeneEvidence | None:
+        """This source's committed or pending row for the gene, never a stale cached copy."""
+        db.flush()  # populate_existing would drop unflushed changes
+        row: GeneEvidence | None = (
+            db.query(GeneEvidence)
+            .filter(
+                GeneEvidence.gene_id == gene.id,
+                GeneEvidence.source_name == self.source_name,
+            )
+            .order_by(GeneEvidence.id)
+            .populate_existing()
+            .first()
+        )
+        return row
+
+    def _merge_into_existing(
+        self, existing: GeneEvidence, evidence_data: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """New evidence_data for an existing row, None to leave it; the default replaces it."""
+        return evidence_data
+
     async def _create_or_update_evidence(
         self, db: Session, gene: Gene, evidence_data: dict[str, Any], stats: dict[str, Any]
     ) -> None:
         """Create or update evidence record for a gene.
 
-        Ensures ONE evidence record per source per gene.
-        Updates existing evidence with new data when found.
+        Ensures ONE evidence record per source per gene: writers of a source are serialised by
+        an advisory lock, and an insert that still collides with a writer that did not take the
+        lock becomes an update.
         """
         try:
-            # Generate source detail for the evidence
-            source_detail = self._get_source_detail(evidence_data)
-
-            # Check if evidence already exists (ONE per source per gene)
-            existing = (
-                db.query(GeneEvidence)
-                .filter(
-                    GeneEvidence.gene_id == gene.id,
-                    GeneEvidence.source_name == self.source_name,
-                )
-                .first()
-            )
-
-            # Clean evidence data for JSON storage
+            self._lock_evidence_writes(db)
+            existing = self._find_evidence(db, gene)
             clean_evidence = self._clean_data_for_json(evidence_data)
 
-            if existing:
-                # Update existing evidence with new data
-                existing.source_detail = source_detail  # Update detail
-                existing.evidence_data = clean_evidence
-                existing.evidence_date = datetime.now(timezone.utc).date()
-                db.add(existing)
-                stats["evidence_updated"] += 1
-                logger.sync_debug(
-                    "Updated evidence for gene",
-                    gene_symbol=gene.approved_symbol,
+            if existing is None:
+                evidence = GeneEvidence(
+                    gene_id=gene.id,
                     source_name=self.source_name,
+                    source_detail=self._get_source_detail(evidence_data),
+                    evidence_data=clean_evidence,
+                    evidence_date=datetime.now(timezone.utc).date(),
                 )
-            else:
-                # Create new evidence with proper constraint handling
                 try:
                     # Own savepoint: a collision rolls back only this insert, not the batch.
                     with db.begin_nested():
-                        evidence = GeneEvidence(
-                            gene_id=gene.id,
-                            source_name=self.source_name,
-                            source_detail=source_detail,
-                            evidence_data=clean_evidence,
-                            evidence_date=datetime.now(timezone.utc).date(),
-                        )
                         db.add(evidence)
-                        db.flush()  # Force constraint check before commit
+                        db.flush()
                     stats["evidence_created"] += 1
                     logger.sync_debug(
                         "Created evidence for gene",
                         gene_symbol=gene.approved_symbol,
                         source_name=self.source_name,
                     )
-                except Exception as constraint_error:
-                    # Handle race condition: another process may have created the evidence
-                    if (
-                        "unique constraint" in str(constraint_error).lower()
-                        or "duplicate key" in str(constraint_error).lower()
-                    ):
-                        logger.sync_debug(
-                            "Race condition detected for gene, retrying...",
-                            gene_symbol=gene.approved_symbol,
-                        )
+                    return
+                except IntegrityError:
+                    existing = self._find_evidence(db, gene)
+                    if existing is None:
+                        raise  # not a duplicate row: a real constraint violation
 
-                        # Try to get the evidence that was created by another process
-                        existing = (
-                            db.query(GeneEvidence)
-                            .filter(
-                                GeneEvidence.gene_id == gene.id,
-                                GeneEvidence.source_name == self.source_name,
-                            )
-                            .first()
-                        )
-
-                        if existing:
-                            # Update with our data
-                            existing.source_detail = source_detail
-                            existing.evidence_data = clean_evidence
-                            existing.evidence_date = datetime.now(timezone.utc).date()
-                            db.add(existing)
-                            stats["evidence_updated"] += 1
-                            logger.sync_debug(
-                                "Updated evidence after race condition",
-                                gene_symbol=gene.approved_symbol,
-                            )
-                        else:
-                            # Should not happen, but log if it does
-                            logger.sync_error(
-                                "Evidence not found after race condition",
-                                gene_symbol=gene.approved_symbol,
-                            )
-                            stats["errors"] += 1
-                    else:
-                        # Other constraint errors should be raised
-                        logger.sync_error(
-                            "Constraint error for gene",
-                            gene_symbol=gene.approved_symbol,
-                            error=str(constraint_error),
-                        )
-                        stats["errors"] += 1
-                        raise
+            merged = self._merge_into_existing(existing, clean_evidence)
+            if merged is None:
+                return
+            with db.begin_nested():  # a rejected update must not break the caller's transaction
+                existing.source_detail = self._get_source_detail(merged)
+                existing.evidence_data = merged
+                existing.evidence_date = datetime.now(timezone.utc).date()
+                db.flush()
+            stats["evidence_updated"] += 1
+            logger.sync_debug(
+                "Updated evidence for gene",
+                gene_symbol=gene.approved_symbol,
+                source_name=self.source_name,
+            )
 
         except Exception as e:
             logger.sync_error(

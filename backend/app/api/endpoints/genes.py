@@ -8,10 +8,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db
+from app.api.deps import get_db, release_connection
 from app.core.cache_service import get_cache_service
 from app.core.datasource_config import API_DEFAULTS_CONFIG
 from app.core.dependencies import require_curator
@@ -46,9 +47,6 @@ METADATA_CACHE_TTL = 300  # 5 minutes
 HPO_CACHE_NAMESPACE = "hpo_classifications"
 HPO_CACHE_TTL = 3600  # 1 hour
 
-GENE_IDS_CACHE_NAMESPACE = "gene_ids"
-GENE_IDS_CACHE_TTL = 3600  # 1 hour
-
 # #447: a secondary neoplasia share this large still flags renal-tumour risk (PALB2: 0.33)
 RENAL_NEOPLASIA_MIN_SCORE = 0.25
 # Badge only; ClinGen/GenCC assertions of these genes still count toward the score (#447).
@@ -66,12 +64,6 @@ RENAL_NEOPLASIA_SQL = f"""EXISTS (
 
 async def get_filter_metadata(db: Session) -> dict[str, Any]:
     """Get filter metadata with CacheService caching."""
-    cache = get_cache_service(db)
-    cached: dict[str, Any] | None = await cache.get(
-        METADATA_CACHE_KEY, namespace=METADATA_CACHE_NAMESPACE
-    )
-    if cached is not None:
-        return cached
 
     def _fetch_metadata() -> dict[str, Any]:
         max_count_result = db.execute(text("SELECT MAX(evidence_count) FROM gene_scores")).scalar()
@@ -92,6 +84,7 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
                 MIN(percentage_score) DESC
         """)
         tier_results = db.execute(tier_distribution_query).fetchall()
+        release_connection(db)
 
         tier_meta: dict[str, dict[str, int]] = {"well_supported": {}, "emerging_evidence": {}}
         for row in tier_results:
@@ -110,43 +103,20 @@ async def get_filter_metadata(db: Session) -> dict[str, Any]:
             "tier_distribution": tier_meta,
         }
 
-    metadata = await run_in_threadpool(_fetch_metadata)
-
-    await cache.set(
+    metadata: dict[str, Any] = await get_cache_service(db).get_or_set(
         METADATA_CACHE_KEY,
-        metadata,
+        lambda: run_in_threadpool(_fetch_metadata),
         namespace=METADATA_CACHE_NAMESPACE,
         ttl=METADATA_CACHE_TTL,
     )
     return metadata
 
 
-async def invalidate_metadata_cache(db: Session) -> None:
-    """Invalidate metadata cache via CacheService."""
+def invalidate_metadata_cache_sync(db: Session) -> None:
+    """Drop cached filter metadata, also from the database for the other processes."""
     cache = get_cache_service(db)
-    await cache.clear_namespace(METADATA_CACHE_NAMESPACE)
-    logger.sync_info("Metadata cache invalidated")
-
-
-async def clear_gene_ids_cache(db: Session) -> None:
-    """Clear gene IDs cache via CacheService."""
-    cache = get_cache_service(db)
-    await cache.clear_namespace(GENE_IDS_CACHE_NAMESPACE)
-    logger.sync_info("Gene IDs cache cleared")
-
-
-def invalidate_metadata_cache_sync() -> None:
-    """Sync version for pipeline use."""
-    cache = get_cache_service(None)
     cache.clear_namespace_sync(METADATA_CACHE_NAMESPACE)
-    logger.sync_info("Metadata cache invalidated (sync)")
-
-
-def clear_gene_ids_cache_sync() -> None:
-    """Sync version for pipeline use."""
-    cache = get_cache_service(None)
-    cache.clear_namespace_sync(GENE_IDS_CACHE_NAMESPACE)
-    logger.sync_info("Gene IDs cache cleared (sync)")
+    logger.sync_info("Metadata cache invalidated")
 
 
 def log_slow_query(
@@ -292,10 +262,10 @@ async def get_genes(
     # Apply filters
     if search:
         base_where_clauses.append(
-            "(g.approved_symbol ILIKE :search OR g.hgnc_id ILIKE :search OR "
-            "gs.evidence_tier ILIKE :search OR gs.evidence_group ILIKE :search)"
+            "(g.approved_symbol ILIKE :search ESCAPE '\\' OR g.hgnc_id ILIKE :search ESCAPE '\\')"
         )
-        query_params["search"] = f"%{search}%"
+        escaped = search.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
+        query_params["search"] = f"%{escaped}%"
 
     min_score, max_score = score_range
     if min_score is not None:
@@ -367,7 +337,7 @@ async def get_genes(
         requested_ids = []
         for id_str in filter_ids.split(","):
             id_str = id_str.strip()
-            if id_str.isdigit():
+            if id_str.isdecimal():  # isdigit() also accepts "²", which int() rejects
                 requested_ids.append(int(id_str))
 
         if not requested_ids:
@@ -434,12 +404,15 @@ async def get_genes(
                 if column in field_mapping:
                     sort_fields.append(f"{field_mapping[column]} {direction}")
     else:
-        sort_fields = ["gs.percentage_score DESC NULLS LAST", "g.approved_symbol ASC"]
+        sort_fields = ["evidence_score DESC NULLS LAST", "g.approved_symbol ASC"]
     # Unique final key: without it, LIMIT/OFFSET over ties repeats or skips genes.
     sort_clause = f" ORDER BY {', '.join([*sort_fields, 'g.id ASC'])}"
 
     # Data query - sources and evidence_count fetched via CTE for efficiency
-    # Note: Uses a CTE to pre-aggregate evidence data instead of correlated subqueries
+    # Note: Uses a CTE to pre-aggregate evidence data instead of correlated subqueries.
+    # renal_neoplasia is read only for the page's genes: inside the paged query the planner
+    # detoasts every HPO annotation. The outer query aliases the page as ``g``, so the sort
+    # clause (output columns and g.*) holds in both.
     data_query = f"""
         WITH evidence_agg AS (
             SELECT gene_id,
@@ -447,7 +420,7 @@ async def get_genes(
                    array_agg(DISTINCT source_name ORDER BY source_name) as sources
             FROM gene_evidence
             GROUP BY gene_id
-        )
+        ), page AS MATERIALIZED (
         SELECT
             g.id,
             g.hgnc_id,
@@ -472,12 +445,16 @@ async def get_genes(
                 WHEN 'emerging_evidence' THEN 2
                 ELSE 999
             END as group_sort_order,
-            COALESCE(ea.sources, ARRAY[]::text[]) as sources,
-            {RENAL_NEOPLASIA_SQL} as renal_neoplasia
+            COALESCE(ea.sources, ARRAY[]::text[]) as sources
         FROM genes g
         LEFT JOIN gene_scores gs ON gs.gene_id = g.id
         LEFT JOIN evidence_agg ea ON ea.gene_id = g.id
         WHERE {where_clause}
+        {sort_clause}
+        LIMIT :limit OFFSET :offset
+        )
+        SELECT g.*, {RENAL_NEOPLASIA_SQL} as renal_neoplasia
+        FROM page g
         {sort_clause}
     """
 
@@ -486,7 +463,6 @@ async def get_genes(
     page_size = params["page_size"]
     offset = (page_number - 1) * page_size
 
-    final_query = f"{data_query} LIMIT :limit OFFSET :offset"
     data_params = {**query_params, "limit": page_size, "offset": offset}
 
     def _run_list_queries() -> tuple[int, int, list[Any], int]:
@@ -497,8 +473,8 @@ async def get_genes(
         total_nonzero = int(count_row.total_nonzero or 0)
 
         t1 = time.time()
-        rows = db.execute(text(final_query), data_params).fetchall()
-        log_slow_query("data_query", (time.time() - t1) * 1000, query_preview=final_query)
+        rows = db.execute(text(data_query), data_params).fetchall()
+        log_slow_query("data_query", (time.time() - t1) * 1000, query_preview=data_query)
 
         # Genes with no evidence rows at all (independent of filters); see docstring (#337)
         no_evidence = db.execute(
@@ -507,6 +483,7 @@ async def get_genes(
                 "(SELECT 1 FROM gene_evidence ge WHERE ge.gene_id = g.id)"
             )
         ).scalar_one()
+        release_connection(db)
         return total_unfiltered, total_nonzero, rows, int(no_evidence)
 
     total_unfiltered, total_nonzero, results, genes_without_evidence = await run_in_threadpool(
@@ -760,18 +737,21 @@ async def get_gene_evidence(
 
         evidence = db.query(GeneEvidence).filter(GeneEvidence.gene_id == gene.id).all()
 
-        normalized_scores: dict[int, float | None] = {}
-        if gene.id:
-            result = db.execute(
-                text("""
-                    SELECT evidence_id, normalized_score
-                    FROM combined_evidence_scores
-                    WHERE gene_id = :gene_id
-                """),
+        # Scores come from the gene_scores materialized view, like the gene header (#363): a live
+        # rescoring ranks the evidence of every gene. A source without a score there (nothing
+        # countable, or not refreshed since the evidence was added) reports null.
+        source_scores = (
+            db.execute(
+                text("SELECT source_scores FROM gene_scores WHERE gene_id = :gene_id"),
                 {"gene_id": gene.id},
-            )
-            for row in result:
-                normalized_scores[row[0]] = round(float(row[1]), 4) if row[1] is not None else None
+            ).scalar()
+            or {}
+        )
+        normalized_scores: dict[int, float | None] = {
+            int(e.id): float(source_scores[e.source_name])
+            for e in evidence
+            if source_scores.get(e.source_name) is not None
+        }
 
         evidence_data = transform_evidence_to_jsonapi(evidence, gene.id, normalized_scores)
 
@@ -809,7 +789,7 @@ async def get_position_statistics(
 
 
 @router.post("/", response_model=dict)
-async def create_gene(
+def create_gene(
     gene_in: GeneCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -818,6 +798,10 @@ async def create_gene(
     Create a new gene in JSON:API format.
     """
     from app.crud.gene import gene_crud
+
+    for field in ("approved_symbol", "hgnc_id", "aliases"):
+        if "\x00" in "".join(getattr(gene_in, field) or ""):  # PostgreSQL text cannot hold it
+            raise ValidationError(field=field, reason="NUL is not allowed")
 
     # Check if gene already exists
     existing = (
@@ -831,11 +815,23 @@ async def create_gene(
             field="approved_symbol", reason=f"Gene '{gene_in.approved_symbol}' already exists"
         )
 
+    hgnc_id_taken = ValidationError(
+        field="hgnc_id", reason=f"Gene with HGNC ID '{gene_in.hgnc_id}' already exists"
+    )
+    if gene_in.hgnc_id is not None and gene_crud.get_by_hgnc_id(db, gene_in.hgnc_id):
+        raise hgnc_id_taken
+
     # Create gene
-    gene = gene_crud.create(db, gene_in)
+    try:
+        gene = gene_crud.create(db, gene_in)
+    except IntegrityError as e:  # a concurrent request created it
+        db.rollback()
+        if "hgnc_id" not in str(e.orig):
+            raise
+        raise hgnc_id_taken from e
 
     # Format as JSON:API
-    return {
+    result = {
         "data": {
             "type": "genes",
             "id": str(gene.id),
@@ -851,6 +847,8 @@ async def create_gene(
             },
         }
     }
+    release_connection(db)  # create() reloads the row after its commit
+    return result
 
 
 @router.post("/hpo-classifications", response_model=HPOClassificationResponse)
@@ -893,86 +891,35 @@ async def get_hpo_classifications(
         cache_key=cache_key,
     )
 
-    # Check CacheService
-    cache = get_cache_service(db)
-    cached_data = await cache.get(cache_key, namespace=HPO_CACHE_NAMESPACE)
-    if cached_data is not None:
-        fetch_time_ms = round((time.time() - start_time) * 1000, 2)
-        await logger.info(
-            "HPO classifications cache HIT",
-            fetch_time_ms=fetch_time_ms,
+    cached = True
+
+    def _fetch_classifications() -> list[dict[str, Any]]:
+        nonlocal cached
+        cached = False
+        result = db.execute(
+            text("""
+                SELECT
+                    gene_id,
+                    gene_symbol,
+                    clinical_group,
+                    onset_group,
+                    is_syndromic
+                FROM gene_hpo_classifications
+                WHERE gene_id = ANY(:gene_ids)
+            """),
+            {"gene_ids": request.gene_ids},
         )
-        # Reconstruct Pydantic models from cached dicts
-        classifications = [
-            HPOClassificationData(**item) if isinstance(item, dict) else item
-            for item in cached_data
-        ]
-        return {
-            "data": classifications,
-            "metadata": {
-                "cached": True,
-                "gene_count": len(classifications),
-                "fetch_time_ms": fetch_time_ms,
-            },
-        }
+        rows = [dict(row) for row in result.mappings()]
+        release_connection(db)
+        return rows
 
-    await logger.debug("HPO classifications cache MISS - fetching from database")
-
-    # Fetch from database view
     try:
-        query = text("""
-            SELECT
-                gene_id,
-                gene_symbol,
-                clinical_group,
-                onset_group,
-                is_syndromic
-            FROM gene_hpo_classifications
-            WHERE gene_id = ANY(:gene_ids)
-        """)
-
-        result = await run_in_threadpool(
-            lambda: db.execute(query, {"gene_ids": request.gene_ids}).fetchall()
-        )
-
-        # Convert to response format
-        classifications = [
-            HPOClassificationData(
-                gene_id=row.gene_id,
-                gene_symbol=row.gene_symbol,
-                clinical_group=row.clinical_group,
-                onset_group=row.onset_group,
-                is_syndromic=row.is_syndromic,
-            )
-            for row in result
-        ]
-
-        fetch_time_ms = round((time.time() - start_time) * 1000, 2)
-
-        await logger.info(
-            "Fetched HPO classifications from database",
-            requested_genes=len(request.gene_ids),
-            returned_classifications=len(classifications),
-            fetch_time_ms=fetch_time_ms,
-        )
-
-        # Store in CacheService (serialize Pydantic models to dicts)
-        await cache.set(
+        rows = await get_cache_service(db).get_or_set(
             cache_key,
-            [c.model_dump() if hasattr(c, "model_dump") else c.dict() for c in classifications],
+            lambda: run_in_threadpool(_fetch_classifications),
             namespace=HPO_CACHE_NAMESPACE,
             ttl=HPO_CACHE_TTL,
         )
-
-        return {
-            "data": classifications,
-            "metadata": {
-                "cached": False,
-                "gene_count": len(classifications),
-                "fetch_time_ms": fetch_time_ms,
-            },
-        }
-
     except Exception as e:
         await logger.error(
             "Failed to fetch HPO classifications",
@@ -980,3 +927,21 @@ async def get_hpo_classifications(
             gene_count=len(request.gene_ids),
         )
         raise
+
+    classifications = [HPOClassificationData(**row) for row in rows]
+    fetch_time_ms = round((time.time() - start_time) * 1000, 2)
+    await logger.info(
+        "Fetched HPO classifications",
+        cached=cached,
+        requested_genes=len(request.gene_ids),
+        returned_classifications=len(classifications),
+        fetch_time_ms=fetch_time_ms,
+    )
+    return {
+        "data": classifications,
+        "metadata": {
+            "cached": cached,
+            "gene_count": len(classifications),
+            "fetch_time_ms": fetch_time_ms,
+        },
+    }

@@ -23,12 +23,13 @@ from sqlalchemy import text
 
 from app.core.arq_tasks import (
     FULL_PIPELINE_TIMEOUT,
+    MAX_TRIES,
     SINGLE_SOURCE_TIMEOUT,
     run_annotation_pipeline_task,
     run_pipeline_task,
 )
 from app.core.config import settings
-from app.core.logging import get_logger
+from app.core.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
@@ -40,6 +41,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     This runs once when the worker starts. We initialize the database
     connection and other shared resources here.
     """
+    configure_logging(log_level=settings.LOG_LEVEL)
     logger.sync_info(
         "ARQ Worker starting up",
         queue_name=settings.ARQ_QUEUE_NAME,
@@ -100,9 +102,11 @@ class WorkerSettings:
     # Task functions with per-job timeouts
     # Using func() wrapper allows different timeouts per task type
     # See: https://arq-docs.helpmanual.io/
+    # The tasks enforce these limits themselves, to record the failure; ARQ's own limit
+    # comes a minute later as a backstop.
     functions = [
-        func(run_pipeline_task, timeout=SINGLE_SOURCE_TIMEOUT),  # 2 hours
-        func(run_annotation_pipeline_task, timeout=FULL_PIPELINE_TIMEOUT),  # 6 hours
+        func(run_pipeline_task, timeout=SINGLE_SOURCE_TIMEOUT + 60),
+        func(run_annotation_pipeline_task, timeout=FULL_PIPELINE_TIMEOUT + 60),
     ]
 
     # Redis connection settings
@@ -115,10 +119,10 @@ class WorkerSettings:
     max_jobs = settings.ARQ_MAX_JOBS  # Max concurrent jobs
 
     # Timeout settings (default fallback, per-job timeouts override this)
-    job_timeout = settings.ARQ_JOB_TIMEOUT  # 6 hours default
+    job_timeout = settings.ARQ_JOB_TIMEOUT
 
     # Retry settings
-    max_tries = 3  # Retry failed jobs up to 3 times
+    max_tries = MAX_TRIES
 
     # Lifecycle hooks
     on_startup = startup
@@ -130,4 +134,4 @@ class WorkerSettings:
     health_check_interval = 30  # Seconds between health checks
 
     # Keep alive settings - match the longest job timeout
-    keep_result = FULL_PIPELINE_TIMEOUT  # Keep results for 6 hours
+    keep_result = FULL_PIPELINE_TIMEOUT

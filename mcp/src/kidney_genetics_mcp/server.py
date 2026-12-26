@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -63,9 +65,9 @@ Workflow primer:
      `get_interaction_partners`.
   4. Cite provenance with `list_sources` and the current data release via
      `get_release_citation`.
-  5. `list_curated_associations` returns published expert-reviewed
+  5. `list_curated_associations` returns published curated
      gene-disease associations; they are separate from the evidence score.
-  5. Use `response_mode` (minimal | compact | standard | full) to control token
+  6. Use `response_mode` (minimal | compact | standard | full) to control token
      cost; start compact and widen only if needed.
 
 Citation contract: every factual claim derived from a record MUST cite the
@@ -310,6 +312,11 @@ def build_app(settings: Settings | None = None) -> FastMCP:
         base_url=settings.api_base_url,
         timeout=settings.request_timeout_seconds,
         cache_ttl=settings.cache_ttl_default_seconds,
+        service_token=(
+            settings.backend_service_token.get_secret_value()
+            if settings.backend_service_token
+            else None
+        ),
     )
 
     limiter = RateLimiter.from_settings_params(
@@ -388,8 +395,26 @@ def build_http_app(settings: Settings | None = None) -> Starlette:
     return app
 
 
+def configure_logging() -> None:
+    """Send this package's log records to stderr.
+
+    stdout belongs to the protocol when a host runs the server over stdio. Only
+    the package logger is configured: third-party client loggers (httpx prints
+    request URLs, with the caller's query) stay at their quiet default.
+    """
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    package_logger = logging.getLogger("kidney_genetics_mcp")
+    package_logger.handlers = [handler]
+    package_logger.setLevel(logging.INFO)
+    package_logger.propagate = False
+
+
 def main() -> None:
     """Run the Kidney-Genetics-DB MCP server over HTTP transport."""
+    configure_logging()
     settings = get_settings()
     uvicorn.run(build_http_app(settings), host=settings.host, port=settings.port)
 

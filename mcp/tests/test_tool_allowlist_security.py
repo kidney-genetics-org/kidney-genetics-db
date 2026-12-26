@@ -68,7 +68,7 @@ def app(settings: Settings) -> FastMCP:
 
 
 async def test_exposes_exactly_the_eleven_approved_tools(app: FastMCP) -> None:
-    """``list_tools`` must return precisely the 11 v1 tool names — no more."""
+    """``list_tools`` must return precisely the 12 tool names — no more."""
     tools = await app.list_tools()
     names = {t.name for t in tools}
     assert names == EXPECTED_TOOLS, (

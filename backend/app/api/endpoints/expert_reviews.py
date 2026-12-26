@@ -1,13 +1,13 @@
 """Expert review endpoints (reviewer queue + admin invitation and batch management)."""
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import require_admin, require_any_role, require_reviewer
+from app.core.dependencies import require_admin, require_reviewer
 from app.core.email import email_enabled
-from app.core.exceptions import GeneNotFoundError
+from app.core.exceptions import ResourceConflictError
 from app.models.user import User
 from app.schemas.expert_review import (
     AdminReviewOverviewResponse,
@@ -18,10 +18,13 @@ from app.schemas.expert_review import (
     InviteReviewerRequest,
     InviteReviewerResponse,
     MyQueueResponse,
+    OpenAssignmentItem,
     OpenCountResponse,
     ProvisionGeneCuratorRequest,
     ProvisionGeneCuratorResponse,
     PullBatchRequest,
+    ReleaseAssignmentRequest,
+    ReleaseAssignmentResponse,
     ReviewCommentCreateRequest,
     ReviewCommentResponse,
     ReviewCommentUpdateRequest,
@@ -101,7 +104,7 @@ def submit_review(
 def list_association_comments(
     association_id: int,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+    actor: User = Depends(require_reviewer),
 ) -> list[ReviewCommentResponse]:
     """List internal threaded review comments for an association (never public)."""
     return review_comments_service.list_association_comments(db, association_id, actor)
@@ -116,7 +119,7 @@ def create_association_comment(
     association_id: int,
     body: ReviewCommentCreateRequest,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+    actor: User = Depends(require_reviewer),
 ) -> ReviewCommentResponse:
     """Post an internal review comment anchored to an evidence section/row or reply."""
     return review_comments_service.create_association_comment(db, association_id, body, actor)
@@ -130,7 +133,7 @@ def update_review_comment(
     comment_id: int,
     body: ReviewCommentUpdateRequest,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_any_role("reviewer", "curator", "admin")),
+    actor: User = Depends(require_reviewer),
 ) -> ReviewCommentResponse:
     """Edit comment body (author only) or resolve/reopen a review comment."""
     return review_comments_service.update_review_comment(db, comment_id, body, actor)
@@ -173,6 +176,28 @@ def assign_genes(
     return expert_review_service.admin_assign_genes(db, body, admin)
 
 
+@admin_router.get("/assignments", response_model=list[OpenAssignmentItem])
+def list_open_assignments(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> list[OpenAssignmentItem]:
+    """Admin: every open assignment, the longest-due first."""
+    return expert_review_service.list_open_assignments(db)
+
+
+@admin_router.post("/assignments/{assignment_id}/release", response_model=ReleaseAssignmentResponse)
+def release_assignment(
+    assignment_id: int,
+    body: ReleaseAssignmentRequest | None = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> ReleaseAssignmentResponse:
+    """Admin: return an assigned gene to the pool, or reassign it to another reviewer."""
+    return expert_review_service.admin_release_assignment(
+        db, assignment_id, body or ReleaseAssignmentRequest(), admin
+    )
+
+
 @admin_router.get("/federation-status", response_model=FederationStatusResponse)
 def federation_status(
     _: User = Depends(require_admin),
@@ -200,7 +225,10 @@ def provision_user_gene_curator(
     """Admin: create or link a Gene Curator scope account for an existing KGDB user."""
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:
-        raise GeneNotFoundError(f"User {user_id} not found")
+        raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+    if not user.is_active:
+        raise ResourceConflictError("User", f"{user.email} belongs to a deactivated account")
+    user_invites.refuse_unproven_account(db, user)
 
     result = user_invites.invite_to_gene_curator(
         db,

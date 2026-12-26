@@ -58,7 +58,11 @@ const RECORD = {
   published_at: '2026-10-31T00:00:00Z'
 } as Association
 
-const mountFor = async (symbol: string, role?: 'reviewer' | 'admin' | 'curator') => {
+const mountFor = async (
+  symbol: string,
+  role?: 'reviewer' | 'admin' | 'curator',
+  accessToken: string | null = 'test-token'
+) => {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:rest(.*)', component: { render: () => null } }]
@@ -66,7 +70,7 @@ const mountFor = async (symbol: string, role?: 'reviewer' | 'admin' | 'curator')
   const pinia = createPinia()
   if (role) {
     const auth = useAuthStore(pinia)
-    auth.accessToken = 'test-token'
+    auth.accessToken = accessToken
     auth.user = {
       id: 9,
       username: 'expert',
@@ -185,6 +189,19 @@ describe('CuratedGene', () => {
     expect(mobileReviewLink.text()).toBe('Your review')
     expect(mobileReviewLink.classes()).toContain('lg:hidden')
     expect(w.find('#review-panel').exists()).toBe(true)
+    expect(w.find('#internal-discussion').exists()).toBe(true)
+  })
+
+  it('hides the discussion while only the stored user is known, not a session', async () => {
+    api.listPublished.mockResolvedValue({
+      data: [RECORD],
+      meta: { total: 1, limit: 100, offset: 0 }
+    })
+    const w = await mountFor('CLDN10', 'curator', null)
+    expect(w.text()).toContain('HELIX syndrome')
+    expect(w.find('#internal-discussion').exists()).toBe(false)
+    useAuthStore().accessToken = 'test-token'
+    await flushPromises()
     expect(w.find('#internal-discussion').exists()).toBe(true)
   })
 

@@ -1,4 +1,4 @@
-"""Curated-associations tool: published expert-reviewed associations (#437).
+"""Curated-associations tool: published gene-disease associations (#437).
 
 Registers ``list_curated_associations`` (``readOnlyHint``/``idempotentHint``/
 ``openWorldHint=False``). Thin: typed params, resolved response_mode, then the
@@ -41,17 +41,20 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     async def list_curated_associations(
         gene_symbol: str | None = None,
         relationship_type: Literal["mendelian", "susceptibility"] | None = None,
+        offset: int = 0,
         response_mode: ResponseMode | None = None,
     ) -> dict[str, Any]:
-        """List published expert-reviewed gene-disease associations.
+        """List published curated gene-disease associations.
 
-        Each record was curated (in KGDB or Gene Curator) and confirmed by a
-        KGDB curator other than its author.
+        Each record was curated in KGDB or Gene Curator. ``approval_kind``
+        ``"ai"`` with ``human_reviewed_at`` null means that an AI agent approved
+        it and the review by a person is still pending: say so when you cite it.
         These records are not part of the evidence score or tier.
         A ``susceptibility`` record is a risk association, never a Mendelian
         validity class.
 
-        ``minimal`` returns gene, disease, relationship type, strength and MOI;
+        ``minimal`` returns gene, disease, relationship type, strength, MOI and
+        who approved the record;
         ``compact`` (default) adds methodology and provenance; ``standard`` adds
         summary, external curator/reviewer and points; ``full`` returns every
         field including citations and the diagnostics section (transcript,
@@ -60,6 +63,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         Args:
             gene_symbol: Approved HGNC symbol to filter on (e.g. ``"PKD1"``).
             relationship_type: ``"mendelian"`` or ``"susceptibility"``.
+            offset: Number of matching records to skip. Defaults to ``0``; to get
+                the next ones, call the tool with the ``meta.next`` arguments.
             response_mode: ``"minimal"``, ``"compact"`` (default),
                 ``"standard"`` or ``"full"``.
 
@@ -72,6 +77,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 client,  # type: ignore[arg-type]
                 gene_symbol=gene_symbol,
                 relationship_type=relationship_type,
+                offset=offset,
                 response_mode=mode,
             ),
             data_class=dataclass.CURATED_ASSOCIATION,

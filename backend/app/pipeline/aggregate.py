@@ -5,10 +5,12 @@ Combines evidence from multiple sources and creates curation records.
 Scoring is handled by PostgreSQL views, not Python code.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
+from itertools import groupby
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -39,24 +41,26 @@ def update_all_curations(db: Session) -> dict[str, Any]:
     started_at = datetime.now(timezone.utc)
 
     # Three queries in total instead of two per gene
-    evidence_by_gene: dict[int, list[GeneEvidence]] = {}
-    for record in db.query(GeneEvidence).all():
-        evidence_by_gene.setdefault(record.gene_id, []).append(record)
-    curations = {c.gene_id: c for c in db.query(GeneCuration).all()}
+    # Curations whose gene still has evidence are taken out below; the rest are orphans
+    curations = {c.gene_id: c for c in db.query(GeneCuration)}
     # Mirror the score the views compute; without it every curation scored 0 (#366)
     scores = dict(db.execute(text("SELECT gene_id, percentage_score FROM gene_scores")).all())
 
-    logger.sync_info("Processing genes with evidence", gene_count=len(evidence_by_gene))
-
-    for gene_id, evidence_records in evidence_by_gene.items():
+    # Streamed: all evidence_data at once (PubTator mentions, provider panels) costs hundreds of MB
+    evidence_rows = db.execute(
+        select(GeneEvidence.gene_id, GeneEvidence.source_name, GeneEvidence.evidence_data)
+        .order_by(GeneEvidence.gene_id, GeneEvidence.id)
+        .execution_options(yield_per=500)
+    )
+    for gene_id, evidence_records in groupby(evidence_rows, key=lambda row: row.gene_id):
         genes_processed += 1
 
         # Aggregate evidence metadata
-        evidence_data = _aggregate_evidence_metadata(evidence_records)
+        evidence_data = _aggregate_evidence_metadata(list(evidence_records))
         evidence_data["evidence_score"] = float(scores.get(gene_id) or 0.0)
 
         # Get or create curation record
-        curation = curations.get(gene_id)
+        curation = curations.pop(gene_id, None)
 
         if curation:
             # Update existing curation
@@ -69,10 +73,9 @@ def update_all_curations(db: Session) -> dict[str, Any]:
             curations_created += 1
 
     # Remove orphan curation rows whose gene no longer has any evidence
-    for gene_id, curation in curations.items():
-        if gene_id not in evidence_by_gene:
-            db.delete(curation)
-            curations_deleted += 1
+    for curation in curations.values():
+        db.delete(curation)
+        curations_deleted += 1
 
     db.commit()
 
@@ -92,20 +95,21 @@ def update_all_curations(db: Session) -> dict[str, Any]:
         "curations_created": curations_created,
         "curations_updated": curations_updated,
         "curations_deleted": curations_deleted,
-        "started_at": started_at,
-        "completed_at": completed_at,
+        # Text, because the pipeline run stores these stats as JSON
+        "started_at": started_at.isoformat(),
+        "completed_at": completed_at.isoformat(),
         "duration": duration,
     }
 
 
-def _aggregate_evidence_metadata(evidence_records: list[GeneEvidence]) -> dict[str, Any]:
+def _aggregate_evidence_metadata(evidence_records: Sequence[Any]) -> dict[str, Any]:
     """
     Aggregate evidence metadata from all sources for a gene.
 
     NOTE: This does NOT calculate scores - that's handled by PostgreSQL views.
 
     Args:
-        evidence_records: List of evidence records for a gene
+        evidence_records: The gene's evidence rows (source_name and evidence_data)
 
     Returns:
         Dictionary with aggregated metadata

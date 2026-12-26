@@ -4,6 +4,7 @@
  */
 
 import apiClient from '@/api/client'
+import { downloadBlob } from './download'
 import type { AxiosResponse } from 'axios'
 
 /** List releases */
@@ -34,4 +35,4 @@ export const publishRelease = (id: number): Promise<AxiosResponse<unknown>> =>
 
 /** Download a release export as a Blob */
 export const downloadReleaseExport = (version: string): Promise<AxiosResponse<Blob>> =>
-  apiClient.get(`/api/releases/${version}/export`, { responseType: 'blob' })
+  downloadBlob(`/api/releases/${version}/export`)

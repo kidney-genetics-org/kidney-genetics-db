@@ -20,17 +20,13 @@
 
       <AlertDialogFooter>
         <AlertDialogCancel>Cancel</AlertDialogCancel>
-        <AlertDialogAction
-          :class="buttonVariants({ variant: 'destructive' })"
-          :disabled="loading"
-          @click.prevent="$emit('delete')"
-        >
+        <PendingButton variant="destructive" :pending="loading" @click="$emit('delete')">
           <span
             v-if="loading"
             class="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
           />
           Delete
-        </AlertDialogAction>
+        </PendingButton>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>
@@ -46,10 +42,9 @@ import {
   AlertDialogTitle,
   AlertDialogDescription,
   AlertDialogFooter,
-  AlertDialogCancel,
-  AlertDialogAction
+  AlertDialogCancel
 } from '@/components/ui/alert-dialog'
-import { buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
 
 const { formatSize } = useBackupFormatters()
 

@@ -5,7 +5,8 @@ import { useTable } from '@tanstack/vue-table'
 import { Info, EyeOff, Search, FilterX, RefreshCw } from 'lucide-vue-next'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
-import { geneApi } from '../api/genes'
+import { geneApi, type GeneFilterMeta } from '../api/genes'
+import type { Gene } from '@/types/gene'
 import { TIER_CONFIG, getScoreExplanation, type TierName } from '@/utils/evidenceTiers'
 import { getSourceConfig, sourceDisplayName } from '@/utils/sources'
 import { Chip, DataState, OntologyTerm, RenalNeoplasiaChip } from '@/components/shared'
@@ -35,37 +36,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
 
-// Gene row type for table data
-interface GeneRow {
-  id: number
-  approved_symbol: string
-  hgnc_id: string
-  aliases?: string[]
-  evidence_count?: number
-  evidence_score?: number | null
-  percentage_score?: number
-  source_count?: number
-  sources?: string[]
-  evidence_tier?: string
-  evidence_group?: string
-  renal_neoplasia?: boolean
-}
-
-interface FilterMetadata {
-  total_sources?: number
-  available_sources?: string[]
-  score_range?: { min: number; max: number }
-  evidence_count?: { min?: number; max?: number }
-  hidden_zero_scores?: number
-  active_filters?: Record<string, unknown>
-}
-
 // Route
 const route = useRoute()
 const router = useRouter()
 
 // Data
-const genes = ref<GeneRow[]>([])
+const genes = ref<Gene[]>([])
 const loading = ref(true) // true until the first response, so prerender/loading never claim "No genes"
 const loadError = ref<Error | null>(null)
 const totalItems = ref(0)
@@ -77,7 +53,8 @@ const selectedSources = ref<string[]>([])
 const selectedTiers = ref<string[]>([])
 const evidenceCountRange = ref([1, 7])
 const sortOption = ref('score_desc')
-const filterMeta = ref<FilterMetadata | null>(null)
+const filterMeta = ref<GeneFilterMeta | null>(null)
+const hiddenGeneCount = ref(0)
 const sortBy = ref([{ key: 'evidence_score', order: 'desc' }])
 const showZeroScoreGenes = ref(false)
 // Renal-neoplasia genes (#447): all, only or exclude
@@ -158,7 +135,7 @@ const rightHeader = (column: never, title: string) =>
   h('div', { class: 'flex justify-end -mr-3' }, h(DataTableColumnHeader, { column, title }))
 
 // Column definitions
-const columns: ColumnDef<DataTableFeatures, GeneRow>[] = [
+const columns: ColumnDef<DataTableFeatures, Gene>[] = [
   {
     accessorKey: 'approved_symbol',
     header: ({ column }) => h(DataTableColumnHeader, { column, title: 'Gene' }),
@@ -280,10 +257,6 @@ const columns: ColumnDef<DataTableFeatures, GeneRow>[] = [
 ]
 
 // Computed
-const hiddenGeneCount = computed(() => {
-  return filterMeta.value?.hidden_zero_scores || 0
-})
-
 const hasActiveFilters = computed(() => {
   return (
     search.value ||
@@ -410,11 +383,15 @@ const parseUrlParams = () => {
   showZeroScoreGenes.value = query.show_zero_scores === 'true'
 }
 
-// Update URL with current state
+// Update URL with current state. Filters changed during the first load reach the URL after it.
+let urlSyncPending = false
 const updateUrl = () => {
-  if (isInitializing.value) return
+  if (isInitializing.value) {
+    urlSyncPending = true
+    return
+  }
 
-  const query: Record<string, string | number | boolean> = {}
+  const query: Record<string, string | number> = {}
 
   if (page.value !== 1) query.page = page.value
   if (itemsPerPage.value !== 10) query.per_page = itemsPerPage.value
@@ -481,7 +458,9 @@ const loadGenes = async (): Promise<void> => {
     genes.value = response.items
     totalItems.value = response.total
 
-    if (response.meta && response.meta.filters) {
+    hiddenGeneCount.value = response.meta.hidden_zero_scores ?? 0
+
+    if (response.meta.filters) {
       const hadFilterMeta = !!filterMeta.value
       filterMeta.value = response.meta.filters
 
@@ -516,9 +495,9 @@ const loadGenes = async (): Promise<void> => {
 }
 
 // Event handlers
-const applySorting = (value: string) => {
-  sortOption.value = value
-  const [field, order] = value.split('_')
+const applySorting = (value: unknown) => {
+  sortOption.value = String(value)
+  const [field, order] = sortOption.value.split('_')
   const fieldMap: Record<string, string> = {
     score: 'evidence_score',
     symbol: 'approved_symbol',
@@ -633,9 +612,11 @@ onMounted(async () => {
   await loadGenes()
   await new Promise(resolve => setTimeout(resolve, 100))
   isInitializing.value = false
+  if (urlSyncPending) updateUrl()
 })
 
 onUnmounted(() => {
+  urlSyncPending = false // a first load ending now must not write to the next page's URL
   clearTimeout(searchTimeout)
   clearTimeout(navigationTimeout)
 })

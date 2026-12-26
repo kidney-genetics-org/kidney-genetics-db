@@ -11,11 +11,11 @@ import time
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_curator
 from app.core.exceptions import DataSourceError, ValidationError
 from app.core.logging import get_logger
@@ -32,6 +32,15 @@ router = APIRouter()
 
 # Define which sources support file uploads
 UPLOAD_SOURCES = {"DiagnosticPanels", "Literature"}
+
+
+def _require_upload_source(source_name: str) -> None:
+    if source_name not in UPLOAD_SOURCES:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown upload source '{source_name}'. "
+            f"Available: {', '.join(sorted(UPLOAD_SOURCES))}",
+        )
 
 
 @router.post("/{source_name}/upload")
@@ -59,13 +68,7 @@ async def upload_evidence_file(
     Returns:
         Upload status and statistics
     """
-    # Validate source
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name,
-            "upload",
-            f"Source does not support file uploads. Available: {', '.join(UPLOAD_SOURCES)}",
-        )
+    _require_upload_source(source_name)
 
     # Validate mode
     if mode not in ["merge", "replace"]:
@@ -284,11 +287,10 @@ async def upload_evidence_file(
             ),
         )
 
-        await logger.info("Evidence storage complete", stats=evidence_stats)
-
+        # Before any await: store_evidence holds the source's evidence write lock
         db.commit()
 
-        await logger.info("Database committed")
+        await logger.info("Evidence storage committed", stats=evidence_stats)
 
         # Uploads change scores in every mode, not only on replace (#367)
         await manager.recalculate_evidence_scores()
@@ -346,7 +348,7 @@ async def upload_evidence_file(
 
 
 @router.get("/{source_name}/status")
-async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_source_status(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     Get status and statistics for a hybrid source.
 
@@ -357,10 +359,7 @@ async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> 
     Returns:
         Source status and statistics
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "status", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Get evidence statistics
     stmt = select(
@@ -405,6 +404,7 @@ async def get_source_status(source_name: str, db: Session = Depends(get_db)) -> 
         **additional_stats,
     }
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(data=status_data, meta={"source_name": source_name}),
@@ -461,10 +461,7 @@ async def delete_by_identifier(
     Returns:
         Deletion statistics and audit record
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "delete", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     await logger.info(
         "Deleting evidence by identifier",
@@ -509,7 +506,7 @@ async def delete_by_identifier(
 
 
 @router.delete("/{source_name}/uploads/{upload_id}")
-async def soft_delete_upload(
+def soft_delete_upload(
     source_name: str,
     upload_id: int,
     db: Session = Depends(get_db),
@@ -527,10 +524,7 @@ async def soft_delete_upload(
     Returns:
         Updated upload record
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "delete", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Look up source first so upload_id is strictly scoped to this source
     from app.models.static_sources import StaticSource
@@ -548,7 +542,7 @@ async def soft_delete_upload(
     if not upload:
         raise ValidationError(field="upload_id", reason=f"Upload {upload_id} not found")
 
-    await logger.info(
+    logger.sync_info(
         "Soft deleting upload record",
         upload_id=upload_id,
         source=source_name,
@@ -575,8 +569,9 @@ async def soft_delete_upload(
 
     db.commit()
 
-    await logger.info("Upload soft deleted", upload_id=upload_id, source=source_name)
+    logger.sync_info("Upload soft deleted", upload_id=upload_id, source=source_name)
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(
@@ -592,7 +587,7 @@ async def soft_delete_upload(
 
 
 @router.get("/{source_name}/uploads", dependencies=[Depends(require_curator)])
-async def list_uploads(
+def list_uploads(
     source_name: str,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -610,10 +605,7 @@ async def list_uploads(
     Returns:
         List of upload records
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "list", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Get source ID
     from app.models.static_sources import StaticSource
@@ -660,6 +652,7 @@ async def list_uploads(
             }
         )
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(
@@ -670,7 +663,7 @@ async def list_uploads(
 
 
 @router.get("/{source_name}/audit", dependencies=[Depends(require_curator)])
-async def get_audit_trail(
+def get_audit_trail(
     source_name: str,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -688,10 +681,7 @@ async def get_audit_trail(
     Returns:
         List of audit records
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "audit", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
     # Get source ID
     from app.models.static_sources import StaticSource
@@ -733,6 +723,7 @@ async def get_audit_trail(
         for audit, username in audit_rows
     ]
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(
@@ -743,7 +734,7 @@ async def get_audit_trail(
 
 
 @router.get("/{source_name}/identifiers")
-async def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     """
     List all providers (DiagnosticPanels) or PMIDs (Literature) for a source.
 
@@ -754,12 +745,9 @@ async def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> d
     Returns:
         List of identifiers with gene counts
     """
-    if source_name not in UPLOAD_SOURCES:
-        raise DataSourceError(
-            source_name, "list", f"Source not found. Available: {', '.join(UPLOAD_SOURCES)}"
-        )
+    _require_upload_source(source_name)
 
-    await logger.info("Listing identifiers", source=source_name)
+    logger.sync_info("Listing identifiers", source=source_name)
 
     # Use views for efficient identifier listing
     if source_name == "DiagnosticPanels":
@@ -793,6 +781,7 @@ async def list_identifiers(source_name: str, db: Session = Depends(get_db)) -> d
             }
         )
 
+    release_connection(db)
     return cast(
         dict[str, Any],
         ResponseBuilder.build_success_response(

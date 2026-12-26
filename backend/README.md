@@ -76,8 +76,9 @@ With PostgreSQL running, use the root gate:
 make check-backend
 ```
 
-It verifies the lockfile, runs non-mutating Ruff lint and format checks, and
-runs `uv run pytest tests/ -v`. It assumes the database is already available,
+It verifies the lockfile, runs non-mutating Ruff lint and format checks,
+compares the models with the migrations (`alembic check`), and runs
+`uv run pytest tests/ -v`. It assumes the database is already available,
 does not run Alembic migrations or reset it, and tests may write to it; use a
 dedicated local or disposable test database. `make check` and `make ci` include
 this backend gate, so they require the same running PostgreSQL service.

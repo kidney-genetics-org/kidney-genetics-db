@@ -43,8 +43,9 @@ Use the database-aware root quality gate for backend work:
 make check-backend
 ```
 
-It checks the lockfile, runs non-mutating Ruff lint and formatting checks, and
-runs `uv run pytest tests/ -v`. It requires PostgreSQL to be running, does not
+It checks the lockfile, runs non-mutating Ruff lint and formatting checks,
+compares the models with the migrations (`alembic check`), and runs
+`uv run pytest tests/ -v`. It requires PostgreSQL to be running, does not
 run Alembic migrations or reset the database, and tests may write to it; use a
 dedicated local or disposable test database. Because `make check` and `make ci`
 include `make check-backend`, they require the same service setup.
@@ -60,11 +61,11 @@ cd backend && uv run pytest -m "integration" -v
 
 ## Test Categories
 
-The historical convenience targets remain useful during focused development:
+These targets are useful during focused development:
 
 ```bash
 make test-unit          # Fast unit-focused selection
-make test-integration   # Marked pipeline integration selection
+make test-integration   # Tests marked "integration"
 make test-coverage      # Coverage report under backend/htmlcov/
 make test-failed        # Re-run the last failures
 ```
@@ -85,15 +86,14 @@ tests/
 ```
 
 The `tests/api/` and `tests/e2e/` packages are reserved for future suites; they
-do not currently contain collected tests. Do not use their historical Make
-targets as verification signals.
+do not currently contain collected tests.
 
 ## Fixtures and Data
 
 `db_session` opens a transaction for each test and rolls it back after the test.
 Use factories and fixtures instead of making tests depend on state created by a
-previous test. Common fixtures include `async_client`, `authenticated_client`,
-`admin_client`, and `db_session`.
+previous test. Common fixtures include `async_client` and `db_session`. To sign in,
+send a token of `create_access_token(subject=user.username)` as Bearer header.
 
 ```python
 async def test_gene_lookup(async_client):
@@ -116,7 +116,7 @@ make status
 
 If the service is new or schema-dependent tests fail, apply migrations with
 `cd backend && uv run alembic upgrade head`. Do not use `make db-reset` merely
-to fix a test failure: it is destructive and recreates local data.
+to fix a test failure: it asks for confirmation, then deletes all local data.
 
 ### Collection or import errors
 

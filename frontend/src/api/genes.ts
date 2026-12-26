@@ -14,12 +14,22 @@ interface JsonApiItem<T> {
   attributes: T
 }
 
+/** Filter options reported by the /genes/ endpoint */
+export interface GeneFilterMeta {
+  available_sources?: string[]
+  evidence_score?: { min?: number; max?: number }
+  evidence_count?: { min?: number; max?: number }
+}
+
 /** JSON:API list response meta from the /genes/ endpoint */
 interface GeneListMeta {
   total: number
   page: number
   per_page: number
   page_count: number
+  filters?: GeneFilterMeta
+  /** Genes with score 0 that match the filters but are left out */
+  hidden_zero_scores?: number
   [key: string]: unknown
 }
 
@@ -30,7 +40,7 @@ export interface GeneListResult {
   page: number
   perPage: number
   pageCount: number
-  meta: Record<string, unknown>
+  meta: Partial<GeneListMeta>
 }
 
 /** Evidence item returned from getGeneEvidence */
@@ -264,6 +274,8 @@ export const geneApi = {
     while (true) {
       const queryParams: Record<string, unknown> = {
         'filter[ids]': geneIds.join(','),
+        // The API hides score-0 genes by default; every requested gene must come back
+        'filter[hide_zero_scores]': false,
         'page[number]': page,
         'page[size]': perPage
       }

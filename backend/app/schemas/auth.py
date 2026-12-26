@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.core.orcid import validate_orcid
+from app.models.user import RESERVED_USERNAMES
 
 ClinicalGroupKey = Literal[
     "complement",
@@ -29,24 +30,6 @@ class Token(BaseModel):
     expires_in: int = Field(description="Token expiration time in seconds")
 
 
-class TokenData(BaseModel):
-    """JWT token payload data"""
-
-    username: str | None = None
-    sub: str
-    role: str = "viewer"
-    permissions: list[str] = []
-    exp: int
-    type: str = "access"
-
-
-class UserLogin(BaseModel):
-    """User login request"""
-
-    username: str = Field(..., min_length=3, max_length=50)
-    password: str = Field(..., min_length=8)
-
-
 class UserRegister(BaseModel):
     """User registration request (admin only)"""
 
@@ -59,7 +42,7 @@ class UserRegister(BaseModel):
     @field_validator("username")
     @classmethod
     def validate_username(cls, v: str) -> str:
-        if v.lower() in ["admin", "root", "administrator", "system", "gene-curator-import"]:
+        if v.lower() in RESERVED_USERNAMES:
             raise ValueError("Reserved username")
         return v
 
@@ -138,9 +121,3 @@ class PasswordChange(BaseModel):
 
     current_password: str
     new_password: str = Field(..., min_length=8)
-
-
-class RefreshTokenRequest(BaseModel):
-    """Refresh token request"""
-
-    refresh_token: str

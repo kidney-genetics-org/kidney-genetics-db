@@ -99,14 +99,14 @@
                   <code class="text-xs">{{ item.version }}</code>
                 </TableCell>
                 <TableCell>
-                  <StatusBadge :status="item.status" />
+                  <StatusBadge v-bind="statusBadge(item)" />
                 </TableCell>
                 <TableCell class="text-right tabular-nums">
                   <span v-if="item.gene_count">{{ item.gene_count.toLocaleString() }}</span>
                   <span v-else class="text-muted-foreground">&mdash;</span>
                 </TableCell>
                 <TableCell>
-                  <span v-if="item.published_at" class="tabular-nums">{{
+                  <span v-if="item.status === 'published'" class="tabular-nums">{{
                     formatDate(item.published_at)
                   }}</span>
                   <span v-else class="text-muted-foreground">Not published</span>
@@ -200,13 +200,9 @@
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="deleting"
-            @click="deleteRelease"
-          >
+          <PendingButton variant="destructive" :pending="deleting" @click="deleteRelease">
             {{ deleting ? 'Deleting...' : 'Delete' }}
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -221,10 +217,10 @@
               <AlertDescription>
                 <p class="font-medium text-foreground">This action will:</p>
                 <ul class="list-disc list-inside">
-                  <li>Close all current gene temporal ranges</li>
-                  <li>Export genes to JSON file</li>
-                  <li>Calculate SHA256 checksum</li>
-                  <li>Mark release as published</li>
+                  <li>Freeze the current genes in a JSON export; the live genes do not change</li>
+                  <li>Calculate its SHA256 checksum</li>
+                  <li>Mint a DOI, if Zenodo is configured</li>
+                  <li>Mark the release as published</li>
                 </ul>
               </AlertDescription>
             </Alert>
@@ -235,24 +231,24 @@
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction :disabled="publishing" @click="publishRelease">
+          <PendingButton :pending="publishing" @click="publishRelease">
             {{ publishing ? 'Publishing...' : 'Publish Release' }}
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
 
     <!-- Release Details Dialog -->
     <Dialog v-model:open="showDetailsDialog">
-      <DialogContent class="max-w-[700px]">
+      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[700px]">
         <DialogHeader>
           <DialogTitle class="flex items-center gap-2">
             Release {{ selectedRelease?.version }}
-            <StatusBadge v-if="selectedRelease" :status="selectedRelease.status" />
+            <StatusBadge v-if="selectedRelease" v-bind="statusBadge(selectedRelease)" />
           </DialogTitle>
         </DialogHeader>
 
-        <div v-if="selectedRelease" class="space-y-4">
+        <div v-if="selectedRelease" class="min-w-0 space-y-4">
           <!-- Release Information -->
           <div class="space-y-3">
             <div class="flex items-center gap-3 border-b pb-2">
@@ -271,7 +267,10 @@
               </div>
             </div>
 
-            <div v-if="selectedRelease.published_at" class="flex items-center gap-3 border-b pb-2">
+            <div
+              v-if="selectedRelease.status === 'published'"
+              class="flex items-center gap-3 border-b pb-2"
+            >
               <CalendarCheck class="size-5 text-muted-foreground" aria-hidden="true" />
               <div>
                 <div class="text-xs text-muted-foreground">Published</div>
@@ -311,7 +310,7 @@
               <div class="flex-1">
                 <div class="text-xs text-muted-foreground">Checksum (SHA256)</div>
                 <div class="flex items-center gap-1">
-                  <code class="text-xs">{{ selectedRelease.export_checksum }}</code>
+                  <code class="text-xs break-all">{{ selectedRelease.export_checksum }}</code>
                   <Button
                     variant="ghost"
                     size="icon"
@@ -351,8 +350,11 @@
                 <ExternalLink class="size-3" aria-hidden="true" />
               </a>
             </div>
-            <div class="rounded-md border p-3 relative">
-              <code class="text-xs">{{ generateCitation(selectedRelease) }}</code>
+            <p v-if="selectedRelease.status !== 'published'" class="text-sm text-muted-foreground">
+              Available once the release is published.
+            </p>
+            <div v-else class="relative rounded-md border p-3 pr-10">
+              <code class="text-xs wrap-anywhere">{{ generateCitation(selectedRelease) }}</code>
               <Button
                 variant="ghost"
                 size="icon"
@@ -395,8 +397,11 @@ import { DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
+import { isUnanswered } from '@/api/admin/unanswered'
 import { Card, CardContent } from '@/components/ui/card'
-import { Button, buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -410,7 +415,6 @@ import {
 } from '@/components/ui/dialog'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -502,11 +506,23 @@ const filteredReleases = computed(() => {
   )
 })
 
-// Row actions by lifecycle: drafts are edited, published or deleted; published ones exported
+const statusBadge = release =>
+  release.status === 'publishing'
+    ? {
+        status: 'in_progress',
+        label: 'Publishing',
+        tooltip:
+          'The export is being created. If this was interrupted, publish again after 30 minutes.'
+      }
+    : { status: release.status }
+
+// Row actions by lifecycle: drafts are edited, published or deleted; published ones exported.
+// An interrupted publish can be repeated; the backend refuses it while one still runs.
 const rowActions = item =>
   [
     item.status === 'draft' && { label: 'Edit', icon: Pencil, run: editRelease },
     item.status === 'draft' && { label: 'Publish', icon: Send, run: confirmPublish },
+    item.status === 'publishing' && { label: 'Publish again', icon: Send, run: confirmPublish },
     item.status === 'draft' && { label: 'Delete', icon: Trash2, run: confirmDelete, danger: true },
     item.status === 'published' && {
       label: 'Download export',
@@ -526,11 +542,14 @@ const loadReleases = async () => {
     updateStats()
   } catch (error) {
     window.logService.error('Failed to load releases:', error)
-    loadError.value = error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
   } finally {
     loading.value = false
   }
 }
+
+// CalVer by number: as text, 2026.9 would come after 2026.10
+const isNewer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0
 
 const updateStats = () => {
   statsLoading.value = true
@@ -540,7 +559,8 @@ const updateStats = () => {
     draft: releases.value.filter(r => r.status === 'draft').length,
     latest:
       releases.value.length > 0
-        ? releases.value.reduce((latest, r) => (r.version > latest.version ? r : latest)).version
+        ? releases.value.reduce((latest, r) => (isNewer(r.version, latest.version) ? r : latest))
+            .version
         : null
   }
   statsLoading.value = false
@@ -551,6 +571,7 @@ const formatDate = dateString => formatDateTime(dateString) || 'Never'
 const createRelease = async () => {
   if (!isFormValid.value) return
 
+  const form = releaseFormData.value // replaced whenever the dialog closes or opens again
   creating.value = true
   try {
     const newRelease = (
@@ -563,12 +584,10 @@ const createRelease = async () => {
     updateStats()
 
     toast.success(`Release ${newRelease.version} created successfully`, { duration: 5000 })
-    closeCreateDialog()
+    if (releaseFormData.value === form) closeCreateDialog()
   } catch (error) {
     window.logService.error('Failed to create release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to create release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to create release: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     creating.value = false
   }
@@ -604,6 +623,7 @@ const editRelease = release => {
 const updateRelease = async () => {
   if (!isFormValid.value || !editingRelease.value) return
 
+  const form = releaseFormData.value
   creating.value = true
   try {
     const updated = (
@@ -621,12 +641,10 @@ const updateRelease = async () => {
     updateStats()
 
     toast.success(`Release ${updated.version} updated successfully`, { duration: 5000 })
-    closeCreateDialog()
+    if (releaseFormData.value === form) closeCreateDialog()
   } catch (error) {
     window.logService.error('Failed to update release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to update release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to update release: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     creating.value = false
   }
@@ -638,26 +656,22 @@ const confirmDelete = release => {
 }
 
 const deleteRelease = async () => {
-  if (!deletingRelease.value) return
+  const release = deletingRelease.value
+  if (!release) return
 
   deleting.value = true
   try {
-    await releasesApi.deleteRelease(deletingRelease.value.id)
+    await releasesApi.deleteRelease(release.id)
 
     // Remove from local state
-    releases.value = releases.value.filter(r => r.id !== deletingRelease.value.id)
+    releases.value = releases.value.filter(r => r.id !== release.id)
     updateStats()
 
-    toast.success(`Release ${deletingRelease.value.version} deleted successfully`, {
-      duration: 5000
-    })
-    showDeleteDialog.value = false
-    deletingRelease.value = null
+    toast.success(`Release ${release.version} deleted successfully`, { duration: 5000 })
+    if (deletingRelease.value === release) showDeleteDialog.value = false
   } catch (error) {
     window.logService.error('Failed to delete release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to delete release', {
-      duration: Infinity
-    })
+    toast.error(`Failed to delete release: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     deleting.value = false
   }
@@ -669,11 +683,12 @@ const confirmPublish = release => {
 }
 
 const publishRelease = async () => {
-  if (!publishingRelease.value) return
+  const release = publishingRelease.value
+  if (!release) return
 
   publishing.value = true
   try {
-    const published = (await releasesApi.publishRelease(publishingRelease.value.id)).data
+    const published = (await releasesApi.publishRelease(release.id)).data
 
     // Update local state
     const index = releases.value.findIndex(r => r.id === published.id)
@@ -683,13 +698,22 @@ const publishRelease = async () => {
     updateStats()
 
     toast.success(`Release ${published.version} published successfully`, { duration: 5000 })
-    showPublishDialog.value = false
-    publishingRelease.value = null
+    if (publishingRelease.value === release) showPublishDialog.value = false
   } catch (error) {
     window.logService.error('Failed to publish release:', error)
-    toast.error(error.response?.data?.detail || error.message || 'Failed to publish release', {
-      duration: Infinity
-    })
+    if (isUnanswered(error)) {
+      toast.warning(
+        `No answer from the server: release ${release.version} may still be being published. Refresh this page in a few minutes before you try again.`,
+        { duration: Infinity }
+      )
+    } else {
+      toast.error(`Failed to publish release: ${getApiErrorMessage(error)}`, {
+        duration: Infinity
+      })
+    }
+    // A draft again, or still being published: the question is out of date either way
+    if (publishingRelease.value === release) showPublishDialog.value = false
+    await loadReleases()
   } finally {
     publishing.value = false
   }
@@ -713,7 +737,7 @@ const downloadExport = async release => {
     toast.success(`Export downloaded: ${release.version}`, { duration: 5000 })
   } catch (error) {
     window.logService.error('Failed to download export:', error)
-    toast.error('Failed to download export', { duration: Infinity })
+    toast.error(`Failed to download export: ${getApiErrorMessage(error)}`, { duration: Infinity })
   }
 }
 

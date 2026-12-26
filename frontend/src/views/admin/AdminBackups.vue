@@ -6,13 +6,13 @@
         <Button
           variant="outline"
           class="text-danger hover:text-danger"
-          :disabled="cleanupLoading || stats.retentionDays == null"
+          :disabled="busy || stats.retentionDays == null"
           @click="dialogs.cleanup = true"
         >
           <Trash class="size-4" aria-hidden="true" />
           Cleanup Old
         </Button>
-        <Button :disabled="apiLoading" @click="dialogs.create = true">
+        <Button :disabled="busy" @click="dialogs.create = true">
           <DatabaseBackup class="size-4" aria-hidden="true" />
           Create Backup
         </Button>
@@ -52,7 +52,7 @@
     <BackupFilters
       v-model:filters="filters"
       v-model:search-query="searchQuery"
-      :loading="apiLoading"
+      :loading="listLoading"
       @apply="applyFilters"
       @clear="clearFilters"
     />
@@ -191,16 +191,12 @@
     </Card>
 
     <!-- Dialogs -->
-    <BackupCreateDialog
-      v-model="dialogs.create"
-      :loading="apiLoading"
-      @create="handleCreateBackup"
-    />
+    <BackupCreateDialog v-model="dialogs.create" :loading="busy" @create="handleCreateBackup" />
 
     <BackupRestoreDialog
       v-model="dialogs.restore"
       :backup="selectedBackup"
-      :loading="apiLoading"
+      :loading="busy"
       @restore="handleRestoreBackup"
     />
 
@@ -209,7 +205,7 @@
     <BackupDeleteDialog
       v-model="dialogs.delete"
       :backup="selectedBackup"
-      :loading="apiLoading"
+      :loading="busy"
       @delete="handleDeleteBackup"
     />
 
@@ -218,16 +214,16 @@
         <AlertDialogHeader>
           <AlertDialogTitle>Delete expired backups?</AlertDialogTitle>
           <AlertDialogDescription>
-            This permanently deletes every completed backup whose expiry date is more than
-            {{ stats.retentionDays }} days in the past (the retention period), including its file.
-            This action cannot be undone.
+            This permanently deletes every backup past its expiry date, except the newest usable
+            one, and backup files older than {{ stats.retentionDays }} days that are not in this
+            list. This action cannot be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
             :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="cleanupLoading"
+            :disabled="busy"
             @click="handleCleanupOldBackups"
           >
             Delete Expired Backups
@@ -264,6 +260,8 @@ import {
   Trash2
 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
+import { isUnanswered } from '@/api/admin/unanswered'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
@@ -307,7 +305,7 @@ import {
 
 // Composables
 const {
-  loading: apiLoading,
+  busy,
   loadStats: apiLoadStats,
   loadBackups: apiLoadBackups,
   createBackup: apiCreateBackup,
@@ -330,7 +328,6 @@ const stats = ref({
 const backups = ref([])
 const selectedBackup = ref(null)
 const statsLoading = ref(true)
-const cleanupLoading = ref(false)
 
 // Dialogs
 const dialogs = ref({
@@ -373,7 +370,8 @@ const rowActions = item => [
     label: 'Restore backup',
     icon: DatabaseBackup,
     run: showRestoreDialog,
-    disabled: item.status !== 'completed'
+    // A backup stays usable after it was restored once
+    disabled: !['completed', 'restored'].includes(item.status)
   },
   { label: 'Backup details', icon: Info, run: showDetailsDialog },
   { label: 'Delete backup', icon: Trash2, run: showDeleteDialog, danger: true }
@@ -387,7 +385,7 @@ const loadStats = async () => {
     stats.value = {
       totalBackups: data.total_backups || 0,
       latestBackupAge: formatRelativeTime(data.latest_backup_date),
-      totalSize: (data.total_size_gb || 0) * 1024 * 1024 * 1024,
+      totalSize: data.total_size_bytes || 0,
       retentionDays: data.retention_days ?? null
     }
   } catch (error) {
@@ -413,21 +411,42 @@ const loadBackups = async () => {
     totalBackups.value = data.total || 0
   } catch (error) {
     window.logService.error('Failed to load backups:', error)
-    listError.value = error.message || 'Request failed'
+    listError.value = getApiErrorMessage(error)
   } finally {
     listLoading.value = false
   }
 }
 
+const refresh = () => Promise.all([loadBackups(), loadStats()])
+
+const reportFailure = (action, error) => {
+  window.logService.error(`Failed to ${action}:`, error)
+  toast.error(`Failed to ${action}: ${getApiErrorMessage(error)}`, { duration: Infinity })
+}
+
+// Backups and restores can outlast the proxy's timeout and then finish without an answer
+const reportLongFailure = (action, error) => {
+  if (isUnanswered(error)) {
+    window.logService.error(`No answer to ${action}:`, error)
+    toast.warning(
+      `No answer from the server: it may still ${action}. Check the backup list and the system logs before you try again.`,
+      { duration: Infinity }
+    )
+  } else {
+    reportFailure(action, error)
+  }
+}
+
 const handleCreateBackup = async formData => {
   try {
-    await apiCreateBackup(formData)
-    window.logService.info('Backup created successfully')
+    const result = await apiCreateBackup(formData)
+    toast.success(`Backup ${result.filename} created`, { duration: 5000 })
     dialogs.value.create = false
-    await Promise.all([loadBackups(), loadStats()])
   } catch (error) {
-    window.logService.error('Failed to create backup:', error)
+    reportLongFailure('create the backup', error)
+    if (isUnanswered(error)) dialogs.value.create = false // one more click would start another
   }
+  await refresh()
 }
 
 const showRestoreDialog = backup => {
@@ -435,23 +454,44 @@ const showRestoreDialog = backup => {
   dialogs.value.restore = true
 }
 
+// Another backup may be selected by the time an answer arrives: leave its dialog alone
+const closeDialog = (name, backup) => {
+  if (selectedBackup.value === backup) dialogs.value[name] = false
+}
+
 const handleRestoreBackup = async options => {
+  const backup = selectedBackup.value
   try {
-    await apiRestoreBackup(selectedBackup.value.id, options)
-    window.logService.info('Database restored successfully')
-    dialogs.value.restore = false
-    await Promise.all([loadBackups(), loadStats()])
+    const result = await apiRestoreBackup(backup.id, options)
+    const restored = `Database restored from ${backup.filename}`
+    if (result.migration_required) {
+      toast.warning(
+        `${restored}. Its schema is older than the application: restart the backend to upgrade it.`,
+        { duration: Infinity }
+      )
+    } else if (result.newer_schema) {
+      toast.warning(
+        `${restored}. It is from a newer version of the application: deploy that version or restore another backup.`,
+        { duration: Infinity }
+      )
+    } else {
+      toast.success(restored, { duration: 5000 })
+    }
+    closeDialog('restore', backup)
   } catch (error) {
-    window.logService.error('Failed to restore backup:', error)
+    reportLongFailure('restore the backup', error)
+    if (isUnanswered(error)) closeDialog('restore', backup) // one more click would restore again
   }
+  // Also after a failure: the safety backup is listed by then
+  await refresh()
 }
 
 const handleDownloadBackup = async backup => {
   try {
     await apiDownloadBackup(backup)
-    window.logService.info('Backup downloaded successfully')
+    toast.success(`Downloaded ${backup.filename}`, { duration: 5000 })
   } catch (error) {
-    window.logService.error('Failed to download backup:', error)
+    reportFailure('download the backup', error)
   }
 }
 
@@ -466,27 +506,24 @@ const showDeleteDialog = backup => {
 }
 
 const handleDeleteBackup = async () => {
+  const backup = selectedBackup.value
   try {
-    await apiDeleteBackup(selectedBackup.value.id)
-    window.logService.info('Backup deleted successfully')
-    dialogs.value.delete = false
-    await Promise.all([loadBackups(), loadStats()])
+    await apiDeleteBackup(backup.id)
+    toast.success(`Backup ${backup.filename} deleted`, { duration: 5000 })
+    closeDialog('delete', backup)
+    await refresh()
   } catch (error) {
-    window.logService.error('Failed to delete backup:', error)
+    reportFailure('delete the backup', error)
   }
 }
 
 const handleCleanupOldBackups = async () => {
-  cleanupLoading.value = true
   try {
     const result = await apiCleanupOldBackups()
     toast.success(`Deleted ${result.deleted_count || 0} expired backup(s)`, { duration: 5000 })
-    await Promise.all([loadBackups(), loadStats()])
+    await refresh()
   } catch (error) {
-    window.logService.error('Failed to cleanup old backups:', error)
-    toast.error('Failed to delete expired backups', { duration: Infinity })
-  } finally {
-    cleanupLoading.value = false
+    reportFailure('delete expired backups', error)
   }
 }
 

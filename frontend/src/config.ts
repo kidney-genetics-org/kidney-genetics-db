@@ -12,10 +12,7 @@ export interface AppConfig {
 }
 
 // Guard window access for SSR/SSG compatibility
-const env =
-  typeof window !== 'undefined'
-    ? ((window as Record<string, unknown>)._env_ as Record<string, string> | undefined)
-    : undefined
+const env = typeof window !== 'undefined' ? window._env_ : undefined
 
 /**
  * Build-time MCP endpoint default — identical in the SSG and browser bundles

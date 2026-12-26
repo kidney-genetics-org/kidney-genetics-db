@@ -59,6 +59,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    reports, prefs = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT (SELECT count(*) FROM curation_report),"
+                " (SELECT count(*) FROM user_notification_pref)"
+            )
+        )
+        .one()
+    )
+    if reports or prefs:
+        raise RuntimeError(
+            f"cannot downgrade 0024: it would delete {reports} curation reports and"
+            f" {prefs} notification preferences"
+        )
     op.drop_table("user_notification_pref")
     op.drop_index("ix_curation_report_status_gene", table_name="curation_report")
     op.drop_table("curation_report")

@@ -40,6 +40,7 @@ from ._generated_paths import (
     ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS,
     ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS_SUMMARY,
     ANNOTATIONS_SOURCES,
+    CURATION_ASSOCIATIONS,
     DATASOURCES,
     GENES,
     GENES_BY_GENE_SYMBOL,
@@ -63,6 +64,7 @@ __all__ = [
     "STATISTICS_SUMMARY",
     "DATASOURCES",
     "RELEASES",
+    "CURATION_ASSOCIATIONS",
     "VERSION",
     # enum Literal aliases
     "EvidenceTier",

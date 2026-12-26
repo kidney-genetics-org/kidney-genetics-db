@@ -12,9 +12,12 @@ from typing import Any
 
 import httpx
 import pandas as pd
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core.cache_service import get_cache_service
 from app.core.config import settings
+from app.core.database import SessionLocal
 from app.core.logging import get_logger
 from app.models.gene import Gene
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
@@ -55,8 +58,8 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
         "protein.physical.links.v12.0/9606.protein.physical.links.v12.0.txt.gz"
     )
 
-    # Class-level flag for one-time warnings
-    _percentile_warning_shown = False
+    # The rank follows other genes' scores; its change is not a change of this gene's data
+    volatile_fields = BaseAnnotationSource.volatile_fields | {"ppi_percentile"}
 
     def __init__(self, session: Session) -> None:
         """Initialize STRING PPI annotation source."""
@@ -224,8 +227,6 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
         if self._kidney_genes is not None:
             return
 
-        from sqlalchemy import text
-
         result = self.session.execute(
             text("""
             SELECT gene_id, approved_symbol, percentage_score
@@ -270,8 +271,8 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
         """
         Fetch annotations for multiple genes.
 
-        Now uses global percentiles instead of batch-relative calculation.
-        Gracefully falls back to None if percentiles unavailable.
+        ``ppi_percentile`` is left null here: it ranks a gene against all stored scores, so
+        sync_percentiles() fills it in once the scores are written.
         """
         # Load data if not already loaded
         await self._load_data()
@@ -290,6 +291,9 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
 
         results: dict[int, dict[str, Any]] = {}
         raw_scores: dict[int, float] = {}
+        self.no_data_gene_ids = self.no_data_gene_ids | {
+            g.id for g in genes if g.approved_symbol not in self._kidney_genes
+        }
 
         for gene in genes:
             gene_symbol = gene.approved_symbol
@@ -371,56 +375,13 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
                 ),
             }
 
-            # Store preliminary results (will add percentile after getting global values)
             results[gene.id] = {
                 "ppi_score": round(raw_score, 2),
+                "ppi_percentile": None,
                 "ppi_degree": degree,
                 "interactions": interaction_details,
                 "summary": summary,
             }
-
-        # NEW: Get global percentiles instead of calculating batch-relative
-        if raw_scores:
-            # Try to get global percentiles with proper error handling
-            global_percentiles = None
-
-            try:
-                from app.core.percentile_service import PercentileService
-
-                percentile_service = PercentileService(self.session)
-                # Only get cached percentiles - don't trigger recalculation
-                global_percentiles = await percentile_service.get_cached_percentiles_only(
-                    "string_ppi"
-                )
-
-                if not global_percentiles:
-                    # Try one calculation attempt (non-blocking)
-                    global_percentiles = await percentile_service.calculate_global_percentiles(
-                        "string_ppi",
-                        "ppi_score",
-                        force=False,  # Respect frequency limiting
-                    )
-
-            except Exception as e:
-                # Log but don't fail - graceful degradation
-                logger.sync_debug(f"Percentile service unavailable: {e}")
-                global_percentiles = None
-
-            # Apply global percentiles with fallback
-            for gene_id in results:
-                if global_percentiles and gene_id in global_percentiles:
-                    results[gene_id]["ppi_percentile"] = global_percentiles[gene_id]
-                else:
-                    # CRITICAL: Return None, not 1.0 (misleading 100th percentile)
-                    results[gene_id]["ppi_percentile"] = None
-
-                    # Only warn once per batch to avoid log spam
-                    if not StringPPIAnnotationSource._percentile_warning_shown:
-                        logger.sync_warning(
-                            "No global percentiles available - returning None. "
-                            "Run percentile calculation after all genes processed."
-                        )
-                        StringPPIAnnotationSource._percentile_warning_shown = True
 
         logger.sync_info(
             f"Calculated PPI scores for {len(results)} genes",
@@ -485,27 +446,71 @@ class StringPPIAnnotationSource(BaseAnnotationSource):
 
         return True
 
-    async def recalculate_global_percentiles(self) -> None:
+    def sync_percentiles(self) -> int:
+        """Set every stored ``ppi_percentile`` from the scores stored now; return rows changed.
+
+        Percentiles rank all genes against each other, so they can only be right once the
+        scores are written, and one new score can move other genes. Genes without a score keep
+        null. Scale and rounding: PERCENT_RANK 0-1 with 3 decimals, a lone gene gets 0.5.
+
+        Runs in a worker thread on its own session: the pipeline's heartbeat may commit the
+        caller's session meanwhile. Scores must be committed before the call.
         """
-        Trigger global percentile recalculation after batch updates.
-        Should be called after annotation pipeline runs.
+        statement = text("""
+                WITH ranked AS (
+                    SELECT gene_id,
+                           CASE WHEN COUNT(*) OVER () = 1 THEN 0.5 ELSE percentile_rank END AS rank
+                    FROM string_ppi_percentiles
+                ),
+                target AS (
+                    SELECT ga.id,
+                           COALESCE(
+                               to_jsonb(CAST(ROUND(ranked.rank * 1000) / 1000 AS numeric(4, 3))),
+                               'null'::jsonb
+                           ) AS percentile
+                    FROM gene_annotations ga
+                    LEFT JOIN ranked ON ranked.gene_id = ga.gene_id
+                    WHERE ga.source = :source
+                )
+                UPDATE gene_annotations ga
+                SET annotations = jsonb_set(ga.annotations, '{ppi_percentile}', target.percentile)
+                FROM target
+                WHERE ga.id = target.id
+                  AND ga.annotations->'ppi_percentile' IS DISTINCT FROM target.percentile
+            """)
+        with SessionLocal() as db:
+            result = db.execute(statement, {"source": self.source_name})
+            db.commit()
+        changed = int(result.rowcount)  # type: ignore[attr-defined]
+        logger.sync_info("STRING PPI percentiles synchronised with scores", rows_changed=changed)
+        return changed
+
+    def finalize_batch(self) -> None:
+        """Rank the scores this run just wrote."""
+        self.sync_percentiles()
+
+    async def update_gene(self, gene: Gene) -> bool:
+        """Update one gene, then re-rank: its score also moves other genes' percentiles."""
+        updated = await super().update_gene(gene)
+        if updated and not self.batch_mode:
+            await asyncio.to_thread(self.sync_percentiles)
+            await get_cache_service(self.session).clear_namespace("annotations")
+        return updated
+
+    async def recalculate_global_percentiles(self) -> int:
+        """Re-rank the stored percentiles and refresh the cached map; return the gene count.
+
+        Raises when the stored values could not be updated.
         """
         from app.core.percentile_service import PercentileService
 
-        try:
-            service = PercentileService(self.session)
-            percentiles = await service.calculate_global_percentiles(
+        await asyncio.to_thread(self.sync_percentiles)
+        with SessionLocal() as db:  # this query runs in a worker thread too
+            percentiles = await PercentileService(db).calculate_global_percentiles(
                 "string_ppi",
                 "ppi_score",
                 force=True,  # Force recalculation after batch
             )
-
-            if percentiles:
-                logger.sync_info(
-                    f"Updated global STRING PPI percentiles for {len(percentiles)} genes"
-                )
-            else:
-                logger.sync_warning("No percentiles calculated - may need to check view")
-
-        except Exception as e:
-            logger.sync_error(f"Failed to recalculate global percentiles: {e}")
+        if not percentiles:
+            logger.sync_warning("No percentiles calculated - may need to check view")
+        return len(percentiles)

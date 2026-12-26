@@ -1,20 +1,20 @@
 import type { EvidenceData } from './evidence'
 
+/** Attributes of a gene resource in GET /api/genes/ and /api/genes/{symbol} */
 export interface Gene {
   id: number
   hgnc_id: string
-  gene_symbol: string
-  gene_name: string | null
-  entrez_id: number | null
-  ensembl_id: string | null
-  omim_id: string | null
-  gene_score: number | null
+  approved_symbol: string
+  aliases: string[]
   evidence_count: number | null
-  tier: string | null
+  evidence_score: number | null
+  evidence_tier: string | null
+  evidence_group: string | null
+  sources: string[]
   /** HPO renal-neoplasia clinical group (#447) */
   renal_neoplasia?: boolean
-  created_at: string
-  updated_at: string
+  created_at: string | null
+  updated_at: string | null
 }
 
 export interface GeneDetail extends Gene {

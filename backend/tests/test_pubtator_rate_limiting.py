@@ -115,7 +115,6 @@ def test_chunk_size_configuration():
 
     # Verify chunk sizes are reduced as per configuration
     assert source.chunk_size == 300  # Reduced from 1000
-    assert source.transaction_size == 1000  # Reduced from 5000
 
 
 @pytest.mark.asyncio

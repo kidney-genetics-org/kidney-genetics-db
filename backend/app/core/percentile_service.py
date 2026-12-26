@@ -15,7 +15,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.cache_service import get_cache_service
+from app.core.database import SessionLocal
 from app.core.logging import get_logger
+
+_TIMEOUT_SECONDS = 5.0
 
 _PERCENTILE_QUERIES = {
     "string_ppi": text("""
@@ -84,10 +87,10 @@ class PercentileService:
                 )
                 return await self.get_cached_percentiles_only(source) or {}
 
-        # Try with timeout (5 second max)
         try:
             return await asyncio.wait_for(
-                self._calculate_with_fallback(source, score_field, force=force), timeout=5.0
+                self._calculate_with_fallback(source, score_field, force=force),
+                timeout=_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
             await self.logger.error(f"Percentile calculation timed out for {source}")
@@ -165,10 +168,15 @@ class PercentileService:
             return {}
 
         try:
-            # Use the allowlisted view query to get percentiles
-            result = self.session.execute(query)
-
-            rows = result.fetchall()
+            # Own session: this thread outlives the caller's timeout, and a Session must not be
+            # used by two threads
+            with SessionLocal() as session:
+                # Gives the connection back once the caller has stopped waiting
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :ms, true)"),
+                    {"ms": str(int(_TIMEOUT_SECONDS * 1000))},
+                )
+                rows = session.execute(query).fetchall()
 
             if not rows:
                 self.logger.sync_warning(

@@ -13,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData
-from utils import clean_gene_symbol
+from utils import clean_gene_symbol, drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,7 @@ class MayoClinicScraper(BaseDiagnosticScraper):
         self.logger.debug(f"Saved raw HTML, {len(content)} characters")
 
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
 
         # Try multiple approaches to find genes
 
@@ -191,13 +192,9 @@ class MayoClinicScraper(BaseDiagnosticScraper):
                     if len(parts) > 1:
                         gene_section = parts[1]
                         # Extract gene symbols
-                        gene_pattern = r'\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b'
-                        potential_genes = re.findall(gene_pattern, gene_section)
-                        for gene in potential_genes:
-                            cleaned = clean_gene_symbol(gene)
-                            if cleaned and 2 <= len(cleaned) <= 15:
-                                genes.append(cleaned)
-                                self.logger.debug(f"Found gene after colon: {cleaned}")
+                        for gene in find_gene_symbols(gene_section):
+                            genes.append(gene)
+                            self.logger.debug(f"Found gene after colon: {gene}")
 
         # Approach 3: Look specifically in div elements that might contain gene lists
         if not genes:
@@ -206,17 +203,14 @@ class MayoClinicScraper(BaseDiagnosticScraper):
             for div in divs:
                 text = div.get_text()
                 # Check if this div contains multiple gene-like strings
-                gene_pattern = r'\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b'
-                potential_genes = re.findall(gene_pattern, text)
+                potential_genes = find_gene_symbols(text)
 
                 # If we find many potential genes in one div, it's likely the gene list
                 if len(potential_genes) > 50:
                     self.logger.debug(f"Found div with {len(potential_genes)} potential genes")
                     for gene in potential_genes:
-                        if 2 <= len(gene) <= 15 and not gene.startswith(('HTTP', 'MAYO', 'TEST', 'PDF')):
-                            cleaned = clean_gene_symbol(gene)
-                            if cleaned:
-                                genes.append(cleaned)
+                        if not gene.startswith(('HTTP', 'MAYO', 'TEST', 'PDF')):
+                            genes.append(gene)
                     if genes:
                         break  # Found the gene list
 
@@ -226,12 +220,10 @@ class MayoClinicScraper(BaseDiagnosticScraper):
             cells = soup.find_all('td')
             for cell in cells:
                 text = cell.get_text().strip()
-                # Check if this looks like a gene symbol
-                if re.match(r'^[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*$', text):
-                    cleaned = clean_gene_symbol(text)
-                    if cleaned and 2 <= len(cleaned) <= 15:
-                        genes.append(cleaned)
-                        self.logger.debug(f"Found gene in td: {cleaned}")
+                cleaned = clean_gene_symbol(text)
+                if cleaned and 2 <= len(cleaned) <= 15:
+                    genes.append(cleaned)
+                    self.logger.debug(f"Found gene in td: {cleaned}")
 
         # Remove duplicates and return
         unique_genes = list(set(genes))

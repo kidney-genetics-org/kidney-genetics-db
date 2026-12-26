@@ -13,7 +13,6 @@ vs 3 req/s) when the API fallback is needed.
 import asyncio
 import csv
 import gzip
-import os
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +22,7 @@ import httpx
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.gene import Gene
 from app.pipeline.sources.annotations.base import BaseAnnotationSource
@@ -57,7 +57,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     source_name = "clinvar"
     display_name = "ClinVar"
-    version = "2.0"
+    version = "2.1"  # 2.1: consequence parsing and HGNC ID join
 
     # Cache and rate limiting (BaseAnnotationSource)
     cache_ttl_days = 7
@@ -83,6 +83,8 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
     # Target genes loaded from DB for filtering bulk file
     _target_genes: set[str] | None = None
+    # Corroborated HGNC ID -> approved symbol of the target genes; ClinVar may use an older symbol
+    _target_hgnc_ids: dict[str, str] | None = None
 
     def __init__(self, session: Session) -> None:
         """Initialize the ClinVar annotation source."""
@@ -98,7 +100,10 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         self.max_concurrent_variant_fetches = config.get("max_concurrent_variant_fetches", 2)
 
         # NCBI API key (env var or config) — 3 req/s without, 10 req/s with
-        self.ncbi_api_key: str | None = os.environ.get("NCBI_API_KEY") or config.get("ncbi_api_key")
+        key = settings.NCBI_API_KEY
+        self.ncbi_api_key: str | None = (key.get_secret_value() if key else None) or config.get(
+            "ncbi_api_key"
+        )
         if self.ncbi_api_key:
             logger.sync_info("NCBI API key configured, using 10 req/s rate limit")
 
@@ -119,6 +124,9 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
             self.session.query(Gene.approved_symbol).filter(Gene.approved_symbol.isnot(None)).all()
         )
         self._target_genes = {g[0] for g in genes if g[0]}
+        self._target_hgnc_ids = {
+            record["hgnc_id"]: symbol for symbol, record in self._corroborated_hgnc().items()
+        }
         # Release DB transaction before long-running parse to avoid
         # idle_in_transaction_session_timeout (30 s) during 60-90 s file parse.
         self.session.commit()
@@ -164,6 +172,23 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         target_genes = self._load_target_genes()
         return self._parse_variant_summary(path, target_genes)
 
+    def _row_genes(self, row: dict[str, str], target_genes: set[str]) -> list[str]:
+        """Our approved symbols of the genes a variant_summary row belongs to.
+
+        ClinVar gives HGNC_ID for single-gene rows; it wins over the symbol, which may be an
+        older name of our gene or a former name now used by another one. Symbols decide for
+        rows without an ID (several genes) and for target genes whose ID is not corroborated.
+        """
+        by_id = self._target_hgnc_ids or {}
+        hgnc_id = row.get("HGNC_ID") or ""
+        if hgnc_id in by_id:
+            return [by_id[hgnc_id]]
+        symbols = {g.strip() for g in (row.get("GeneSymbol") or "").split(";")} & target_genes
+        # Most rows name no gene of ours; building the set for each of them takes an hour
+        if symbols and hgnc_id.startswith("HGNC:"):
+            symbols -= set(by_id.values())  # that is another gene than ours of the same name
+        return sorted(symbols)
+
     def _parse_variant_summary(
         self, path: Path, target_genes: set[str]
     ) -> dict[str, dict[str, Any]]:
@@ -187,12 +212,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         with open_fn(path, "rt", encoding="utf-8", errors="replace") as fh:  # type: ignore[call-overload]
             reader = csv.DictReader(fh, delimiter="\t")
             for row in reader:
-                gene_symbol_raw = row.get("GeneSymbol", "")
-                if not gene_symbol_raw:
-                    continue
-
-                row_genes = [g.strip() for g in gene_symbol_raw.split(";")]
-                matching_genes = [g for g in row_genes if g in target_genes]
+                matching_genes = self._row_genes(row, target_genes)
                 if not matching_genes:
                     continue
 
@@ -227,8 +247,8 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
         with open_fn(path, "rt", encoding="utf-8", errors="replace") as fh:  # type: ignore[call-overload]
             reader = csv.DictReader(fh, delimiter="\t")
             for row in reader:
-                gene_symbol_raw = row.get("GeneSymbol", "")
-                if not gene_symbol_raw:
+                row_genes = self._row_genes(row, target_genes)
+                if not row_genes:
                     continue
 
                 variation_id = row.get("VariationID", "")
@@ -242,8 +262,6 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
                 assembly = row.get("Assembly", "na")
                 priority = _ASSEMBLY_PRIORITY.get(assembly, 0)
-
-                row_genes = [g.strip() for g in gene_symbol_raw.split(";")]
 
                 for gene in row_genes:
                     gene_dedup = dedup.get(gene)
@@ -529,6 +547,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Error in ClinVar API fallback for {gene.approved_symbol}: {e}")
+            self._mark_failed(gene)
             return None
 
     # ------------------------------------------------------------------
@@ -643,6 +662,7 @@ class ClinVarAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         except Exception as e:
             logger.sync_error(f"Error fetching ClinVar annotation for {gene.approved_symbol}: {e}")
+            self._mark_failed(gene)
             return None
 
     def _is_valid_annotation(self, annotation_data: dict) -> bool:

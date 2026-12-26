@@ -60,3 +60,38 @@ describe('AdminReleases curated counts', () => {
     expect(await details(release())).toBeUndefined()
   })
 })
+
+describe('AdminReleases publication date', () => {
+  const show = async (item: object) => {
+    vi.mocked(listReleases).mockResolvedValue({ data: { data: [item] } } as never)
+    const w = mount(() => h(TooltipProvider, () => h(AdminReleases)), {
+      attachTo: document.body,
+      global: { stubs: { AdminHeader: true } }
+    })
+    await flushPromises()
+    const row = w.find('tbody tr')
+    const rowText = row.text()
+    await row.trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[role="dialog"]')!.textContent!
+    w.unmount()
+    return { row: rowText, dialog }
+  }
+
+  // The server stores the date before it asks Zenodo, and keeps it when that fails
+  it.each(['publishing', 'draft'])('shows no date or citation for a %s release', async status => {
+    const { row, dialog } = await show(
+      release({ status, published_at: '2025-03-04T10:00:00Z', created_at: '2026-11-03T09:00:00Z' })
+    )
+    expect(row).toContain('Not published')
+    expect(row).not.toContain('2025')
+    expect(dialog).not.toContain('2025')
+    expect(dialog).toContain('Available once the release is published')
+  })
+
+  it('shows both for a published release', async () => {
+    const { row, dialog } = await show(release({ published_at: '2025-03-04T10:00:00Z' }))
+    expect(row).toContain('2025')
+    expect(dialog).toContain('Consortium. (2025)')
+  })
+})

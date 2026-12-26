@@ -4,6 +4,7 @@ Data Release schemas for request/response validation
 
 import re
 from datetime import datetime
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -67,6 +68,12 @@ class ReleaseResponse(ReleaseBase):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("export_file_path")
+    @classmethod
+    def hide_directory(cls, v: str | None) -> str | None:
+        """Only the file name: server paths are nobody else's business"""
+        return Path(v).name if v else v
 
 
 class ReleaseList(BaseModel):

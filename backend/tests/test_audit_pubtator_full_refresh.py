@@ -243,11 +243,11 @@ async def test_rolled_back_batch_counts_as_error_and_blocks_prune(test_engine, d
     state = {"failed": False}
 
     def flaky_commit():
-        # Fail the first gene-batch commit only (inside _store_genes_without_tracker).
+        # Fail the first gene-batch commit only (inside _store_genes_in_database).
         import inspect
 
         if not state["failed"] and any(
-            f.function == "_store_genes_without_tracker" for f in inspect.stack()
+            f.function == "_store_genes_in_database" for f in inspect.stack()
         ):
             state["failed"] = True
             raise RuntimeError("commit failed")

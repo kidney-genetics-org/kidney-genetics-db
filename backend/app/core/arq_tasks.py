@@ -2,30 +2,152 @@
 ARQ task definitions for background pipeline jobs.
 
 These tasks run in a separate worker process, isolated from the web server.
-They reuse the existing pipeline logic but are immune to web server restarts.
-
-Per-job timeouts are configured using arq.worker.func() wrapper:
-- run_pipeline_task: 2 hours (single source updates)
-- run_annotation_pipeline_task: 6 hours (full pipeline with rate-limited APIs)
+They run the same task methods as the in-process mode (TaskMixin), so progress, scores
+and errors are recorded the same way. The web process follows the job through Redis
+(BackgroundTaskManager.follow_arq_job).
 
 See: https://arq-docs.helpmanual.io/ for ARQ documentation.
 """
 
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from datetime import datetime, timezone
 from typing import Any
 
 from arq import Retry
+from arq.constants import in_progress_key_prefix
 
+from app.core.config import settings
 from app.core.database import get_db_context
 from app.core.logging import get_logger
-from app.core.progress_tracker import ProgressTracker
-from app.db.safe_sql import refresh_score_views
+from app.core.task_decorator import TaskMixin, task_method_name
+from app.models.progress import INTERRUPTED, DataSourceProgress, SourceStatus
 
 logger = get_logger(__name__)
 
-# Per-job timeout constants (in seconds)
-SINGLE_SOURCE_TIMEOUT = 7200  # 2 hours for single source updates
-FULL_PIPELINE_TIMEOUT = 21600  # 6 hours for full annotation pipeline
+# Per-job timeouts (in seconds); no job may run longer than ARQ_JOB_TIMEOUT
+FULL_PIPELINE_TIMEOUT = settings.ARQ_JOB_TIMEOUT  # the full annotation pipeline
+SINGLE_SOURCE_TIMEOUT = min(7200, FULL_PIPELINE_TIMEOUT)  # 2 hours for one source
+
+MAX_TRIES = 3
+
+# ARQ marks a running job for the whole job timeout, so a killed worker would block it for
+# hours. Keep that mark short-lived and refresh it instead. It has to outlive the annotation
+# pipeline's own stale-lock limit (5 min + 1 min heartbeat), or the rerun meets a live lock.
+IN_PROGRESS_TTL_SECONDS = 420
+IN_PROGRESS_REFRESH_SECONDS = 60
+
+
+class _WorkerTasks(TaskMixin):
+    """The background task methods, hosted in the worker process."""
+
+    def __init__(self) -> None:
+        self.executor = ThreadPoolExecutor(max_workers=2)
+
+
+_tasks = _WorkerTasks()
+
+
+async def _keep_in_progress(ctx: dict[str, Any]) -> None:
+    """Refresh the job's in-progress mark for as long as this worker is alive."""
+    key = in_progress_key_prefix + ctx["job_id"]
+    while True:
+        try:
+            await ctx["redis"].psetex(key, IN_PROGRESS_TTL_SECONDS * 1000, b"1")
+        except Exception as e:
+            logger.sync_warning("Could not refresh the job's in-progress mark", error=str(e))
+        await asyncio.sleep(IN_PROGRESS_REFRESH_SECONDS)
+
+
+def _stopped_by_admin(source_name: str) -> bool:
+    """True if an admin paused the run, which is then recorded as stopped, so it can be resumed."""
+    with get_db_context() as db:
+        progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+        if progress is None or not progress.paused_by_admin:
+            return False
+        progress.completed_at = progress.completed_at or datetime.now(timezone.utc)
+        return True
+
+
+def _end_run(source_name: str, status: SourceStatus, message: str) -> bool:
+    """Record a run that was cut short; its own tracker never got to it.
+
+    True if an admin had paused it: then it stays paused.
+    """
+    if _stopped_by_admin(source_name):
+        return True
+    with get_db_context() as db:
+        progress = db.query(DataSourceProgress).filter_by(source_name=source_name).first()
+        if progress and progress.status == SourceStatus.running:
+            progress.status = status
+            progress.current_operation = message
+            progress.error_message = message if status == SourceStatus.failed else None
+            progress.completed_at = datetime.now(timezone.utc)
+            progress.estimated_completion = None
+    return False
+
+
+def _is_transient(error: Exception) -> bool:
+    """Rate limits and timeouts are worth another try."""
+    message = f"{type(error).__name__}: {error}".lower()
+    return any(hint in message for hint in ("429", "rate limit", "timeout"))
+
+
+async def _run(
+    ctx: dict[str, Any],
+    source_name: str,
+    mode: str,
+    resume: bool,
+    timeout: float,
+    retry_delay: float,
+) -> Any:
+    """Run a task method; every way it can end leaves the progress row truthful."""
+    task = getattr(_tasks, task_method_name(source_name), None)
+    if task is None:
+        raise ValueError(f"No background task for source {source_name!r}")
+
+    if ctx.get("job_try", 1) > 1:
+        # A rerun continues the interrupted try instead of repeating it, unless an admin paused
+        # that one and its worker was killed
+        if _stopped_by_admin(source_name):
+            return {"status": "paused"}
+        resume = True
+
+    keep_alive = asyncio.create_task(_keep_in_progress(ctx))
+    limit = asyncio.timeout(timeout)
+    try:
+        async with limit:
+            result = await task(resume=resume, mode=mode)
+        # ARQ pickles the result for the web process; keep it to plain data
+        return json.loads(json.dumps(result, default=str))
+    except asyncio.CancelledError:
+        # The worker is stopping; ARQ keeps the job and runs it again, unless an admin paused it
+        if _end_run(
+            source_name,
+            SourceStatus.paused,
+            f"{INTERRUPTED}: worker stopped, the job will run again",
+        ):
+            return {"status": "paused"}
+        raise
+    except Exception as e:
+        if limit.expired():
+            message = f"Timed out after {timeout / 3600:g} h"
+            if _end_run(source_name, SourceStatus.failed, message):
+                return {"status": "paused"}
+            raise RuntimeError(f"{source_name}: {message}") from None
+        if _is_transient(e) and ctx.get("job_try", 1) < MAX_TRIES:
+            logger.sync_warning(
+                "Transient error, the job will be retried", source_name=source_name, error=str(e)
+            )
+            raise Retry(defer=retry_delay) from None
+        # A plain exception: ARQ pickles it, which e.g. httpx errors do not survive
+        raise RuntimeError(f"{type(e).__name__}: {e}") from None
+    finally:
+        keep_alive.cancel()
+        with suppress(asyncio.CancelledError):
+            await keep_alive
 
 
 async def run_pipeline_task(
@@ -33,13 +155,9 @@ async def run_pipeline_task(
     source_name: str,
     mode: str = "smart",
     resume: bool = False,
-) -> dict[str, Any]:
+) -> Any:
     """
     ARQ task that runs a single pipeline source.
-
-    This wraps the existing pipeline logic but runs in the worker process.
-    Progress is tracked via ProgressTracker which writes to the database,
-    so progress survives worker restarts.
 
     Args:
         ctx: ARQ context (contains worker state)
@@ -50,145 +168,16 @@ async def run_pipeline_task(
     Returns:
         Result dictionary with update statistics
     """
-    logger.sync_info(
-        "ARQ task starting",
-        source_name=source_name,
-        mode=mode,
-        resume=resume,
-        job_id=ctx.get("job_id"),
-    )
-
-    with get_db_context() as db:
-        tracker = ProgressTracker(db, source_name)
-
-        try:
-            # Get the source instance with all dependencies
-            from app.core.cache_service import get_cache_service
-            from app.core.cached_http_client import get_cached_http_client
-            from app.pipeline.sources.unified import get_unified_source
-
-            cache_service = get_cache_service(db)
-            http_client = get_cached_http_client(cache_service, db)
-
-            source = get_unified_source(
-                source_name,
-                cache_service=cache_service,
-                http_client=http_client,
-                db_session=db,
-            )
-
-            # Run the pipeline update
-            result: dict[str, Any] = await source.update_data(db, tracker, mode=mode)
-
-            logger.sync_info(
-                "ARQ task completed successfully",
-                source_name=source_name,
-                result=result,
-            )
-
-            db.commit()
-            await asyncio.to_thread(refresh_score_views, db)
-            return result
-
-        except Exception as e:
-            logger.sync_error(
-                "ARQ task failed",
-                source_name=source_name,
-                error=str(e),
-            )
-
-            tracker.error(str(e))
-            db.commit()  # Commit the error status
-
-            # Retry with exponential backoff for transient errors
-            # Rate limiting (429), server errors (5xx)
-            error_str = str(e).lower()
-            if "429" in error_str or "rate limit" in error_str or "timeout" in error_str:
-                logger.sync_info(
-                    "Transient error detected, scheduling retry",
-                    source_name=source_name,
-                    error=str(e),
-                )
-                raise Retry(defer=60) from None  # Retry in 60 seconds
-
-            # For other errors, fail immediately
-            raise
+    return await _run(ctx, source_name, mode, resume, SINGLE_SOURCE_TIMEOUT, retry_delay=60)
 
 
 async def run_annotation_pipeline_task(
     ctx: dict[str, Any],
-    sources: list[str] | None = None,
+    source_name: str = "annotation_pipeline",
     mode: str = "smart",
     resume: bool = False,
-) -> dict[str, Any]:
+) -> Any:
     """
-    ARQ task that runs the full annotation pipeline.
-
-    Args:
-        ctx: ARQ context
-        sources: Optional list of specific sources to run
-        mode: Update mode - "smart" or "full"
-        resume: Whether to resume from checkpoint
-
-    Returns:
-        Result dictionary with pipeline statistics
+    ARQ task that runs the full annotation pipeline: same as above with a longer timeout.
     """
-    from app.pipeline.annotation_pipeline import AnnotationPipeline, UpdateStrategy
-
-    logger.sync_info(
-        "ARQ annotation pipeline starting",
-        sources=sources,
-        mode=mode,
-        resume=resume,
-        job_id=ctx.get("job_id"),
-    )
-
-    with get_db_context() as db:
-        tracker = ProgressTracker(db, "annotation_pipeline")
-
-        try:
-            pipeline = AnnotationPipeline(db)
-            strategy = UpdateStrategy.INCREMENTAL if mode == "smart" else UpdateStrategy.FULL
-
-            result: dict[str, Any] = await pipeline.run_update(
-                strategy=strategy,
-                sources=sources,  # a resume takes the rest from the checkpoint
-                force=False,
-                resume=resume,
-            )
-
-            if result.get("success"):
-                tracker.complete(
-                    f"Annotation pipeline completed: {result.get('sources_updated')} sources, "
-                    f"{result.get('genes_processed')} genes"
-                )
-            elif result.get("status") == "paused":
-                pause_msg = result.get("message", "Pipeline paused")
-                logger.sync_info(
-                    f"Annotation pipeline paused: {pause_msg}",
-                )
-
-            db.commit()
-
-            logger.sync_info(
-                "ARQ annotation pipeline completed",
-                result=result,
-            )
-
-            return result
-
-        except Exception as e:
-            logger.sync_error(
-                "ARQ annotation pipeline failed",
-                error=str(e),
-            )
-
-            tracker.error(str(e))
-            db.commit()
-
-            # Retry on transient errors
-            error_str = str(e).lower()
-            if "429" in error_str or "rate limit" in error_str or "timeout" in error_str:
-                raise Retry(defer=120) from None  # Longer delay for full pipeline
-
-            raise
+    return await _run(ctx, source_name, mode, resume, FULL_PIPELINE_TIMEOUT, retry_delay=120)

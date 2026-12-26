@@ -2,7 +2,6 @@
 HTTP client wrapper with intelligent caching support.
 
 This module provides an HTTP client that combines:
-- Hishel for RFC 9111 compliant HTTP caching
 - Custom cache policies per data source
 - Fallback to database cache for offline scenarios
 - Intelligent retry logic and error handling
@@ -272,7 +271,7 @@ class CachedHttpClient:
 
         # Prepare conditional request headers
         headers = dict(kwargs.get("headers") or {})
-        if cached_etag:
+        if cached_etag and cached_data is not None:  # else a 304 would leave us without content
             headers["If-None-Match"] = cached_etag
 
         try:
@@ -433,7 +432,10 @@ class CachedHttpClient:
                 "cached_at": response.headers.get("date", "unknown"),
             }
 
-            await self.cache_service.set(cache_key, cached_response, namespace, ttl)
+            # Only read when the source is down: keep it out of the shared memory cache
+            await self.cache_service.set(
+                cache_key, cached_response, namespace, ttl, in_memory=False
+            )
             logger.sync_debug("Stored fallback cache", cache_key=cache_key, url=url)
 
         except Exception as e:

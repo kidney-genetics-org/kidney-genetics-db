@@ -5,7 +5,7 @@ Pinia, and typed API clients under `src/api/`.
 
 ## Prerequisites and Install
 
-Use Node.js >=22.18.0. From the repository root, install the locked frontend
+Use Node.js >=22.22.2. From the repository root, install the locked frontend
 dependencies with:
 
 ```bash

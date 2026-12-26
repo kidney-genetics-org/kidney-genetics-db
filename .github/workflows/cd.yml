@@ -18,6 +18,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Nothing is published unless the full test suite passes on the tagged commit.
+  ci:
+    name: CI
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      run_all: true
+
   lint-dockerfiles:
     name: Lint Dockerfiles
     runs-on: ubuntu-latest
@@ -47,14 +57,17 @@ jobs:
         with:
           dockerfile: mcp/Dockerfile.prod
 
+  # Per image: build locally, start (backend) and scan, and push only if all of that passes.
   build:
     name: Build & Push (${{ matrix.image.name }})
     runs-on: ubuntu-latest
-    needs: lint-dockerfiles
-    timeout-minutes: 30
+    needs: [ci, lint-dockerfiles]
+    # The backend image scan alone took 10m40s on v0.20.0
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +75,8 @@ jobs:
           - { name: backend, file: backend/Dockerfile }
           - { name: frontend, file: frontend/Dockerfile }
           - { name: mcp, file: mcp/Dockerfile.prod }
+    env:
+      CANDIDATE: kgdb-${{ matrix.image.name }}:candidate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,6 +84,54 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Cache scope per image, shared with trivy-security-scan.yml, so main-branch scans warm release builds.
+      - name: Build candidate image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ matrix.image.name }}
+          file: ./${{ matrix.image.file }}
+          push: false
+          load: true
+          tags: ${{ env.CANDIDATE }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+          # A cached `apk/apt-get upgrade` layer never picks up newly published OS fixes.
+          no-cache-filters: production
+
+      - name: Start the backend image with PostgreSQL
+        if: matrix.image.name == 'backend'
+        run: .github/scripts/smoke-backend-image.sh "$CANDIDATE"
+
+      - name: Trivy vulnerability scan (SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.CANDIDATE }}
+          format: sarif
+          output: trivy-${{ matrix.image.name }}.sarif
+          exit-code: '0'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          trivyignores: '.trivyignore'
+
+      - name: Upload Trivy SARIF
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: trivy-${{ matrix.image.name }}.sarif
+          category: trivy-${{ matrix.image.name }}
+
+      # Only vulnerabilities that have a fix block a release, so there is always a way out in
+      # this repository: rebuild (OS packages), update the lockfile (libraries), or accept the
+      # finding with a reason in .trivyignore.
+      - name: Block on fixable critical and high vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.CANDIDATE }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          trivyignores: '.trivyignore'
+          skip-setup-trivy: true
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -89,8 +152,10 @@ jobs:
             type=semver,pattern={{major}}
             type=sha,prefix=
 
-      # Cache scope per image, shared with trivy-security-scan.yml, so main-branch scans warm release builds.
-      - name: Build and push
+      # Attestations cannot be loaded into the local image store, hence a second build. It uses
+      # only the cache of the candidate build in this job's builder, so it pushes the layers
+      # that were scanned: no cache-from and no no-cache-filters here.
+      - name: Push the scanned image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./${{ matrix.image.name }}
@@ -100,62 +165,14 @@ jobs:
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image.name }}
           cache-to: type=gha,scope=${{ matrix.image.name }},mode=max
-          # A cached `apk/apt-get upgrade` layer never picks up newly published OS fixes.
-          no-cache-filters: production
 
-  scan:
-    name: Security Scan (${{ matrix.image }})
-    runs-on: ubuntu-latest
+  # A GitHub Release also mints the Zenodo DOI, so it follows the images instead of racing them.
+  release:
+    name: GitHub Release
     needs: build
-    # The backend image scan took 10m40s on v0.20.0 and was cancelled at 10 minutes
-    timeout-minutes: 20
+    # Not for manual runs: they would overwrite the notes of an existing release
+    if: github.event_name == 'push'
     permissions:
-      contents: read
-      packages: read
-      security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [backend, frontend, mcp]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Get image tag
-        id: tag
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          if [[ -n "${INPUT_TAG}" ]]; then
-            echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "tag=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: 'ghcr.io/${{ github.repository }}/${{ matrix.image }}:${{ steps.tag.outputs.tag }}'
-          format: sarif
-          output: trivy-${{ matrix.image }}.sarif
-          severity: CRITICAL,HIGH
-          trivyignores: '.trivyignore'
-
-      - name: Upload Trivy SARIF
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-        if: always()
-        with:
-          sarif_file: trivy-${{ matrix.image }}.sarif
-          category: trivy-${{ matrix.image }}
+      contents: write
+    uses: ./.github/workflows/release.yml

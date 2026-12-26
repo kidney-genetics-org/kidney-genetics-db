@@ -8,15 +8,16 @@ import { formatDateTime } from '@/utils/formatDate'
 import { ref, computed, onMounted, h } from 'vue'
 import { useTable } from '@tanstack/vue-table'
 import { useAuthStore } from '@/stores/auth'
-import { extractReviewApiError, reviewsApi } from '@/api/reviews'
+import { reviewsApi } from '@/api/reviews'
+import GeneCuratorProvisionResult from '@/components/admin/GeneCuratorProvisionResult.vue'
+import { provisionOutcome } from '@/components/admin/geneCuratorStatus'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import {
-  Check,
   CircleCheck,
   CircleMinus,
-  Copy,
   Link2,
   Loader2,
   Pencil,
@@ -26,11 +27,13 @@ import {
   UserPlus,
   UserX,
   ShieldCheck,
+  ClipboardCheck,
   PenLine,
   Eye
 } from 'lucide-vue-next'
 import { DataTable, dataTableFeatures } from '@/components/ui/data-table'
 import { Card, CardContent } from '@/components/ui/card'
+import PendingButton from '@/components/admin/PendingButton.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -80,7 +83,6 @@ const gcRole = ref('reviewer')
 const gcProvisioning = ref(false)
 const gcResult = ref(null)
 const gcError = ref('')
-const copiedGcSetupUrl = ref(false)
 const gcRoles = [
   { value: 'reviewer', label: 'Reviewer' },
   { value: 'curator', label: 'Curator' },
@@ -111,7 +113,7 @@ const userFormData = ref({
   is_verified: false
 })
 
-const roles = ['admin', 'curator', 'viewer']
+const roles = ['admin', 'curator', 'reviewer', 'viewer']
 
 // Computed
 const filteredUsers = computed(() => {
@@ -130,6 +132,7 @@ const filteredUsers = computed(() => {
 const ROLE_INFO = {
   admin: { icon: ShieldCheck, tip: 'Admin: full access, including users, pipelines and backups' },
   curator: { icon: PenLine, tip: 'Curator: can curate genes and review staging' },
+  reviewer: { icon: ClipboardCheck, tip: 'Reviewer: can review the genes assigned to them' },
   viewer: { icon: Eye, tip: 'Viewer: read-only access' }
 }
 const loadError = ref(null)
@@ -238,7 +241,9 @@ const columns = [
           () => requestToggleUserStatus(user),
           { disabled: self }
         ),
-        iconButton('Assign Gene Curator account', Link2, () => openGcDialog(user)),
+        iconButton('Assign Gene Curator account', Link2, () => openGcDialog(user), {
+          disabled: !user.is_active // the server refuses it
+        }),
         iconButton(`Delete ${user.username}`, Trash2, () => confirmDelete(user), {
           disabled: self,
           danger: true
@@ -269,13 +274,13 @@ const loadUsers = async () => {
     users.value = data
   } catch (error) {
     window.logService.error('Failed to load users:', error)
-    loadError.value = error.response?.data?.detail || error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
 
     // Check if it's an authentication error
     if (error.response?.status === 401) {
       toast.error('Session expired. Please login again.', { duration: Infinity })
-      // Clear auth and redirect to login
-      await authStore.logout()
+      // The session ended by itself (`true`): unlike a sign-out, that keeps review drafts
+      await authStore.logout('/', true)
     }
   } finally {
     loading.value = false
@@ -323,7 +328,9 @@ const toggleUserStatus = async user => {
     })
   } catch (error) {
     window.logService.error('Failed to toggle user status:', error)
-    toast.error('Failed to update user status', { duration: Infinity })
+    toast.error(`Failed to update user status: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   }
 }
 
@@ -333,21 +340,21 @@ const confirmDelete = user => {
 }
 
 const deleteUser = async () => {
-  if (!deletingUser.value) return
+  const user = deletingUser.value
+  if (!user) return
 
   deleting.value = true
   try {
-    await authStore.deleteUser(deletingUser.value.id)
+    await authStore.deleteUser(user.id)
 
     // Remove from local state
-    users.value = users.value.filter(u => u.id !== deletingUser.value.id)
+    users.value = users.value.filter(u => u.id !== user.id)
 
-    toast.success(`User ${deletingUser.value.username} deleted`, { duration: 5000 })
-    showDeleteDialog.value = false
-    deletingUser.value = null
+    toast.success(`User ${user.username} deleted`, { duration: 5000 })
+    if (deletingUser.value === user) showDeleteDialog.value = false
   } catch (error) {
     window.logService.error('Failed to delete user:', error)
-    toast.error('Failed to delete user', { duration: Infinity })
+    toast.error(`Failed to delete user: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     deleting.value = false
   }
@@ -356,9 +363,11 @@ const deleteUser = async () => {
 const saveUser = async () => {
   if (!formValid.value) return
 
+  const user = editingUser.value
+  const form = userFormData.value // replaced whenever the dialog closes or opens again
   saving.value = true
   try {
-    if (editingUser.value) {
+    if (user) {
       // Update existing user
       const updates = {
         email: userFormData.value.email,
@@ -368,10 +377,10 @@ const saveUser = async () => {
         is_verified: userFormData.value.is_verified
       }
 
-      const updated = await authStore.updateUser(editingUser.value.id, updates)
+      const updated = await authStore.updateUser(user.id, updates)
 
       // Update local state
-      const index = users.value.findIndex(u => u.id === editingUser.value.id)
+      const index = users.value.findIndex(u => u.id === user.id)
       if (index > -1) {
         users.value[index] = updated
       }
@@ -393,10 +402,10 @@ const saveUser = async () => {
       toast.success('User created successfully', { duration: 5000 })
     }
 
-    closeDialog()
+    if (userFormData.value === form) closeDialog()
   } catch (error) {
     window.logService.error('Failed to save user:', error)
-    toast.error(error.response?.data?.detail || 'Failed to save user', { duration: Infinity })
+    toast.error(`Failed to save user: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     saving.value = false
   }
@@ -435,7 +444,6 @@ const openGcDialog = user => {
   gcRole.value = user.role === 'curator' || user.role === 'admin' ? 'curator' : 'reviewer'
   gcResult.value = null
   gcError.value = ''
-  copiedGcSetupUrl.value = false
   showGcDialog.value = true
 }
 
@@ -444,48 +452,40 @@ const closeGcDialog = () => {
   gcUser.value = null
   gcResult.value = null
   gcError.value = ''
-  copiedGcSetupUrl.value = false
 }
 
-const gcStatusMessage = result => {
-  if (!result) return ''
-  switch (result.status) {
-    case 'provisioned':
-      return 'Gene Curator account created & linked'
-    case 'linked_existing':
-      return 'Linked to existing Gene Curator account'
-    case 'already_member':
-      return 'Already a member in Gene Curator'
-    case 'not_configured':
-      return result.detail || 'Gene Curator provisioning is not configured on this server.'
-    case 'error':
-      return result.detail || 'Could not provision Gene Curator account.'
-    default:
-      return result.detail || result.status
-  }
-}
-
-const isGcIssue = status => status === 'not_configured' || status === 'error'
+// Once Gene Curator has answered, only a failure is worth another try
+const gcOutcome = computed(() =>
+  gcResult.value ? provisionOutcome(gcResult.value.status, gcResult.value.detail) : null
+)
 
 const submitProvisionGeneCurator = async () => {
-  if (!gcUser.value) return
+  const user = gcUser.value
+  if (!user) return
   gcProvisioning.value = true
   gcError.value = ''
   gcResult.value = null
-  copiedGcSetupUrl.value = false
   try {
-    gcResult.value = await reviewsApi.provisionGeneCurator(gcUser.value.id, gcRole.value, true)
+    const result = await reviewsApi.provisionGeneCurator(user.id, gcRole.value, true)
+    if (gcUser.value === user) gcResult.value = result
+    else {
+      // The dialog was closed, or shows somebody else by now
+      const { kind, message } = provisionOutcome(result.status, result.detail)
+      const link = result.setup_url ? ` Set-password link: ${result.setup_url}` : ''
+      toast[kind === 'done' ? 'success' : 'warning'](
+        `${user.username}: ${message}${link && `.${link}`}`,
+        {
+          duration: kind === 'done' && !link ? 5000 : Infinity
+        }
+      )
+    }
   } catch (error) {
-    gcError.value = extractReviewApiError(error, 'Could not assign Gene Curator account.')
+    const message = getApiErrorMessage(error, 'Could not assign Gene Curator account.')
+    if (gcUser.value === user) gcError.value = message
+    else toast.error(`${user.username}: ${message}`, { duration: Infinity })
   } finally {
     gcProvisioning.value = false
   }
-}
-
-const copyGcSetupUrl = async () => {
-  if (!gcResult.value?.setup_url) return
-  await navigator.clipboard?.writeText(gcResult.value.setup_url)
-  copiedGcSetupUrl.value = true
 }
 
 // Lifecycle
@@ -701,51 +701,24 @@ onMounted(() => {
             {{ gcError }}
           </div>
 
-          <div
+          <GeneCuratorProvisionResult
             v-if="gcResult"
-            role="status"
             data-testid="gc-user-provision-result"
-            class="space-y-3 rounded-lg border border-border bg-muted/40 p-4"
-          >
-            <p
-              class="text-sm font-medium"
-              :class="isGcIssue(gcResult.status) ? 'text-danger' : 'text-foreground'"
-            >
-              {{ gcStatusMessage(gcResult) }}
-            </p>
-            <div v-if="gcResult.setup_url" class="space-y-2">
-              <p class="text-sm text-muted-foreground">Gene Curator set-password link:</p>
-              <div class="flex gap-2">
-                <Input
-                  :model-value="gcResult.setup_url"
-                  readonly
-                  aria-label="Gene Curator set-password link"
-                  class="font-mono text-xs"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  class="min-h-11 shrink-0"
-                  @click="copyGcSetupUrl"
-                >
-                  <Check v-if="copiedGcSetupUrl" class="size-4" aria-hidden="true" />
-                  <Copy v-else class="size-4" aria-hidden="true" />
-                  {{ copiedGcSetupUrl ? 'Copied' : 'Copy' }}
-                </Button>
-              </div>
-            </div>
-          </div>
+            :status="gcResult.status"
+            :detail="gcResult.detail"
+            :setup-url="gcResult.setup_url"
+          />
         </div>
 
         <DialogFooter>
           <Button
-            :variant="gcResult && !isGcIssue(gcResult.status) ? 'default' : 'outline'"
+            :variant="gcOutcome?.kind === 'done' ? 'default' : 'outline'"
             @click="closeGcDialog"
           >
-            {{ gcResult && !isGcIssue(gcResult.status) ? 'Done' : 'Cancel' }}
+            {{ { done: 'Done', action: 'Close' }[gcOutcome?.kind] ?? 'Cancel' }}
           </Button>
           <Button
-            v-if="!gcResult || isGcIssue(gcResult.status)"
+            v-if="!gcOutcome || gcOutcome.kind === 'failed'"
             :disabled="gcProvisioning"
             @click="submitProvisionGeneCurator"
           >
@@ -763,7 +736,7 @@ onMounted(() => {
           <AlertDialogTitle>Deactivate user?</AlertDialogTitle>
           <AlertDialogDescription>
             "{{ deactivatingUser?.username }}" will no longer be able to sign in until the account
-            is activated again.
+            is activated again. Genes still waiting for this person's review go back to the pool.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -790,14 +763,10 @@ onMounted(() => {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel @click="showDeleteDialog = false">Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="deleting"
-            @click="deleteUser"
-          >
+          <PendingButton variant="destructive" :pending="deleting" @click="deleteUser">
             <Loader2 v-if="deleting" class="size-4 mr-2 animate-spin" />
             Delete
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

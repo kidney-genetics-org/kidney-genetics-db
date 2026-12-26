@@ -10,7 +10,7 @@ from pathlib import Path
 # Add the backend directory to the Python path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
@@ -32,7 +32,8 @@ def create_admin_user():
         existing_admin = (
             db.query(User)
             .filter(
-                (User.username == settings.ADMIN_USERNAME) | (User.email == settings.ADMIN_EMAIL)
+                (User.username == settings.ADMIN_USERNAME)
+                | (func.lower(User.email) == settings.ADMIN_EMAIL.lower())
             )
             .first()
         )
