@@ -8,7 +8,7 @@ set -euo pipefail
 
 image=${1:?usage: smoke-backend-image.sh IMAGE}
 root=$(cd "$(dirname "$0")/../.." && pwd)
-postgres_image=$(sed -n 's/^FROM //p' "$root/postgres/Dockerfile")
+postgres_image=$(awk '/^FROM /{print $2; exit}' "$root/postgres/Dockerfile")
 name=kgdb-smoke
 port=18000
 
