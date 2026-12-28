@@ -920,7 +920,8 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
         .all()
     )
     batch_ids = [row[0] for row in batch_rows]
-    batch_position = batch_ids.index(assignment.id) + 1 if assignment.id in batch_ids else 1
+    in_batch = assignment.id in batch_ids  # not once it was taken back
+    batch_position = batch_ids.index(assignment.id) + 1 if in_batch else None
     next_gene_symbol = next(
         (sym for aid, state, sym in batch_rows if state == "assigned" and aid > assignment.id),
         next(
@@ -960,7 +961,7 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
         assignment_id=assignment.id,
         batch_number=assignment.batch_number,
         batch_position=batch_position,
-        batch_total=len(batch_ids),
+        batch_total=len(batch_ids) if in_batch else None,
         clinical_group=assignment.clinical_group,
         assignment_state=assignment.state,
         next_gene_symbol=next_gene_symbol,

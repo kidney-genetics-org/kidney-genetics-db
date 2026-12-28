@@ -171,6 +171,8 @@ def test_a_partly_reviewed_gene_an_admin_took_back_stays_reachable(
     queue = service.get_my_queue(db_session, reviewer)
     assert (queue.batch_number, [r.gene_symbol for r in queue.earlier_rows]) == (None, ["REV657A"])
     assert _blocked(db_session, record, reviewer) is None
+    context = service.get_gene_context(db_session, "REV657A", reviewer)
+    assert (context.assigned, context.batch_position, context.batch_total) == (False, None, None)
     assert _submit(db_session, record, reviewer, "do_not_release").assignment_state == "withdrawn"
 
     # The gene is in another reviewer's hands now
