@@ -116,6 +116,13 @@ class PasswordResetConfirm(BaseModel):
     new_password: str = Field(..., min_length=8)
 
 
+class ResendInviteResponse(BaseModel):
+    """Where the new set-password link went; the link itself only when email is off"""
+
+    email: str
+    invite_url: str | None = None
+
+
 class PasswordChange(BaseModel):
     """Password change request (for logged-in users)"""
 

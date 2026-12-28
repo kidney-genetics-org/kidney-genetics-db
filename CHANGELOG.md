@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.39.0] - 2026-12-28
+
+Backend and frontend 0.39.0; MCP server 1.0.1.
+
+### Added
+
+- **Resend an invite**: An admin can email an account a new set-password link, valid for 7 days, from User management. It replaces earlier links, and the current password works until the new link is used. The list says who has never signed in.
+
+### Fixed
+
+- **Set-password page**: It no longer says that every link is valid for one hour; an invite link is valid for 7 days.
+
 ## [0.38.1] - 2026-12-28
 
 Backend and frontend 0.38.1; MCP server 1.0.1.

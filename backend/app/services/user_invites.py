@@ -121,6 +121,14 @@ def refuse_unproven_account(db: Session, user: User) -> None:
         )
 
 
+def renew_invite_token(user: User) -> str:
+    """Give the account a new set-password token, which replaces any earlier link."""
+    invite_token = generate_password_reset_token()
+    user.password_reset_token = hash_reset_token(invite_token)
+    user.password_reset_expires = datetime.now(UTC) + timedelta(days=INVITE_VALID_DAYS)
+    return invite_token
+
+
 def create_or_update_invited_user(
     db: Session,
     *,
@@ -138,7 +146,6 @@ def create_or_update_invited_user(
     """
     user = db.query(User).filter(func.lower(User.email) == email.lower()).first()
     if user is None:
-        invite_token = generate_password_reset_token()
         user = User(
             email=email,
             username=unique_username(db, email, fallback=fallback_username),
@@ -151,9 +158,8 @@ def create_or_update_invited_user(
             is_active=True,
             is_verified=True,
             is_admin=False,
-            password_reset_token=hash_reset_token(invite_token),
-            password_reset_expires=datetime.now(UTC) + timedelta(days=INVITE_VALID_DAYS),
         )
+        invite_token = renew_invite_token(user)
         db.add(user)
         db.flush()
         return user, invite_token, True

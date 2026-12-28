@@ -15,11 +15,13 @@ import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { Chip, DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import { toast } from 'vue-sonner'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { resendInvite } from '@/api/auth'
 import {
   CircleCheck,
   CircleMinus,
   Link2,
   Loader2,
+  Mail,
   Pencil,
   Search,
   Trash2,
@@ -94,6 +96,10 @@ const isEditingSelf = computed(
 )
 const saving = ref(false)
 const deleting = ref(false)
+const invitingUser = ref(null)
+const showInviteDialog = ref(false)
+const inviting = ref(false)
+const inviteUrl = ref('')
 const formValid = computed(() => {
   const d = userFormData.value
   if (!d.username || !d.email) return false
@@ -223,7 +229,7 @@ const columns = [
       return h(
         'span',
         { class: 'tabular-nums ' + (val ? '' : 'text-muted-foreground') },
-        val ? formatDate(val) : 'Never'
+        val ? formatDate(val) : 'Never signed in'
       )
     }
   },
@@ -244,6 +250,9 @@ const columns = [
         iconButton('Assign Gene Curator account', Link2, () => openGcDialog(user), {
           disabled: !user.is_active // the server refuses it
         }),
+        iconButton(`Resend invite to ${user.username}`, Mail, () => confirmInvite(user), {
+          disabled: !user.is_active || user.role === 'admin' // the server refuses both
+        }),
         iconButton(`Delete ${user.username}`, Trash2, () => confirmDelete(user), {
           disabled: self,
           danger: true
@@ -251,7 +260,7 @@ const columns = [
       ])
     },
     enableSorting: false,
-    size: 150
+    size: 180
   }
 ]
 
@@ -337,6 +346,36 @@ const toggleUserStatus = async user => {
 const confirmDelete = user => {
   deletingUser.value = user
   showDeleteDialog.value = true
+}
+
+const confirmInvite = user => {
+  invitingUser.value = user
+  inviteUrl.value = ''
+  showInviteDialog.value = true
+}
+
+const sendInvite = async () => {
+  const user = invitingUser.value
+  if (!user) return
+
+  inviting.value = true
+  try {
+    const { email, invite_url } = await resendInvite(user.id)
+    if (invite_url) {
+      // Without email the admin passes the link on, so it stays on screen
+      invitingUser.value = user
+      inviteUrl.value = invite_url
+      showInviteDialog.value = true
+      return
+    }
+    toast.success(`New sign-in link sent to ${email}, valid for 7 days`, { duration: 5000 })
+    if (invitingUser.value === user) showInviteDialog.value = false
+  } catch (error) {
+    window.logService.error('Failed to resend invite:', error)
+    toast.error(`Failed to resend invite: ${getApiErrorMessage(error)}`, { duration: Infinity })
+  } finally {
+    inviting.value = false
+  }
 }
 
 const deleteUser = async () => {
@@ -747,6 +786,36 @@ onMounted(() => {
           >
             Deactivate
           </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+
+    <!-- Resend Invite Dialog -->
+    <AlertDialog v-model:open="showInviteDialog">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {{ inviteUrl ? 'New sign-in link for' : 'Send a new sign-in link to' }}
+            {{ invitingUser?.full_name || invitingUser?.username }}{{ inviteUrl ? '' : '?' }}
+          </AlertDialogTitle>
+          <AlertDialogDescription v-if="inviteUrl">
+            Email is off. Pass this link on to {{ invitingUser?.email }}; it is valid for 7 days:
+            <span class="mt-2 block break-all select-all font-mono">{{ inviteUrl }}</span>
+          </AlertDialogDescription>
+          <AlertDialogDescription v-else>
+            It goes to <strong class="break-all">{{ invitingUser?.email }}</strong> and is valid for
+            7 days. Earlier links stop working.
+            <template v-if="invitingUser?.last_login">
+              The current password works until the new link is used.
+            </template>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{{ inviteUrl ? 'Close' : 'Cancel' }}</AlertDialogCancel>
+          <PendingButton v-if="!inviteUrl" :pending="inviting" @click="sendInvite">
+            <Loader2 v-if="inviting" class="size-4 mr-2 animate-spin" />
+            Send link
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.deps import get_db, release_connection
 from app.core.config import settings
 from app.core.email import email_enabled, send_email
+from app.core.exceptions import ResourceConflictError
 from app.core.logging import get_logger
 from app.core.logging.context import bind_context
 from app.core.rate_limit import LIMIT_AUTH_LOGIN, LIMIT_AUTH_REFRESH, LIMIT_AUTH_REGISTER, limiter
@@ -38,18 +39,22 @@ from app.schemas.auth import (
     PasswordChange,
     PasswordReset,
     PasswordResetConfirm,
+    ResendInviteResponse,
     Token,
     UserProfileUpdate,
     UserRegister,
     UserResponse,
     UserUpdate,
 )
+from app.services import notifications
 from app.services.expert_review_service import free_ineligible_assignments
 from app.services.settings_service import runtime_int
 from app.services.user_invites import (
+    INVITE_VALID_DAYS,
     hand_over_to_address_owner,
     refuse_unproven_account,
     release_disowned_identity,
+    renew_invite_token,
 )
 
 logger = get_logger(__name__)
@@ -766,6 +771,51 @@ def update_user(
     release_connection(db)
 
     return _user_response(user)
+
+
+@router.post("/users/{user_id}/invite", response_model=ResendInviteResponse)
+def resend_invite(
+    user_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ResendInviteResponse:
+    """
+    Email an existing account a new set-password link (admin only).
+
+    It replaces any earlier link; the current password works until the new link is used.
+    """
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can invite users"
+        )
+
+    # Locked: the link must go to the address the account has when the token is stored
+    user = db.execute(select(User).where(User.id == user_id).with_for_update()).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    # Without email the admin gets the link, which would open another admin's account
+    if user.role == "admin" or user.is_admin:
+        raise ResourceConflictError("User", "Admins cannot be invited again")
+    if not user.is_active:
+        raise ResourceConflictError("User", f"{user.email} belongs to a deactivated account")
+    refuse_unproven_account(db, user)
+
+    link = f"{settings.SITE_URL}/reset-password?token={renew_invite_token(user)}"
+    db.commit()
+
+    text = (
+        f"Hello {user.full_name or user.username},\n\n"
+        "Here is a new link to set your password for the Kidney-Genetics Database. "
+        f"It is valid for {INVITE_VALID_DAYS} days and replaces any earlier link:\n{link}\n"
+    )
+    if user.role in REVIEWER_ROLES:
+        text += f"\nOnce signed in, open {settings.SITE_URL}/reviews to view your review queue.\n"
+    notifications.send_transactional(
+        user.email, "[Kidney-Genetics] Your new sign-in link", text, background_tasks
+    )
+    logger.sync_info("User invited again", username=user.username, invited_by=current_user.username)
+    return ResendInviteResponse(email=user.email, invite_url=None if email_enabled() else link)
 
 
 @router.delete("/users/{user_id}")
