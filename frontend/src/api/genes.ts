@@ -85,6 +85,39 @@ const unbounded = (d: DomainResult): DomainResult => ({
   hi: d.hi ?? Infinity
 })
 
+function buildGeneFilterParams(params: GeneListParams = {}): Record<string, unknown> {
+  const {
+    search = '',
+    minScore = null,
+    maxScore = null,
+    minCount = null,
+    maxCount = null,
+    source = null,
+    tiers = null,
+    sortBy = null,
+    sortDesc = false,
+    hideZeroScores = true,
+    renalNeoplasia = null
+  } = params
+
+  const queryParams: Record<string, unknown> = {}
+  if (search) queryParams['filter[search]'] = search
+  if (minScore !== null) queryParams['filter[min_score]'] = minScore
+  if (maxScore !== null) queryParams['filter[max_score]'] = maxScore
+  if (minCount !== null) queryParams['filter[min_count]'] = minCount
+  if (maxCount !== null) queryParams['filter[max_count]'] = maxCount
+  if (source) queryParams['filter[source]'] = source
+  if (renalNeoplasia !== null) queryParams['filter[renal_neoplasia]'] = renalNeoplasia
+  if (tiers && tiers.length > 0) {
+    queryParams['filter[tier]'] = tiers.join(',')
+  }
+  queryParams['filter[hide_zero_scores]'] = hideZeroScores
+  if (sortBy) {
+    queryParams.sort = `${sortDesc ? '-' : ''}${sortBy}`
+  }
+  return queryParams
+}
+
 export const geneApi = {
   /** Server-computed variant-position statistics (domains, scan, 3D clustering and hotspots) */
   async getPositionStatistics(symbol: string, minStars: number): Promise<PositionStatistics> {
@@ -100,48 +133,11 @@ export const geneApi = {
    * Get paginated list of genes
    */
   async getGenes(params: GeneListParams = {}): Promise<GeneListResult> {
-    const {
-      page = 1,
-      perPage = 20,
-      search = '',
-      minScore = null,
-      maxScore = null,
-      minCount = null,
-      maxCount = null,
-      source = null,
-      tiers = null,
-      sortBy = null,
-      sortDesc = false,
-      hideZeroScores = true,
-      renalNeoplasia = null
-    } = params
-
-    // Build JSON:API query parameters
+    const { page = 1, perPage = 20 } = params
     const queryParams: Record<string, unknown> = {
       'page[number]': page,
-      'page[size]': perPage
-    }
-
-    // Add filters (only if values are provided)
-    if (search) queryParams['filter[search]'] = search
-    if (minScore !== null) queryParams['filter[min_score]'] = minScore
-    if (maxScore !== null) queryParams['filter[max_score]'] = maxScore
-    if (minCount !== null) queryParams['filter[min_count]'] = minCount
-    if (maxCount !== null) queryParams['filter[max_count]'] = maxCount
-    if (source) queryParams['filter[source]'] = source
-    if (renalNeoplasia !== null) queryParams['filter[renal_neoplasia]'] = renalNeoplasia
-    if (tiers && tiers.length > 0) {
-      // Join multiple tiers with commas for OR logic
-      queryParams['filter[tier]'] = tiers.join(',')
-    }
-
-    // Hide zero scores filter (explicitly set to control default behavior)
-    queryParams['filter[hide_zero_scores]'] = hideZeroScores
-
-    // Build sort parameter (JSON:API spec: prefix with - for descending)
-    if (sortBy) {
-      const sortPrefix = sortDesc ? '-' : ''
-      queryParams.sort = `${sortPrefix}${sortBy}`
+      'page[size]': perPage,
+      ...buildGeneFilterParams(params)
     }
 
     const response = await apiClient.get<{
@@ -161,6 +157,15 @@ export const geneApi = {
       pageCount: response.data.meta.page_count,
       meta: response.data.meta
     }
+  },
+
+  /** Export all genes matching the active filters as CSV or JSON (#559) */
+  async exportGenes(params: GeneListParams = {}, format: 'csv' | 'json' = 'csv'): Promise<Blob> {
+    const response = await apiClient.get<Blob>('/api/genes/export', {
+      params: { ...buildGeneFilterParams(params), format },
+      responseType: 'blob'
+    })
+    return response.data
   },
 
   /**

@@ -12,6 +12,7 @@ import {
   type ReportStatus
 } from '@/api/curationReports'
 import CurationReports from '@/views/CurationReports.vue'
+import * as csvUtils from '@/utils/csv'
 
 const mockList = vi.mocked(curationReportsApi.list)
 const result = (status: ReportStatus): ReportList => ({
@@ -60,5 +61,22 @@ describe('CurationReports', () => {
     expect(w.text()).toContain('A dismissed report')
     expect(w.text()).not.toContain('A resolved report')
     expect(w.find('[data-state="error"]').exists()).toBe(false)
+  })
+
+  it('exports visible reports as CSV (#559)', async () => {
+    const dl = vi.spyOn(csvUtils, 'downloadFile').mockImplementation(() => {})
+    mockList.mockResolvedValueOnce(result('open'))
+    try {
+      const w = mount(CurationReports, { global: { stubs: { RouterLink: RouterLinkStub } } })
+      await flushPromises()
+      await w.get('button[aria-label="Export reports as CSV"]').trigger('click')
+      expect(dl).toHaveBeenCalledWith(
+        expect.stringContaining('PKD1,problem,A open report,Anonymous,,2026-10-01,open'),
+        expect.stringMatching(/^curation-reports-open-\d{4}-\d{2}-\d{2}\.csv$/),
+        'text/csv;charset=utf-8'
+      )
+    } finally {
+      dl.mockRestore()
+    }
   })
 })

@@ -10,8 +10,9 @@ import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
 import GeneTable from '@/components/GeneTable.vue'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-vi.mock('@/api/genes', () => ({ geneApi: { getGenes: vi.fn() } }))
+vi.mock('@/api/genes', () => ({ geneApi: { getGenes: vi.fn(), exportGenes: vi.fn() } }))
 import { geneApi } from '@/api/genes'
+import * as csvUtils from '@/utils/csv'
 
 vi.stubGlobal('logService', { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 vi.stubGlobal(
@@ -24,6 +25,7 @@ vi.stubGlobal(
 )
 
 const getGenes = vi.mocked(geneApi.getGenes)
+const exportGenes = vi.mocked(geneApi.exportGenes)
 
 const listResult = (items: Record<string, unknown>[] = []) =>
   ({
@@ -59,6 +61,7 @@ async function mountAt(path = '/genes') {
 describe('GeneTable', () => {
   beforeEach(() => {
     getGenes.mockReset()
+    exportGenes.mockReset()
     getGenes.mockResolvedValue(listResult())
   })
 
@@ -177,6 +180,43 @@ describe('GeneTable', () => {
   ])('%s requests renalNeoplasia=%s (#447)', async (path, expected) => {
     await mountAt(path)
     expect(getGenes).toHaveBeenLastCalledWith(expect.objectContaining({ renalNeoplasia: expected }))
+  })
+
+  it('exports all filtered genes as CSV and disables export when empty (#559)', async () => {
+    const dl = vi.spyOn(csvUtils, 'downloadFile').mockImplementation(() => {})
+    exportGenes.mockResolvedValue(new Blob(['approved_symbol\r\nPKD1']))
+    try {
+      await mountAt()
+      const btn = () => wrapper!.get('button[aria-label="Export genes"]')
+      expect(btn().attributes('disabled')).toBeDefined()
+
+      getGenes.mockResolvedValue(
+        listResult([{ id: 1, approved_symbol: 'PKD1', hgnc_id: 'HGNC:9008' }])
+      )
+      await mountAt('/genes?neoplasia=only')
+      expect(btn().attributes('disabled')).toBeUndefined()
+
+      btn().element.dispatchEvent(new MouseEvent('pointerdown', { button: 0, bubbles: true }))
+      await btn().trigger('click')
+      await flushPromises()
+      const csvItem = Array.from(document.querySelectorAll('[role="menuitem"]')).find(el =>
+        el.textContent?.includes('Export as CSV')
+      ) as HTMLElement
+      csvItem.click()
+      await flushPromises()
+
+      expect(exportGenes).toHaveBeenCalledWith(
+        expect.objectContaining({ renalNeoplasia: true }),
+        'csv'
+      )
+      expect(dl).toHaveBeenCalledWith(
+        expect.any(Blob),
+        expect.stringMatching(/^kidney-genetics-genes-\d{4}-\d{2}-\d{2}\.csv$/),
+        'text/csv;charset=utf-8'
+      )
+    } finally {
+      dl.mockRestore()
+    }
   })
 })
 

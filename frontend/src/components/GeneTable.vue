@@ -2,7 +2,17 @@
 import { ref, computed, onMounted, onUnmounted, watch, h } from 'vue'
 import type { ColumnDef, SortingState, PaginationState } from '@tanstack/vue-table'
 import { useTable } from '@tanstack/vue-table'
-import { Info, EyeOff, Search, FilterX, RefreshCw } from 'lucide-vue-next'
+import {
+  Download,
+  EyeOff,
+  FileJson,
+  FileSpreadsheet,
+  FilterX,
+  Info,
+  RefreshCw,
+  Search
+} from 'lucide-vue-next'
+import { toast } from 'vue-sonner'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import { geneApi, type GeneFilterMeta } from '../api/genes'
@@ -32,9 +42,16 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
+import { downloadFile, isoDate } from '@/utils/csv'
 
 // Route
 const route = useRoute()
@@ -43,6 +60,7 @@ const router = useRouter()
 // Data
 const genes = ref<Gene[]>([])
 const loading = ref(true) // true until the first response, so prerender/loading never claim "No genes"
+const exporting = ref(false)
 const loadError = ref<Error | null>(null)
 const totalItems = ref(0)
 const page = ref(1)
@@ -421,26 +439,43 @@ const updateUrl = () => {
 let activeRequest = ''
 let reloadQueued = false
 
+const currentFilterParams = () => ({
+  search: search.value,
+  minScore: evidenceScoreRange.value[0],
+  maxScore: evidenceScoreRange.value[1],
+  minCount: evidenceCountRange.value[0],
+  maxCount:
+    evidenceCountRange.value[1] < (filterMeta.value?.evidence_count?.max || 7)
+      ? evidenceCountRange.value[1]
+      : null,
+  source: selectedSources.value.length > 0 ? selectedSources.value[0] : null,
+  tiers: selectedTiers.value.length > 0 ? selectedTiers.value : null,
+  sortBy: sortBy.value?.[0]?.key || 'evidence_score',
+  sortDesc: sortBy.value?.[0]?.order === 'desc',
+  hideZeroScores: !showZeroScoreGenes.value,
+  renalNeoplasia: neoplasia.value === 'all' ? null : neoplasia.value === 'only'
+})
+
+const exportGenes = async (format: 'csv' | 'json'): Promise<void> => {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const blob = await geneApi.exportGenes(currentFilterParams(), format)
+    const mime = format === 'json' ? 'application/json' : 'text/csv;charset=utf-8'
+    downloadFile(blob, `kidney-genetics-genes-${isoDate()}.${format}`, mime)
+  } catch (error) {
+    window.logService.error('Error exporting genes:', error)
+    toast.error('Could not export genes.')
+  } finally {
+    exporting.value = false
+  }
+}
+
 const loadGenes = async (): Promise<void> => {
-  const sortByField = sortBy.value?.[0]?.key || 'evidence_score'
-  const sortDesc = sortBy.value?.[0]?.order === 'desc'
   const params = {
     page: page.value,
     perPage: itemsPerPage.value,
-    search: search.value,
-    minScore: evidenceScoreRange.value[0],
-    maxScore: evidenceScoreRange.value[1],
-    minCount: evidenceCountRange.value[0],
-    maxCount:
-      evidenceCountRange.value[1] < (filterMeta.value?.evidence_count?.max || 7)
-        ? evidenceCountRange.value[1]
-        : null,
-    source: selectedSources.value.length > 0 ? selectedSources.value[0] : null,
-    tiers: selectedTiers.value.length > 0 ? selectedTiers.value : null,
-    sortBy: sortByField,
-    sortDesc,
-    hideZeroScores: !showZeroScoreGenes.value,
-    renalNeoplasia: neoplasia.value === 'all' ? null : neoplasia.value === 'only'
+    ...currentFilterParams()
   }
   const requestKey = JSON.stringify(params)
   if (activeRequest) {
@@ -782,6 +817,30 @@ onUnmounted(() => {
             >
               <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loading }" />
             </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-9"
+                  :disabled="totalItems === 0 || loading || exporting"
+                  aria-label="Export genes"
+                >
+                  <Download class="h-4 w-4" aria-hidden="true" />
+                  <span class="hidden sm:inline">Export</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem @click="exportGenes('csv')">
+                  <FileSpreadsheet aria-hidden="true" />
+                  Export as CSV
+                </DropdownMenuItem>
+                <DropdownMenuItem @click="exportGenes('json')">
+                  <FileJson aria-hidden="true" />
+                  Export as JSON
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
