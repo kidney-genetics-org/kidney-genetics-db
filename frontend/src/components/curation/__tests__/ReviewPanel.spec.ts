@@ -12,6 +12,7 @@ import {
 } from '@/api/reviews'
 import ReviewPanel from '@/components/curation/ReviewPanel.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useReviewDraftsStore } from '@/stores/reviewDrafts'
 import type { User } from '@/types/auth'
 
 vi.mock('@/api/reviews', async importOriginal => ({
@@ -329,12 +330,106 @@ describe('ReviewPanel', () => {
       w.unmount()
     })
 
-    it('goes back to the submitted review on Cancel and drops the changes', async () => {
+    /** The dialog is teleported to the body; its focus handling uses timers */
+    const settle = async () => {
+      await flushPromises()
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    const dialog = () => document.querySelector('[role="alertdialog"]')
+    const choose = async (label: string) => {
+      const choice = [...dialog()!.querySelectorAll('button')].find(
+        b => b.textContent?.trim() === label
+      )!
+      choice.focus()
+      choice.click()
+      await settle()
+    }
+
+    it('focuses the notice that names the verdict in force, not a control', async () => {
+      const w = mountPanel(decided({ decision: 'release_minor_edits' }))
+      await button(w, 'Change my review')!.trigger('click')
+      await flushPromises()
+      const notice = w.get('[data-testid="revision-notice"]')
+      expect(document.activeElement).toBe(notice.element)
+      expect(notice.text()).toContain(
+        'You are changing your submitted review (Release after minor edits, 8/10). It stays in force until you submit again.'
+      )
+      w.unmount()
+    })
+
+    it('leaves a missing score out of the notice', async () => {
+      const w = mountPanel(decided({ score: null }))
+      await button(w, 'Change my review')!.trigger('click')
+      expect(w.get('[data-testid="revision-notice"]').text()).toContain(
+        'review (Do not release: discuss). It stays'
+      )
+      w.unmount()
+    })
+
+    it.each([
+      ['checks', { checks: { ...decided().existingReview.checks, lumping_splitting: true } }],
+      ['score', { score: 3 }],
+      ['comment', { comment: 'Changed my mind.' }],
+      ['nothing', {}]
+    ])('says on the summary whether a stored draft differs: %s', async (name, change) => {
+      const w = mountPanel(decided())
+      const { checks, score, comment } = decided().existingReview
+      useReviewDraftsStore().saveReviewDraft(42, {
+        checks,
+        score,
+        comment,
+        recordVersion: ASSOCIATION.updated_at,
+        ...change
+      })
+      await flushPromises()
+      const differs = name !== 'nothing'
+      expect(w.text().includes('You have an unsent change.')).toBe(differs)
+      expect(Boolean(button(w, 'Continue my change'))).toBe(differs)
+      expect(Boolean(button(w, 'Change my review'))).toBe(!differs)
+      w.unmount()
+    })
+
+    it('cancels at once when nothing differs', async () => {
+      const w = mountPanel(decided())
+      await button(w, 'Change my review')!.trigger('click')
+      await button(w, 'Cancel')!.trigger('click')
+      await settle()
+      expect(dialog()).toBeNull()
+      expect(document.activeElement).toBe(w.get('[data-testid="existing-review-summary"]').element)
+      w.unmount()
+    })
+
+    it('asks before Cancel drops edits, and keeps them on Keep editing', async () => {
       const w = mountPanel(decided())
       await button(w, 'Change my review')!.trigger('click')
       await w.get('#review-comment').setValue('Changed my mind.')
-      await button(w, 'Cancel')!.trigger('click')
-      expect(w.get('[data-testid="existing-review-summary"]').text()).toContain('Needs discussion.')
+      const cancel = button(w, 'Cancel')!
+      cancel.element.focus()
+      await cancel.trigger('click')
+      await settle()
+      expect(dialog()!.textContent).toContain('Discard your changes?')
+      expect(dialog()!.textContent).toContain('Your submitted review stays as it is.')
+
+      await choose('Keep editing')
+      expect(dialog()).toBeNull()
+      expect(w.get('#review-comment').element).toHaveProperty('value', 'Changed my mind.')
+      expect(document.activeElement).toBe(cancel.element)
+      w.unmount()
+    })
+
+    it('goes back to the submitted review on Discard changes and drops the changes', async () => {
+      const w = mountPanel(decided())
+      await button(w, 'Change my review')!.trigger('click')
+      await w.get('#review-comment').setValue('Changed my mind.')
+      const cancel = button(w, 'Cancel')!
+      cancel.element.focus()
+      await cancel.trigger('click')
+      await settle()
+      await choose('Discard changes')
+      expect(dialog()).toBeNull()
+      const summary = w.get('[data-testid="existing-review-summary"]')
+      expect(summary.text()).toContain('Needs discussion.')
+      expect(document.activeElement).toBe(summary.element)
       await button(w, 'Change my review')!.trigger('click')
       expect(w.get('#review-comment').element).toHaveProperty('value', 'Needs discussion.')
       expect(mockSubmit).not.toHaveBeenCalled()
@@ -349,6 +444,29 @@ describe('ReviewPanel', () => {
       )
       w.unmount()
     })
+  })
+
+  it('tells apart two associations with the same disease name in the picker', () => {
+    const w = mountPanel({
+      associations: [
+        ASSOCIATION,
+        {
+          ...ASSOCIATION,
+          id: 43,
+          relationship_type: 'susceptibility',
+          risk_allele: 'CFH-H3 haplotype',
+          evidence_strength: 'Likely association'
+        }
+      ]
+    })
+    const [mendelian, susceptibility] = w
+      .findAll('button')
+      .filter(b => b.text().includes(ASSOCIATION.disease_name))
+    expect(mendelian!.text()).toContain('Mendelian · Definitive')
+    expect(susceptibility!.text()).toContain(
+      'Susceptibility · CFH-H3 haplotype · Likely association'
+    )
+    w.unmount()
   })
 
   it('toggles the inline rubric box with agreement bands and link to the reviewer guide', async () => {

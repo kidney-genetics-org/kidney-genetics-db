@@ -275,7 +275,7 @@ async def test_batch_takes_10_genes_with_all_associations_and_blocks_second_pull
             hgnc_id=f"HGNC:9992{i:02d}",
             clinical_group="nephrolithiasis",
         )
-    _seed_ai_record(
+    _, risk = _seed_ai_record(
         db_session,
         symbol="P0BAT01",
         hgnc_id="HGNC:999201",
@@ -285,6 +285,9 @@ async def test_batch_takes_10_genes_with_all_associations_and_blocks_second_pull
         strength="Limited",
         moi="HP:0000007",
     )
+    risk.relationship_type = "susceptibility"
+    risk.evidence_strength = "Established association"
+    risk.risk_allele = "CFH-H3 haplotype"
     rev = _make_reviewer(db_session, "p0_batch_rev", ["nephrolithiasis"])
 
     pull = await async_client.post("/api/reviews/batches/pull", json={}, headers=_bearer(rev))
@@ -305,7 +308,10 @@ async def test_batch_takes_10_genes_with_all_associations_and_blocks_second_pull
     assert qbody["open_genes"] == 10
     assert qbody["can_pull_next"] is False
     bat01 = next(r for r in qbody["rows"] if r["gene_symbol"] == "P0BAT01")
-    assert len(bat01["associations"]) == 2
+    assert [(a["relationship_type"], a["risk_allele"]) for a in bat01["associations"]] == [
+        ("mendelian", None),
+        ("susceptibility", "CFH-H3 haplotype"),
+    ]
 
 
 @pytest.mark.integration

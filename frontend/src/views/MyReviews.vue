@@ -2,10 +2,12 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { BookOpen, CircleX, ClipboardCheck, TriangleAlert, X } from 'lucide-vue-next'
+import { associationKind } from '@/api/curation'
 import {
   CLINICAL_GROUP_LABELS,
   reviewsApi,
   type MyQueueResponse,
+  type QueueAssociationItem,
   type QueueGeneRow
 } from '@/api/reviews'
 import { useAuthStore } from '@/stores/auth'
@@ -13,6 +15,7 @@ import { useReviewsStore } from '@/stores/reviews'
 import { loadVideos, useVideos } from '@/composables/useVideos'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { Chip, DataState, OntologyTerm, PageHeader, PAGE_CONTAINER } from '@/components/shared'
+import { plural } from '@/components/evidence/evidenceMeta'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
 import {
   Breadcrumb,
@@ -81,7 +84,7 @@ const headerDescription = computed(() => {
   }
   const group = queue.value.clinical_group
   const groupLabel = (group && CLINICAL_GROUP_LABELS[group]) || group || ''
-  return `Batch ${queue.value.batch_number} · ${groupLabel} · ${queue.value.total_genes} genes`
+  return `Batch ${queue.value.batch_number} · ${groupLabel} · ${queue.value.total_genes} ${plural(queue.value.total_genes, 'gene')}`
 })
 
 const progressPct = computed(() => {
@@ -97,11 +100,9 @@ function groupLabel(key: string): string {
   return CLINICAL_GROUP_LABELS[key] ?? key
 }
 
-function formatScores(row: QueueGeneRow): string {
-  const scores = row.associations
-    .map(assoc => assoc.your_score)
-    .filter((score): score is number => typeof score === 'number')
-  return scores.join(' · ')
+/** One table line per association; a gene without any still gets its line */
+function tableLines(row: QueueGeneRow): (QueueAssociationItem | null)[] {
+  return row.associations.length ? row.associations : [null]
 }
 
 async function load() {
@@ -238,7 +239,8 @@ onMounted(() => {
       <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span>
           <strong class="font-semibold"
-            >{{ queue.done_genes }} of {{ queue.total_genes }} genes</strong
+            >{{ queue.done_genes }} of {{ queue.total_genes }}
+            {{ plural(queue.total_genes, 'gene') }}</strong
           >
           done in batch {{ queue.batch_number }}
         </span>
@@ -346,28 +348,24 @@ onMounted(() => {
               class="flex flex-wrap items-center gap-2"
             >
               <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
+              <span class="text-xs text-muted-foreground">{{ associationKind(assoc) }}</span>
               <Chip :classification="assoc.evidence_strength" />
+              <span class="text-xs text-muted-foreground tabular-nums">
+                Score:
+                <strong class="font-semibold text-foreground">{{ assoc.your_score ?? '–' }}</strong>
+              </span>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <Chip v-if="row.state === 'declined'" kind="neutral" label="Returned to pool" />
-              <template v-else>
-                <ReviewChip
-                  v-for="assoc in row.associations"
-                  :key="assoc.association_id"
-                  :record="assoc"
-                />
-              </template>
-            </div>
-            <span class="shrink-0 text-muted-foreground tabular-nums">
-              Score:
-              <strong v-if="formatScores(row)" class="font-semibold text-foreground">
-                {{ formatScores(row) }}
-              </strong>
-              <span v-else>–</span>
-            </span>
+          <div class="flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs">
+            <Chip v-if="row.state === 'declined'" kind="neutral" label="Returned to pool" />
+            <template v-else>
+              <ReviewChip
+                v-for="assoc in row.associations"
+                :key="assoc.association_id"
+                :record="assoc"
+              />
+            </template>
           </div>
         </Card>
       </div>
@@ -393,44 +391,50 @@ onMounted(() => {
               </TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            <TableRow v-for="row in queue?.rows" :key="row.assignment_id">
-              <TableCell class="px-4 py-3 align-top font-semibold whitespace-nowrap">
+          <!-- One table row per association keeps its disease, score and status on one line -->
+          <TableBody
+            v-for="row in queue?.rows"
+            :key="row.assignment_id"
+            class="border-b border-black/[0.04] transition-colors last:border-0 hover:bg-muted/50 dark:border-white/[0.06]"
+          >
+            <TableRow
+              v-for="(assoc, i) in tableLines(row)"
+              :key="assoc?.association_id ?? 'none'"
+              :class="['border-0 hover:bg-transparent', i > 0 && '[&>td]:pt-0']"
+            >
+              <TableCell
+                v-if="i === 0"
+                :rowspan="tableLines(row).length"
+                class="px-4 py-3 align-top font-semibold whitespace-nowrap"
+              >
                 <RouterLink :to="`/curation/associations/${row.gene_symbol}`" :class="LINK">
                   {{ row.gene_symbol }}
                 </RouterLink>
               </TableCell>
               <TableCell class="px-4 py-3 align-top whitespace-normal">
-                <div class="space-y-1.5">
-                  <div
-                    v-for="assoc in row.associations"
-                    :key="assoc.association_id"
-                    class="flex flex-wrap items-center gap-2"
-                  >
-                    <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
-                    <Chip :classification="assoc.evidence_strength" />
-                  </div>
+                <div v-if="assoc" class="flex flex-wrap items-center gap-2">
+                  <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
+                  <span class="text-xs text-muted-foreground">{{ associationKind(assoc) }}</span>
+                  <Chip :classification="assoc.evidence_strength" />
                 </div>
               </TableCell>
               <TableCell class="px-4 py-3 text-right align-top tabular-nums whitespace-nowrap">
-                <span v-if="formatScores(row)" class="font-semibold">
-                  {{ formatScores(row) }}
+                <span v-if="typeof assoc?.your_score === 'number'" class="font-semibold">
+                  {{ assoc.your_score }}
                 </span>
                 <span v-else class="text-muted-foreground">–</span>
               </TableCell>
               <TableCell class="px-4 py-3 align-top">
-                <div class="flex flex-col gap-1.5">
-                  <Chip v-if="row.state === 'declined'" kind="neutral" label="Returned to pool" />
-                  <template v-else>
-                    <ReviewChip
-                      v-for="assoc in row.associations"
-                      :key="assoc.association_id"
-                      :record="assoc"
-                    />
-                  </template>
-                </div>
+                <template v-if="row.state === 'declined'">
+                  <Chip v-if="i === 0" kind="neutral" label="Returned to pool" />
+                </template>
+                <ReviewChip v-else-if="assoc" :record="assoc" />
               </TableCell>
-              <TableCell class="px-4 py-3 text-right align-top whitespace-nowrap">
+              <TableCell
+                v-if="i === 0"
+                :rowspan="tableLines(row).length"
+                class="px-4 py-3 text-right align-top whitespace-nowrap"
+              >
                 <Button
                   v-if="row.state === 'assigned' && row.assignment_id === firstAssignedId"
                   size="sm"
@@ -485,12 +489,16 @@ onMounted(() => {
                 class="flex flex-wrap items-center gap-2"
               >
                 <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
+                <span class="text-xs text-muted-foreground">{{ associationKind(assoc) }}</span>
                 <ReviewChip :record="assoc" />
                 <span v-if="typeof assoc.your_score === 'number'" class="tabular-nums">
                   Your score: <strong class="font-semibold">{{ assoc.your_score }}</strong>
                 </span>
               </li>
             </ul>
+            <RouterLink :to="`/curation/associations/${row.gene_symbol}`" :class="LINK">
+              Open
+            </RouterLink>
           </li>
         </ul>
       </Card>

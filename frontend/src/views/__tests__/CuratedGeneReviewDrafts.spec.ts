@@ -112,7 +112,7 @@ function deferred<T>() {
 }
 
 /** Each mount has its own Pinia, as after a page reload */
-async function mountGene(userId = 9) {
+async function mountGene(userId = 9, hash = '', attachTo?: Element) {
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   auth.accessToken = 'token'
@@ -121,10 +121,11 @@ async function mountGene(userId = 9) {
     history: createMemoryHistory(),
     routes: [{ path: '/:rest(.*)', component: { render: () => null } }]
   })
+  await router.push(`/curation/associations/PKD1${hash}`)
   const symbol = ref('PKD1')
   const w = mount(
     { render: () => h(TooltipProvider, () => h(CuratedGene, { symbol: symbol.value })) },
-    { global: { plugins: [router, pinia, createHead()] } }
+    { attachTo, global: { plugins: [router, pinia, createHead()] } }
   )
   await flushPromises()
   const button = (text: string) => w.findAll('aside button').find(b => b.text().includes(text))!
@@ -167,8 +168,10 @@ describe('CuratedGene review drafts', () => {
     await button('Release').trigger('click')
     await flushPromises()
 
-    // Before the refresh answers: the decision shows, and the page is not a skeleton again
+    // Before the refresh answers: the next one is open with its draft, not a skeleton again
     expect(w.find('[data-state="loading"]').exists()).toBe(false)
+    expect(comment()).toBe('Draft for 2')
+    await button('Disease 1').trigger('click')
     expect(w.get('[data-testid="existing-review-summary"]').text()).toContain('Released')
 
     refresh.resolve(
@@ -478,5 +481,202 @@ describe('CuratedGene review drafts', () => {
     expect(w.text()).toContain('UMOD synopsis')
     expect(w.text()).not.toContain('PKD2 synopsis')
     expect(w.find('aside[aria-label="Your review"]').exists()).toBe(false)
+  })
+})
+
+describe('CuratedGene association shown for review', () => {
+  const scroll = vi.fn()
+  const scrolledTo = () => scroll.mock.contexts.map(el => (el as Element).id)
+  const done = { review_state: null, human_reviewed_at: '2026-10-02T00:00:00Z' }
+  const reviewed = (...ids: number[]): GeneReviewContext => ({
+    ...CONTEXT,
+    reviews_by_association: Object.fromEntries(ids.map(id => [id, submitted(id, 'release')]))
+  })
+  const shown = (w: Awaited<ReturnType<typeof mountGene>>['w']) =>
+    w.get('aside button[aria-current="true"]').text()
+  /** Mounted in the document, so that the page finds the card to scroll to */
+  const mountAttached = (hash = '') => mountGene(9, hash, document.body)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.sessionStorage.clear()
+    document.body.innerHTML = ''
+    Element.prototype.scrollIntoView = scroll
+    mockList.mockResolvedValue(list(association(1), association(2), association(3)))
+    vi.mocked(geneApi.getGene).mockResolvedValue({ evidence_score: 87.3 } as never)
+    mockContext.mockResolvedValue(CONTEXT)
+    vi.mocked(reviewsApi.getOpenCount).mockResolvedValue(1)
+    vi.mocked(reviewsApi.listComments).mockResolvedValue([])
+  })
+
+  /** Submits "Release" for the shown association; the refresh returns `after` */
+  async function release(
+    { button, score }: Awaited<ReturnType<typeof mountGene>>,
+    res: SubmittedReviewResponse,
+    after: Association[]
+  ) {
+    await score(9).trigger('click')
+    mockSubmit.mockResolvedValueOnce(res)
+    mockList.mockResolvedValue(list(...after))
+    await button('Release').trigger('click')
+    await flushPromises()
+  }
+
+  it('goes to the next open association after a first review, and scrolls to it', async () => {
+    const page = await mountAttached()
+    expect(scrolledTo()).toEqual([]) // the first card is at the top already
+    await release(page, submitted(1, 'release'), [
+      association(1, done),
+      association(2),
+      association(3)
+    ])
+    expect(shown(page.w)).toContain('Disease 2')
+    expect(scrolledTo()).toEqual(['gda-2'])
+    expect(toast.success).toHaveBeenCalledWith('Record released as human-reviewed.', {
+      description: 'Next: Disease 2'
+    })
+    page.w.unmount()
+  })
+
+  it('names the kind of the next association when two share the disease', async () => {
+    const twin = association(2, {
+      disease_name: 'Disease 1',
+      relationship_type: 'susceptibility',
+      evidence_strength: 'Likely association',
+      risk_allele: 'Y402H'
+    } as Partial<Association>)
+    mockList.mockResolvedValue(list(association(1), twin))
+    const page = await mountAttached()
+    await release(page, submitted(1, 'release'), [association(1, done), twin])
+    expect(toast.success).toHaveBeenCalledWith('Record released as human-reviewed.', {
+      description: 'Next: Disease 1 (Susceptibility · Y402H)'
+    })
+    page.w.unmount()
+  })
+
+  it('stays on a changed review and says that it was changed', async () => {
+    mockList.mockResolvedValue(list(association(1), association(2, done), association(3)))
+    mockContext.mockResolvedValue(reviewed(2))
+    const page = await mountAttached()
+    await page.button('Disease 2').trigger('click')
+    await page.button('Change my review').trigger('click')
+    await page.w.get('#review-comment').setValue('Fix the MOI')
+    scroll.mockClear()
+    mockSubmit.mockResolvedValueOnce(submitted(2, 'release_minor_edits'))
+    await page.button('minor edits').trigger('click')
+    await flushPromises()
+    expect(mockSubmit).toHaveBeenCalledTimes(1)
+    expect(shown(page.w)).toContain('Disease 2')
+    expect(scrolledTo()).toEqual([])
+    expect(toast.success).toHaveBeenCalledWith('Review changed: minor edits requested.', {
+      description: undefined
+    })
+    page.w.unmount()
+  })
+
+  it('does not call a new review of a record that is in review again a change', async () => {
+    mockContext.mockResolvedValue(reviewed(1))
+    const page = await mountAttached()
+    await release(page, submitted(1, 'release'), [
+      association(1, done),
+      association(2),
+      association(3)
+    ])
+    expect(toast.success).toHaveBeenCalledWith('Record released as human-reviewed.', {
+      description: 'Next: Disease 2'
+    })
+    page.w.unmount()
+  })
+
+  it.each([
+    ['nothing is left', { assignment_state: 'completed' as const }, done],
+    ['the gene is no longer assigned', { assignment_state: 'declined' as const }, {}]
+  ])('stays on the submitted review when %s', async (_, res, other) => {
+    // Disease 1 is not the reviewer's: the old fallback jumped back to it
+    const first = association(1, { review_state: null })
+    mockList.mockResolvedValue(list(first, association(2), association(3, other)))
+    const page = await mountAttached()
+    expect(shown(page.w)).toContain('Disease 2')
+    scroll.mockClear()
+    mockContext.mockResolvedValue({ ...reviewed(2), ...res })
+    await release(page, { ...submitted(2, 'release'), ...res }, [
+      first,
+      association(2, done),
+      association(3, other)
+    ])
+    expect(shown(page.w)).toContain('Disease 2')
+    expect(page.w.find('[data-testid="existing-review-summary"]').exists()).toBe(true)
+    expect(scrolledTo()).toEqual([])
+    page.w.unmount()
+  })
+
+  it('leaves the reviewer on the association they opened while the request ran', async () => {
+    const page = await mountAttached()
+    await page.score(9).trigger('click')
+    const answer = deferred<SubmittedReviewResponse>()
+    mockSubmit.mockReturnValueOnce(answer.promise)
+    await page.button('Release').trigger('click')
+    await page.button('Disease 3').trigger('click')
+    scroll.mockClear()
+    answer.resolve(submitted(1, 'release'))
+    await flushPromises()
+    expect(shown(page.w)).toContain('Disease 3')
+    expect(scrolledTo()).toEqual([])
+    expect(toast.success).toHaveBeenCalledWith('Record released as human-reviewed.', {
+      description: undefined
+    })
+    page.w.unmount()
+  })
+
+  it('leaves the reviewer on the gene they opened while the request ran', async () => {
+    const page = await mountAttached()
+    await page.score(9).trigger('click')
+    const answer = deferred<SubmittedReviewResponse>()
+    mockSubmit.mockReturnValueOnce(answer.promise)
+    await page.button('Release').trigger('click')
+    mockList.mockResolvedValue(list(association(7), association(8)))
+    page.symbol.value = 'PKD2'
+    await flushPromises()
+    answer.resolve(submitted(1, 'release'))
+    await flushPromises()
+    expect(shown(page.w)).toContain('Disease 7')
+    expect(scrolledTo()).toEqual([])
+    page.w.unmount()
+  })
+
+  it('opens the first association in review and scrolls to its card', async () => {
+    mockList.mockResolvedValue(list(association(1, done), association(2), association(3)))
+    const { w } = await mountAttached()
+    expect(shown(w)).toContain('Disease 2')
+    expect(scrolledTo()).toEqual(['gda-2'])
+    w.unmount()
+  })
+
+  it('opens the first card of a finished gene', async () => {
+    // Disease 2 has minor edits requested: AI-approved, not human-reviewed, not in review
+    mockList.mockResolvedValue(
+      list(association(1, done), association(2, { review_state: null }), association(3, done))
+    )
+    mockContext.mockResolvedValue({ ...reviewed(1, 2, 3), assignment_state: 'completed' })
+    const { w } = await mountAttached()
+    expect(shown(w)).toContain('Disease 1')
+    expect(scrolledTo()).toEqual([])
+    w.unmount()
+  })
+
+  it('opens the association that the URL hash names', async () => {
+    const { w } = await mountAttached('#gda-3')
+    expect(shown(w)).toContain('Disease 3')
+    expect(scrolledTo()).toEqual(['gda-3'])
+    w.unmount()
+  })
+
+  it('does not scroll for someone who is not reviewing', async () => {
+    mockList.mockResolvedValue(list(association(1, done), association(2)))
+    mockContext.mockResolvedValue({ ...CONTEXT, assigned: false, assignment_id: null })
+    const { w } = await mountAttached()
+    expect(w.find('aside[aria-label="Your review"]').exists()).toBe(false)
+    expect(scrolledTo()).toEqual([])
+    w.unmount()
   })
 })

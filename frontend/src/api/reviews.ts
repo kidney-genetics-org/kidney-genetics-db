@@ -3,7 +3,7 @@
  */
 
 import apiClient from './client'
-import type { EvidenceStrength } from './curation'
+import type { EvidenceStrength, RelationshipType } from './curation'
 
 export type ReviewState = 'in_review' | 'changes_requested' | 'under_discussion'
 export type ReviewDecision =
@@ -104,6 +104,8 @@ export interface QueueAssociationItem {
   association_id: number
   disease_id: string
   disease_name: string
+  relationship_type: RelationshipType
+  risk_allele?: string | null
   evidence_strength: EvidenceStrength | string
   approval_kind?: 'human' | 'ai' | null
   approval_model?: string | null

@@ -261,6 +261,8 @@ class QueueAssociationItem(BaseModel):
     association_id: int
     disease_id: str
     disease_name: str
+    relationship_type: Literal["mendelian", "susceptibility"]
+    risk_allele: str | None = None
     evidence_strength: str
     approval_kind: Literal["human", "ai"] | None = None
     approval_model: str | None = None

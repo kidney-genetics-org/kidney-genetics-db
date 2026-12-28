@@ -302,7 +302,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import {
   BookOpen,
   Check,
@@ -314,6 +314,7 @@ import {
 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import {
+  associationKind,
   curationApi,
   RELATIONSHIP_TYPES,
   strengthsFor,
@@ -353,6 +354,7 @@ import { getPublicBreadcrumbsWithParents } from '@/utils/publicBreadcrumbs'
 
 const props = defineProps<{ symbol: string }>()
 
+const route = useRoute()
 const authStore = useAuthStore()
 const reviewsStore = useReviewsStore()
 const draftsStore = useReviewDraftsStore()
@@ -399,20 +401,16 @@ const sortedRecords = computed(() =>
   )
 )
 
+const isOpen = (r: Association) =>
+  r.approval_kind === 'ai' && !r.human_reviewed_at && r.review_state === 'in_review'
+
 const activeAssociation = computed<Association | null>(() => {
   if (!sortedRecords.value.length) return null
   if (selectedAssociationId.value !== null) {
     const selected = sortedRecords.value.find(r => r.id === selectedAssociationId.value)
     if (selected) return selected
   }
-  return (
-    sortedRecords.value.find(
-      r => r.approval_kind === 'ai' && !r.human_reviewed_at && r.review_state === 'in_review'
-    ) ??
-    sortedRecords.value.find(r => r.approval_kind === 'ai' && !r.human_reviewed_at) ??
-    sortedRecords.value[0] ??
-    null
-  )
+  return sortedRecords.value.find(isOpen) ?? sortedRecords.value[0] ?? null
 })
 
 const hasActiveEvidenceData = computed(() => {
@@ -450,15 +448,29 @@ const commentsAssociationLabel = computed(() => {
   return `${assoc.disease_name} (${assoc.disease_id})`
 })
 
-function selectAssociation(associationId: number): void {
+/** Scrolls to the association's card, or to the element a URL hash names */
+function selectAssociation(associationId: number, hash = ''): void {
   selectedAssociationId.value = associationId
   selectedAnchor.value = null
   void nextTick(() => {
-    document
-      .getElementById(`gda-${associationId}`)
-      ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    const target = document.getElementById(hash) ?? document.getElementById(`gda-${associationId}`)
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    target?.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
   })
 }
+
+// First load in review mode: the page must show the association that the panel scores
+watch(
+  () => isReviewMode.value && !pageLoading.value,
+  ready => {
+    if (!ready || selectedAssociationId.value !== null || !activeAssociation.value) return
+    const hash = route.hash.slice(1)
+    const linked = sortedRecords.value.find(r => hash.endsWith(`-${r.id}`))
+    const { id } = linked ?? activeAssociation.value
+    if (hash || id !== sortedRecords.value[0]?.id) selectAssociation(id, hash)
+    else selectedAssociationId.value = id
+  }
+)
 
 function handleAnchorComment(associationId: number, path: string): void {
   selectedAssociationId.value = associationId
@@ -524,6 +536,11 @@ const DECISION_TOASTS: Record<SubmittedReviewResponse['decision'], string> = {
   release_minor_edits: 'Review saved: minor edits requested.',
   do_not_release: 'Record marked as under expert discussion.',
   outside_expertise: 'Marked as outside your expertise.'
+}
+const CHANGED_TOASTS: Partial<typeof DECISION_TOASTS> = {
+  release: 'Review changed: record released as human-reviewed.',
+  release_minor_edits: 'Review changed: minor edits requested.',
+  do_not_release: 'Review changed: record marked as under expert discussion.'
 }
 
 /** Associations a refresh no longer returned, while the reviewer was working on them */
@@ -619,7 +636,12 @@ const reloadRecord = async () => {
 }
 
 const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
-  toast.success(DECISION_TOASTS[res.decision] ?? 'Review submitted.')
+  // False when the reviewer opened another association meanwhile: leave them there
+  const stillShown = activeAssociation.value?.id === res.association_id
+  // An earlier review of a record that is in review again does not make this one a change
+  const changed =
+    Boolean(reviewContext.value?.reviews_by_association[res.association_id]) &&
+    !records.value.some(r => r.id === res.association_id && isOpen(r))
   // Show the decision at once; the refresh below brings the rest (e.g. the public credit)
   const { association_updated_at: updated_at, review_state, human_reviewed_at } = res
   records.value = records.value.map(r =>
@@ -635,6 +657,21 @@ const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
       }
     }
   }
+  const next =
+    stillShown && !changed && res.assignment_state === 'assigned'
+      ? sortedRecords.value.find(isOpen)
+      : undefined
+  if (next) selectAssociation(next.id)
+  else if (stillShown) selectedAssociationId.value = res.association_id
+  const sameDisease = records.value.filter(r => r.disease_name === next?.disease_name).length > 1
+  toast.success(
+    (changed && CHANGED_TOASTS[res.decision]) ||
+      (DECISION_TOASTS[res.decision] ?? 'Review submitted.'),
+    {
+      description:
+        next && `Next: ${next.disease_name}${sameDisease ? ` (${associationKind(next)})` : ''}`
+    }
+  )
   await Promise.all([load(), reviewsStore.refreshOpenCount()])
 }
 
