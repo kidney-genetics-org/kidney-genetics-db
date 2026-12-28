@@ -359,6 +359,16 @@ def build_app(settings: Settings | None = None) -> FastMCP:
             }
         )
 
+    @mcp.custom_route("/.well-known/genefoundry.json", methods=["GET"])
+    async def genefoundry_ownership(request: Request) -> Response:  # noqa: ARG001
+        return JSONResponse(
+            {
+                "namespace": "kgdb",
+                "github_login": "berntpopp",
+                "probe_consent": True,
+            }
+        )
+
     return mcp
 
 

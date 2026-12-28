@@ -1,0 +1,34 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "org.kidney-genetics/kgdb-mcp",
+  "description": "Read-only access to curated kidney-disease gene evidence, scores, annotations, and provenance from the Kidney-Genetics Database (research use only).",
+  "repository": {
+    "url": "https://github.com/kidney-genetics-org/kidney-genetics-db",
+    "source": "github",
+    "subfolder": "mcp"
+  },
+  "version": "1.0.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.kidney-genetics.org/mcp"
+    }
+  ],
+  "data_egress": {
+    "retention": "none",
+    "subprocessors": [],
+    "tools_sending_free_text": [
+      "resolve_gene",
+      "search_genes"
+    ]
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "genefoundry": {
+        "namespace": "kgdb",
+        "github_login": "berntpopp",
+        "probe_consent": true
+      }
+    }
+  }
+}

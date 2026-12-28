@@ -218,6 +218,13 @@ def test_http_paths_and_health(settings: Settings) -> None:
         health = http.get("/health").json()
         assert health["version"] == __version__
         assert health["transport"] == "streamable-http"
+        proof = http.get("/.well-known/genefoundry.json")
+        assert proof.status_code == 200
+        assert proof.json() == {
+            "namespace": "kgdb",
+            "github_login": "berntpopp",
+            "probe_consent": True,
+        }
         for path in ("/mcp", "/"):  # GTS path, and the bare origin kept for clients
             r = http.post(path, json=init, headers=headers, follow_redirects=False)
             assert r.status_code == 200, path
