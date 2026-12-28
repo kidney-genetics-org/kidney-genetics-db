@@ -11,6 +11,6 @@ import { STATUS_TONE_CLASSES } from '@/utils/status'
     :icon="Ribbon"
     label="Renal neoplasia"
     :class="STATUS_TONE_CLASSES.warning"
-    tooltip="HPO places this gene in the renal neoplasia clinical group (tumour predisposition). Its ClinGen/GenCC assertions still count toward the score."
+    tooltip="Assigned strictly from HPO Renal neoplasm (HP:0009726) annotations; genes without renal-neoplasm HPO terms are not flagged. ClinGen/GenCC assertions still count toward the score."
   />
 </template>
