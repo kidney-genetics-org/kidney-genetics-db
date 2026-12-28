@@ -278,6 +278,79 @@ describe('ReviewPanel', () => {
     w.unmount()
   })
 
+  describe('changing a submitted review', () => {
+    const decided = (review: Record<string, unknown> = {}) => ({
+      association: { ...ASSOCIATION, review_state: 'under_discussion' },
+      assignmentState: 'completed',
+      existingReview: {
+        id: 100,
+        association_id: 42,
+        checks: {
+          entity: true,
+          lumping_splitting: false,
+          evidence: true,
+          classification: true,
+          kidney_phenotype: true,
+          summary: true
+        },
+        score: 8,
+        decision: 'do_not_release',
+        comment: 'Needs discussion.',
+        created_at: '2026-12-03T19:00:00Z',
+        revision_blocked: null,
+        ...review
+      }
+    })
+    const button = (w: ReturnType<typeof mountPanel>, label: string) =>
+      w.findAll('button').find(b => b.text() === label)
+
+    it('opens the form with the earlier input and submits it for the loaded version', async () => {
+      const w = mountPanel(decided())
+      await button(w, 'Change my review')!.trigger('click')
+
+      expect(w.find('[data-testid="existing-review-summary"]').exists()).toBe(false)
+      expect(w.findAll('input:checked')).toHaveLength(5)
+      expect(w.get('[role="radio"][aria-checked="true"]').text()).toBe('8')
+      expect(w.get('#review-comment').element).toHaveProperty('value', 'Needs discussion.')
+      expect(button(w, 'Outside my expertise')).toBeUndefined()
+
+      mockSubmit.mockResolvedValueOnce({} as Awaited<ReturnType<typeof mockSubmit>>)
+      await button(w, 'Release')!.trigger('click')
+      await flushPromises()
+      expect(mockSubmit).toHaveBeenCalledWith(
+        42,
+        expect.objectContaining({
+          expected_updated_at: ASSOCIATION.updated_at,
+          decision: 'release',
+          score: 8
+        })
+      )
+      expect(w.find('[data-testid="existing-review-summary"]').exists()).toBe(true)
+      w.unmount()
+    })
+
+    it('goes back to the submitted review on Cancel and drops the changes', async () => {
+      const w = mountPanel(decided())
+      await button(w, 'Change my review')!.trigger('click')
+      await w.get('#review-comment').setValue('Changed my mind.')
+      await button(w, 'Cancel')!.trigger('click')
+      expect(w.get('[data-testid="existing-review-summary"]').text()).toContain('Needs discussion.')
+      await button(w, 'Change my review')!.trigger('click')
+      expect(w.get('#review-comment').element).toHaveProperty('value', 'Needs discussion.')
+      expect(mockSubmit).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
+    it('says why a review can no longer be changed', () => {
+      const w = mountPanel(decided({ revision_blocked: 'a curator has confirmed this record' }))
+      expect(button(w, 'Change my review')).toBeUndefined()
+      expect(w.get('[data-testid="revision-blocked"]').text()).toContain(
+        'can no longer be changed: a curator has confirmed this record.'
+      )
+      w.unmount()
+    })
+  })
+
   it('toggles the inline rubric box with agreement bands and link to the reviewer guide', async () => {
     const w = mountPanel()
     const toggle = w.findAll('button').find(b => b.text().includes('Rubric'))!

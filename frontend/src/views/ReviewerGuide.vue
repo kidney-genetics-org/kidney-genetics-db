@@ -86,6 +86,19 @@
             Each gene–disease association receives one single-reviewer decision. Release is
             immediate at score 7 or higher; every other decision requires a written comment.
           </p>
+          <p data-testid="guide-revision" class="text-sm text-muted-foreground">
+            <strong class="font-medium text-foreground">You can change a submitted review.</strong>
+            Open the gene from
+            <RouterLink to="/reviews" class="text-primary underline-offset-4 hover:underline"
+              >My reviews</RouterLink
+            >
+            (genes from other batches are under “Earlier reviews”), select “Change my review”, and
+            submit again. The new decision replaces the old one at once: changing a release to
+            another decision removes the human-reviewed status and your public credit. Earlier
+            versions stay on file. You can no longer change a review once a curator has confirmed
+            the record, its content has changed, or the gene is with another reviewer. “Outside my
+            expertise” is only available before you submit.
+          </p>
           <div class="space-y-3 md:hidden" data-testid="decision-cards">
             <Card
               v-for="row in decisionRows"

@@ -455,6 +455,47 @@ onMounted(() => {
       </Card>
     </DataState>
 
+    <section
+      v-if="!loading && !error && queue?.earlier_rows.length"
+      data-testid="earlier-reviews"
+      aria-labelledby="earlier-reviews-heading"
+      class="mt-6 space-y-2"
+    >
+      <h2 id="earlier-reviews-heading" class="text-lg font-semibold">Earlier reviews</h2>
+      <p class="text-sm text-muted-foreground">
+        Genes you reviewed in other batches. Open one to read or change your review.
+      </p>
+      <Card class="gap-0 py-0">
+        <ul class="divide-y divide-border">
+          <li
+            v-for="row in queue.earlier_rows"
+            :key="row.assignment_id"
+            class="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3 text-sm"
+          >
+            <RouterLink
+              :to="`/curation/associations/${row.gene_symbol}`"
+              :class="`${LINK} w-24 font-semibold`"
+            >
+              {{ row.gene_symbol }}
+            </RouterLink>
+            <ul class="min-w-0 flex-1 space-y-1.5">
+              <li
+                v-for="assoc in row.associations"
+                :key="assoc.association_id"
+                class="flex flex-wrap items-center gap-2"
+              >
+                <OntologyTerm :id="assoc.disease_id" :name="assoc.disease_name" />
+                <ReviewChip :record="assoc" />
+                <span v-if="typeof assoc.your_score === 'number'" class="tabular-nums">
+                  Your score: <strong class="font-semibold">{{ assoc.your_score }}</strong>
+                </span>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </Card>
+    </section>
+
     <p data-testid="credit-consent-footer" class="mt-4 text-sm text-muted-foreground">
       Not your field? Use “Outside my expertise” on the record; the gene goes back to the pool. Your
       scores and comments stay internal. Public attribution (name and ORCID) appears on released

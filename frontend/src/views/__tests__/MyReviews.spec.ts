@@ -80,6 +80,7 @@ const SAMPLE_QUEUE: MyQueueResponse = {
   open_genes: 7,
   can_pull_next: false,
   available_groups: ['cyst_cilio'],
+  earlier_rows: [],
   rows: [
     {
       assignment_id: 11,
@@ -223,6 +224,25 @@ describe('MyReviews view', () => {
     localStorage.removeItem('kgdb-reviews-onboarding-dismissed')
     resetVideos()
     mockedReviewsApi.getOpenCount.mockResolvedValue(7)
+  })
+
+  it('lists reviews from other batches, also without a current batch', async () => {
+    mockedReviewsApi.getMyQueue.mockResolvedValue({
+      ...SAMPLE_QUEUE,
+      batch_number: null,
+      rows: [],
+      earlier_rows: [SAMPLE_QUEUE.rows[0]!]
+    })
+    const { wrapper: w } = await mountView(MyReviews)
+    const earlier = w.get('[data-testid="earlier-reviews"]')
+    expect(earlier.find('a[href="/curation/associations/DNAJB11"]').exists()).toBe(true)
+    expect(earlier.text()).toContain('Your score: 9')
+  })
+
+  it('has no earlier reviews section without any', async () => {
+    mockedReviewsApi.getMyQueue.mockResolvedValue(SAMPLE_QUEUE)
+    const { wrapper: w } = await mountView(MyReviews)
+    expect(w.find('[data-testid="earlier-reviews"]').exists()).toBe(false)
   })
 
   it('renders queue header, progress bar, ontology terms, AI chips, scores, and row actions', async () => {
@@ -424,6 +444,7 @@ describe('MyReviews view', () => {
       open_genes: 0,
       can_pull_next: true,
       available_groups: ['cyst_cilio'],
+      earlier_rows: [],
       rows: []
     })
     mockedReviewsApi.pullNextBatch.mockRejectedValueOnce({

@@ -2,7 +2,14 @@
 /** Sticky review panel for an assigned domain expert on CuratedGene (Phase 0). */
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ArrowRight, CircleCheck, ExternalLink, HelpCircle, MessageSquare } from 'lucide-vue-next'
+import {
+  ArrowRight,
+  CircleCheck,
+  ExternalLink,
+  HelpCircle,
+  MessageSquare,
+  Pencil
+} from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { isPublicUrl, type Association } from '@/api/curation'
 import {
@@ -136,7 +143,7 @@ function reload(): void {
   emit('reload')
 }
 
-const showExistingSummary = computed(() =>
+const isDecided = computed(() =>
   Boolean(
     props.existingReview &&
     (props.association.human_reviewed_at ||
@@ -145,10 +152,44 @@ const showExistingSummary = computed(() =>
   )
 )
 
-const isClosedWithoutReview = computed(
+const canRevise = computed(
   () =>
-    !showExistingSummary.value &&
-    Boolean(props.assignmentState && props.assignmentState !== 'assigned')
+    isDecided.value &&
+    props.existingReview?.decision !== 'outside_expertise' &&
+    !props.existingReview?.revision_blocked
+)
+/** Association whose submitted review is open for changes */
+const revisingId = ref<number | null>(null)
+const isRevising = computed(() => canRevise.value && revisingId.value === props.association.id)
+
+function startRevision(): void {
+  const { id, updated_at: recordVersion } = props.association
+  const review = props.existingReview
+  if (!review) return
+  // An unsent change from earlier goes on where it was left
+  if (!draftsStore.reviewDraft(id)) {
+    draftsStore.saveReviewDraft(id, {
+      checks: { ...review.checks },
+      score: review.score,
+      comment: review.comment ?? '',
+      recordVersion
+    })
+  }
+  revisingId.value = id
+  void nextTick(() => checkAllRef.value?.focus())
+}
+
+function cancelRevision(): void {
+  draftsStore.saveReviewDraft(props.association.id, null)
+  delete failures.value[props.association.id]
+  revisingId.value = null
+  void nextTick(() => closedRef.value?.focus())
+}
+
+const showExistingSummary = computed(() => isDecided.value && !isRevising.value)
+
+const isClosedWithoutReview = computed(
+  () => !isDecided.value && Boolean(props.assignmentState && props.assignmentState !== 'assigned')
 )
 
 const isClosed = computed(() => showExistingSummary.value || isClosedWithoutReview.value)
@@ -256,6 +297,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
       time_spent_seconds: timeSpentSeconds
     })
     draftsStore.saveReviewDraft(associationId, null)
+    if (revisingId.value === associationId) revisingId.value = null
     if (unmounted) {
       // The page that would confirm it and refresh the open count is gone
       toast.success(`Your review of ${disease} was submitted.`)
@@ -390,6 +432,29 @@ async function submit(decision: ReviewDecision): Promise<void> {
       <p class="text-xs text-muted-foreground tabular-nums">
         Submitted {{ existingReview.created_at.slice(0, 10) }}
       </p>
+      <Button
+        v-if="canRevise"
+        type="button"
+        variant="outline"
+        size="sm"
+        class="mt-1 w-full"
+        @click="startRevision"
+      >
+        <Pencil class="size-4" aria-hidden="true" />
+        Change my review
+      </Button>
+      <template v-else-if="existingReview.revision_blocked">
+        <p data-testid="revision-blocked" class="text-xs text-muted-foreground">
+          This review can no longer be changed: {{ existingReview.revision_blocked }}.
+        </p>
+        <!-- Blocked while the reviewer was changing it: let them copy the text -->
+        <div v-if="comment" data-testid="unsent-comment" class="space-y-1">
+          <p class="font-medium text-foreground">Your unsent comment</p>
+          <p class="whitespace-pre-line [overflow-wrap:anywhere] text-muted-foreground">
+            {{ comment }}
+          </p>
+        </div>
+      </template>
       <Button v-if="nextGeneSymbol" as-child size="sm" class="mt-1 w-full">
         <RouterLink :to="`/curation/associations/${nextGeneSymbol}`">
           Next gene in batch ({{ nextGeneSymbol }})
@@ -422,6 +487,22 @@ async function submit(decision: ReviewDecision): Promise<void> {
     </div>
 
     <template v-else>
+      <div
+        v-if="isRevising"
+        data-testid="revision-notice"
+        class="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs"
+      >
+        <p>You are changing your submitted review. It stays in force until you submit again.</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="locked"
+          @click="cancelRevision"
+        >
+          Cancel
+        </Button>
+      </div>
       <fieldset class="m-0 space-y-1.5 border-0 p-0">
         <legend class="sr-only">Checks</legend>
         <div class="flex items-center justify-between gap-2">
@@ -535,7 +616,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
         />
         <p class="text-xs text-muted-foreground">
           Anything but Release needs a comment. Do not release marks the record as under expert
-          discussion.
+          discussion. You can change your review after you submit it.
         </p>
       </div>
 
@@ -619,6 +700,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
             Do not release: discuss
           </Button>
           <button
+            v-if="!isRevising"
             type="button"
             class="min-h-10 w-full cursor-pointer rounded-md text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-7"
             :disabled="decisionsDisabled"
