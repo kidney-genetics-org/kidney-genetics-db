@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.37.0] - 2026-12-28
+
+Backend and frontend 0.37.0; MCP server 1.0.1.
+
+### Added
+
+- **Gene & curation-report table export (#559, #656)**: Added single-request `GET /api/genes/export?format=csv|json` (with OWASP CSV formula-injection guarding) plus Export (CSV/JSON) controls on the main gene table (`GeneTable`) and CSV export on `CurationReports`.
+- **GeneFoundry MCP federation metadata (#605)**: Added `GET /.well-known/genefoundry.json` (served by both MCP and frontend) and `mcp/server.json` with `data_egress` and publisher ownership declarations.
+
+### Security & Dependencies
+
+- **Full repository audit remediation (#643)**: Hardened auth/session handling (hashed refresh tokens in migration `0036`, lockout concurrency, cross-tab logout, verified-email OAuth linking), atomic backup restore, single-DOI release publish claims (`0037`), review assignment lifecycle (`0038`), evidence uniqueness (`0035`), single-pass `gene_scores` refresh (`0034`), event-loop offloading, bounded caches/logging, and isolated dev vs. prod Compose projects.
+- **Dependency & container security (#614, #631, #651, #655)**: Least-privilege GitHub Actions permissions and updated action pins; PostgreSQL base bumped to `17.12-alpine3.24` with `apk upgrade --no-cache` clearing all 88 Trivy alerts; updated backend (`fastapi`, `cachetools`, `filelock`, etc.), frontend (`axios`, `postcss-selector-parser`, `glob`, `cross-spawn`, `terser`, `vue`, `vite`, etc.), and MCP (`fastmcp` 4.2.11) lockfiles.
+
+### Improved
+
+- **Renal neoplasia help copy (#609)**: Clarified in `RenalNeoplasiaChip` and `About` that the renal neoplasia badge is driven strictly by HPO `HP:0009726` (*Renal neoplasm*) annotations.
+
 ## [0.36.7] - 2026-12-05
 
 Backend and frontend 0.36.7; MCP server 1.0.1.

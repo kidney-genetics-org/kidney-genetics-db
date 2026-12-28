@@ -7,7 +7,7 @@ packages = ["app"]
 
 [project]
 name = "kidney-genetics-db"
-version = "0.36.7"
+version = "0.37.0"
 description = "Modern web platform for curating and exploring kidney disease-related genes"
 authors = [
     {name = "Kidney Genetics Team", email = "team@kidney-genetics.org"}
