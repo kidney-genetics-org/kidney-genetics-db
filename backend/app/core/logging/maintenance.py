@@ -22,6 +22,12 @@ MIN_INTERVAL_SECONDS = 60.0
 
 DEFAULT_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 3650
+DEBUG_RETENTION_DAYS = 7
+
+# Deleting rows leaves the table as large as it was; rewrite it once most of it is empty
+RECLAIM_MIN_BYTES = 256 * 1024 * 1024
+RECLAIM_FACTOR = 4
+SIZE_WARNING_INTERVAL_SECONDS = 24 * 3600.0
 
 
 class LogMaintenance:
@@ -56,6 +62,7 @@ class LogMaintenance:
             if interval_seconds is None
             else interval_seconds
         )
+        self._next_size_warning = 0.0
         self._task: asyncio.Task[None] | None = None
         self._stopping = threading.Event()  # seen by the cleanup thread, which outlives a cancel
 
@@ -90,6 +97,7 @@ class LogMaintenance:
                 "log retention", self.cleanup_old_logs
             ):
                 next_retention = time.monotonic() + self.cleanup_interval_hours * 3600
+                await self._step("log space reclaim", self.reclaim_log_space)
             await self._step("log volume check", self.monitor_log_volume)
             await asyncio.sleep(self.interval_seconds)
 
@@ -148,11 +156,17 @@ class LogMaintenance:
             except Exception:
                 retention_days = self.retention_days
 
-            cutoff_time = datetime.now(timezone.utc) - timedelta(days=retention_days)
+            now = datetime.now(timezone.utc)
+            cutoff_time = now - timedelta(days=retention_days)
+            cutoffs = {
+                "cutoff": cutoff_time,
+                "debug_cutoff": now - timedelta(days=min(retention_days, DEBUG_RETENTION_DAYS)),
+            }
+            expired = "timestamp < :cutoff OR (level = 'DEBUG' AND timestamp < :debug_cutoff)"
 
             # Count logs to be deleted
-            count_query = "SELECT COUNT(*) FROM system_logs WHERE timestamp < :cutoff"
-            count_result = db.execute(text(count_query), {"cutoff": cutoff_time}).scalar() or 0
+            count_query = f"SELECT COUNT(*) FROM system_logs WHERE {expired}"  # noqa: S608
+            count_result = db.execute(text(count_query), cutoffs).scalar() or 0
 
             total_deleted = 0
             if count_result > 0:
@@ -160,18 +174,16 @@ class LogMaintenance:
                 batch_size = 1000
 
                 while True:
-                    delete_query = """
+                    delete_query = f"""
                         DELETE FROM system_logs
                         WHERE id IN (
                             SELECT id FROM system_logs
-                            WHERE timestamp < :cutoff
+                            WHERE {expired}
                             LIMIT :batch_size
                         )
-                    """
+                    """  # noqa: S608
 
-                    result = db.execute(
-                        text(delete_query), {"cutoff": cutoff_time, "batch_size": batch_size}
-                    )
+                    result = db.execute(text(delete_query), {**cutoffs, "batch_size": batch_size})
 
                     deleted = result.rowcount or 0
                     total_deleted += deleted
@@ -204,6 +216,39 @@ class LogMaintenance:
 
         await logger.debug("No logs to cleanup", cutoff_date=cutoff_time.isoformat())
         return {"logs_deleted": 0}
+
+    def _reclaim_log_space_sync(self) -> tuple[int, int] | None:
+        """Rewrite system_logs if most of it is empty; its size before and after, or None."""
+        from app.core.database import SessionLocal
+
+        size_query = text("SELECT pg_total_relation_size('system_logs')")
+        with SessionLocal() as db:
+            engine = db.get_bind().engine
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            before = conn.execute(size_query).scalar_one()
+            if before < RECLAIM_MIN_BYTES:
+                return None
+            live = conn.execute(
+                text("SELECT coalesce(sum(pg_column_size(l.*)), 0) FROM system_logs l")
+            ).scalar_one()
+            if before < RECLAIM_FACTOR * live:
+                return None
+            try:
+                # Log writes wait meanwhile: give up rather than hold them for long
+                conn.execute(text("SET lock_timeout = '5s'"))
+                conn.execute(text("SET statement_timeout = '60s'"))
+                conn.execute(text("VACUUM (FULL, ANALYZE) system_logs"))
+            finally:
+                conn.execute(text("RESET lock_timeout"))
+                conn.execute(text("RESET statement_timeout"))
+            return before, conn.execute(size_query).scalar_one()
+
+    async def reclaim_log_space(self) -> None:
+        """Give the space of deleted logs back to the disk."""
+        sizes = await asyncio.to_thread(self._reclaim_log_space_sync)
+        if sizes:
+            before, after = (round(size / 1024 / 1024, 2) for size in sizes)
+            await logger.info("Log table space reclaimed", before_mb=before, after_mb=after)
 
     def _query_log_volume_sync(self) -> dict[str, Any]:
         """Query system_logs volume statistics synchronously (intended for asyncio.to_thread)."""
@@ -255,7 +300,11 @@ class LogMaintenance:
                 "High error rate detected", errors_last_hour=raw["errors_last_hour"]
             )
 
-        if raw["table_size_bytes"] > 1024 * 1024 * 1024:  # 1GB
+        if (
+            raw["table_size_bytes"] > 1024 * 1024 * 1024  # 1GB
+            and time.monotonic() >= self._next_size_warning
+        ):
+            self._next_size_warning = time.monotonic() + SIZE_WARNING_INTERVAL_SECONDS
             await logger.warning("Large log table size", size_mb=stats["table_size_mb"])
 
         return stats

@@ -4,12 +4,13 @@ import asyncio
 import threading
 import uuid
 from contextlib import contextmanager
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import JSON, text
 
 from app.core.config import settings
+from app.core.logging import maintenance as maintenance_module
 from app.core.logging.maintenance import LogMaintenance
 from app.models.system_setting import SettingCategory, SettingType, SystemSetting
 
@@ -18,7 +19,12 @@ from app.models.system_setting import SettingCategory, SettingType, SystemSettin
 def steps(monkeypatch):
     """Record the housekeeping steps instead of running them."""
     calls: list[str] = []
-    for name in ("cleanup_expired_cache", "cleanup_old_logs", "monitor_log_volume"):
+    for name in (
+        "cleanup_expired_cache",
+        "cleanup_old_logs",
+        "reclaim_log_space",
+        "monitor_log_volume",
+    ):
 
         async def step(_self, name=name):
             calls.append(name)
@@ -38,6 +44,7 @@ async def test_everything_runs_soon_after_start_and_retention_keeps_its_own_inte
     assert steps.count("cleanup_expired_cache") > 2
     assert steps.count("monitor_log_volume") > 2
     assert steps.count("cleanup_old_logs") == 1  # every 24 h
+    assert steps.count("reclaim_log_space") == 1  # right after it
 
 
 async def test_start_does_not_run_anything_yet(steps):
@@ -147,6 +154,7 @@ def test_retention_setting_can_never_delete_every_log(db_session, monkeypatch, s
             "INSERT INTO system_logs (timestamp, level, logger, message) VALUES "
             "(now() - interval '5 minutes', 'INFO', :m, 'recent'), "
             "(now() - interval '20 days', 'INFO', :m, '20 days'), "
+            "(now() - interval '8 days', 'DEBUG', :m, 'old debug'), "
             "(now() - interval '5000 days', 'INFO', :m, 'ancient')"
         ),
         {"m": marker},
@@ -160,3 +168,49 @@ def test_retention_setting_can_never_delete_every_log(db_session, monkeypatch, s
     ).scalars()
     assert list(left) == (["recent"] if stored == 1 else ["recent", "20 days"])
     assert log.sync_warning.called == (stored not in (1, 3650))
+
+
+async def test_the_space_of_deleted_logs_is_given_back(test_engine, monkeypatch):
+    marker = f"reclaim-{uuid.uuid4()}"
+    size = text("SELECT pg_total_relation_size('system_logs')")
+    with test_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO system_logs (level, logger, message) "
+                "SELECT 'INFO', :m, repeat('x', 500) FROM generate_series(1, 20000)"
+            ),
+            {"m": marker},
+        )
+        conn.execute(
+            text(
+                "DELETE FROM system_logs WHERE logger = :m AND id NOT IN "
+                "(SELECT id FROM system_logs WHERE logger = :m ORDER BY id LIMIT 5)"
+            ),
+            {"m": marker},
+        )
+        before = conn.execute(size).scalar_one()
+    try:
+        await LogMaintenance().reclaim_log_space()  # small table: left alone
+        with test_engine.connect() as conn:
+            assert conn.execute(size).scalar_one() >= before
+
+        monkeypatch.setattr(maintenance_module, "RECLAIM_MIN_BYTES", 1024 * 1024)
+        await LogMaintenance().reclaim_log_space()
+        with test_engine.connect() as conn:
+            assert conn.execute(size).scalar_one() < before / 4
+            kept = text("SELECT count(*) FROM system_logs WHERE logger = :m")
+            assert conn.execute(kept, {"m": marker}).scalar_one() == 5
+    finally:
+        with test_engine.begin() as conn:
+            conn.execute(text("DELETE FROM system_logs WHERE logger = :m"), {"m": marker})
+
+
+async def test_a_large_log_table_is_reported_once_a_day(monkeypatch):
+    volume = {"total_logs": 1, "last_hour": 0, "last_day": 0, "errors_last_hour": 0}
+    volume |= {"table_size_bytes": 2 * 1024**3, "table_size_mb": 2048.0}
+    maintenance = LogMaintenance()
+    monkeypatch.setattr(maintenance, "_query_log_volume_sync", lambda: volume)
+    monkeypatch.setattr(maintenance_module, "logger", log := AsyncMock())
+    await maintenance.monitor_log_volume()
+    await maintenance.monitor_log_volume()
+    assert log.warning.await_count == 1
