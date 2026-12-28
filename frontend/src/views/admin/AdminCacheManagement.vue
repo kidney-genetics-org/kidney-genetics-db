@@ -12,10 +12,10 @@ import { DataState, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import * as cacheApi from '@/api/admin/cache'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import {
   Check,
   Database,
-  Flame,
   Folder,
   HeartPulse,
   Info,
@@ -28,7 +28,8 @@ import {
 } from 'lucide-vue-next'
 import { DataTable, dataTableFeatures } from '@/components/ui/data-table'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button, buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -39,7 +40,6 @@ import {
 } from '@/components/ui/dialog'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -57,7 +57,6 @@ const statsLoading = ref(false)
 const namespacesLoading = ref(false)
 const namespacesError = ref(null)
 const clearing = ref(false)
-const warming = ref(false)
 const checkingHealth = ref(false)
 const showClearDialog = ref(false)
 const showDetailsDialog = ref(false)
@@ -65,7 +64,6 @@ const clearingNamespace = ref(null)
 const selectedNamespace = ref(null)
 const hitRateTrend = ref(null)
 const refreshInterval = ref(null)
-let warmTimeout = null
 
 // Column definitions for TanStack Table
 const NUM = 'text-right tabular-nums'
@@ -144,7 +142,10 @@ const table = useTable({
 })
 
 // Methods
-const loadStats = async () => {
+const STATS_ERROR_TOAST = 'cache-stats-error'
+let statsFailed = false
+/** `polled`: a background refresh, which reports an outage once and not every 30 seconds */
+const loadStats = async (polled = false) => {
   statsLoading.value = true
   try {
     const response = await cacheApi.getCacheStats()
@@ -158,9 +159,17 @@ const loadStats = async () => {
     }
 
     cacheStats.value = data
+    if (statsFailed) toast.dismiss(STATS_ERROR_TOAST)
+    statsFailed = false
   } catch (error) {
     window.logService.error('Failed to load cache stats:', error)
-    toast.error('Failed to load cache statistics', { duration: Infinity })
+    if (!polled || !statsFailed) {
+      toast.error(`Failed to load cache statistics: ${getApiErrorMessage(error)}`, {
+        id: STATS_ERROR_TOAST,
+        duration: Infinity
+      })
+    }
+    statsFailed = true
   } finally {
     statsLoading.value = false
   }
@@ -174,14 +183,14 @@ const loadNamespaces = async () => {
     namespaces.value = response.data || response || []
   } catch (error) {
     window.logService.error('Failed to load namespaces:', error)
-    namespacesError.value = error.message || 'Request failed'
+    namespacesError.value = getApiErrorMessage(error)
   } finally {
     namespacesLoading.value = false
   }
 }
 
-const loadData = async () => {
-  await Promise.all([loadStats(), loadNamespaces()])
+const loadData = async (polled = false) => {
+  await Promise.all([loadStats(polled), loadNamespaces()])
 }
 
 const checkHealth = async (notify = false) => {
@@ -208,28 +217,11 @@ const checkHealth = async (notify = false) => {
     if (notify) toast.success('Health check completed', { duration: 5000 })
   } catch (error) {
     window.logService.error('Failed to check health:', error)
-    toast.error('Failed to check cache health', { duration: Infinity })
+    toast.error(`Failed to check cache health: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     checkingHealth.value = false
-  }
-}
-
-const warmCache = async () => {
-  warming.value = true
-  try {
-    await cacheApi.warmCache()
-    toast.success('Cache warming initiated', { duration: 5000 })
-    // Reload stats after warming
-    if (warmTimeout) clearTimeout(warmTimeout)
-    warmTimeout = setTimeout(() => {
-      warmTimeout = null
-      loadData()
-    }, 2000)
-  } catch (error) {
-    window.logService.error('Failed to warm cache:', error)
-    toast.error('Failed to warm cache', { duration: Infinity })
-  } finally {
-    warming.value = false
   }
 }
 
@@ -244,24 +236,22 @@ const confirmClearNamespace = namespace => {
 }
 
 const executeClear = async () => {
+  const namespace = clearingNamespace.value
   clearing.value = true
   try {
-    if (clearingNamespace.value) {
-      await cacheApi.clearNamespace(clearingNamespace.value.namespace)
-      toast.success(`Namespace "${clearingNamespace.value.namespace}" cleared`, { duration: 5000 })
-    } else {
-      await cacheApi.clearAllCache()
-      toast.success('All cache cleared successfully', { duration: 5000 })
-    }
+    const { data } = namespace
+      ? await cacheApi.clearNamespace(namespace.namespace)
+      : await cacheApi.clearAllCache()
+    toast.success(data.message, { duration: 5000 })
 
-    showClearDialog.value = false
-    clearingNamespace.value = null
+    // By now the dialog may ask about another namespace
+    if (clearingNamespace.value === namespace) showClearDialog.value = false
 
     // Reload data
     await loadData()
   } catch (error) {
     window.logService.error('Failed to clear cache:', error)
-    toast.error('Failed to clear cache', { duration: Infinity })
+    toast.error(`Failed to clear cache: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     clearing.value = false
   }
@@ -269,12 +259,13 @@ const executeClear = async () => {
 
 const showNamespaceDetails = async namespace => {
   try {
-    const response = await cacheApi.getNamespaceDetails(namespace.namespace)
-    selectedNamespace.value = response.data || response
+    selectedNamespace.value = (await cacheApi.getNamespaceDetails(namespace.namespace)).data
     showDetailsDialog.value = true
   } catch (error) {
     window.logService.error('Failed to load namespace details:', error)
-    toast.error('Failed to load namespace details', { duration: Infinity })
+    toast.error(`Failed to load namespace details: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   }
 }
 
@@ -305,16 +296,12 @@ onMounted(() => {
   checkHealth()
 
   // Auto-refresh every 30 seconds
-  refreshInterval.value = setInterval(loadData, 30000)
+  refreshInterval.value = setInterval(() => loadData(true), 30000)
 })
 
 onUnmounted(() => {
   if (refreshInterval.value) {
     clearInterval(refreshInterval.value)
-  }
-  if (warmTimeout) {
-    clearTimeout(warmTimeout)
-    warmTimeout = null
   }
 })
 </script>
@@ -359,16 +346,11 @@ onUnmounted(() => {
     <Card class="mb-4">
       <CardContent class="p-4">
         <div class="flex flex-wrap gap-2">
-          <Button size="sm" :disabled="warming" @click="warmCache">
-            <Loader2 v-if="warming" class="size-4 mr-2 animate-spin" />
-            <Flame v-else class="size-4 mr-2" />
-            Warm Cache
-          </Button>
           <Button
             variant="outline"
             size="sm"
             :disabled="statsLoading || namespacesLoading"
-            @click="loadData"
+            @click="loadData()"
           >
             <Loader2 v-if="statsLoading || namespacesLoading" class="size-4 mr-2 animate-spin" />
             <RefreshCw v-else class="size-4 mr-2" />
@@ -502,14 +484,10 @@ onUnmounted(() => {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel @click="showClearDialog = false">Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
-            :disabled="clearing"
-            @click="executeClear"
-          >
+          <PendingButton variant="destructive" :pending="clearing" @click="executeClear">
             <Loader2 v-if="clearing" class="size-4 mr-2 animate-spin" />
             Clear Cache
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

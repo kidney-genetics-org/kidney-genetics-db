@@ -1,4 +1,4 @@
-.PHONY: install check contract contract-verify run
+.PHONY: install check contract contract-verify contract-check-live run
 
 # Install runtime + dev dependencies.
 install:
@@ -18,6 +18,13 @@ contract:
 # `check` so local runs do not regenerate tracked artifacts.
 contract-verify:
 	uv run python scripts/gen_contract.py --check
+
+# Fail if a live backend's OpenAPI document differs from the committed snapshot in
+# a path or schema the MCP consumes. A relative OPENAPI is resolved from mcp/,
+# because `make -C mcp` changes into it: pass an absolute path from elsewhere.
+contract-check-live:
+	@test -n "$(OPENAPI)" || { echo "usage: make -C mcp contract-check-live OPENAPI=/path/to/openapi.json" >&2; exit 2; }
+	uv run python scripts/check_live_contract.py "$(OPENAPI)"
 
 # Run the MCP server (streamable-HTTP on KGDB_MCP_PORT, default 8789).
 run:

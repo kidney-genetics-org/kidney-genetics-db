@@ -8,7 +8,8 @@ DiagnosticPanels evidence (plan .planning/plans/2026-10-30-kidney-assertion-filt
 Uses only the pinned, sha256-checked HPO genes_to_phenotype.txt, phenotype.hpoa (for the
 NOT qualifiers genes_to_phenotype.txt drops) and hp.json and the MONDO SSSOM (exactMatch;
 ambiguous or obsolete mappings ignored). Building fails soft:
-the loader returns None and the sources fall back to today's keyword-only filter.
+the loader returns None and the sources fall back to today's keyword-only filter. Such a run
+misses ontology-matched genes, so it carries a warning and never prunes.
 """
 
 import asyncio
@@ -118,6 +119,16 @@ def ciliopathy_match(index: KidneyAssertionIndex | None, symbol: Any, text: str)
     if isinstance(symbol, str) and symbol.strip().upper() in index.panel_genes:
         return "keyword_panel"
     return None
+
+
+def missing_index_warning(index: KidneyAssertionIndex | None) -> str | None:
+    """Warning for a run that fell back to keywords; it must not prune (AGXT has no keyword)."""
+    if index is not None:
+        return None
+    return (
+        "kidney assertion index unavailable: only disease names with a kidney keyword were "
+        "matched, evidence of unmatched genes was kept"
+    )
 
 
 async def _pinned_file(url: str, fmt: str, sha256: str) -> Path:

@@ -39,9 +39,15 @@ const FIELDS = 'approved_symbol,approved_name,hgnc_id,ensembl_gene_id,ncbi_gene_
 export async function fetchAllGenes(fetchFn: typeof fetch = fetch): Promise<GeneResource[]> {
   const genes: GeneResource[] = []
   for (let page = 1; ; page++) {
-    const response = await fetchFn(
-      `${API_URL}/api/genes?fields=${FIELDS}&page[number]=${page}&page[size]=${PAGE_SIZE}`
-    )
+    const url = `${API_URL}/api/genes?fields=${FIELDS}&page[number]=${page}&page[size]=${PAGE_SIZE}`
+    let response = await fetchFn(url)
+    // More pages than the API allows per minute
+    for (let attempt = 0; response.status === 429 && attempt < 3; attempt++) {
+      const seconds = Number(response.headers.get('Retry-After')) || 60
+      console.log(`Rate limited at page ${page}, waiting ${seconds} s...`)
+      await new Promise(resolve => setTimeout(resolve, seconds * 1000))
+      response = await fetchFn(url)
+    }
     if (!response.ok) {
       throw new Error(`API returned ${response.status}: ${await response.text()}`)
     }

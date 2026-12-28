@@ -13,10 +13,14 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import get_settings
 from ..contract import GENES_BY_GENE_SYMBOL_EVIDENCE
 from .resolve import symbol_for
-from .shaping import apply_budget, sample_with_signal
+from .shaping import (
+    DEFAULT_SAMPLE_SIZE,
+    apply_budget,
+    char_budget,
+    sample_with_signal,
+)
 
 # Per-mode field ladder for one evidence record. ``evidence_data`` (the bulky
 # JSONB) is dropped in minimal/compact and kept in standard/full; the scalar
@@ -121,24 +125,39 @@ async def get_gene_evidence(
     else:
         evidence_count = int(meta.get("evidence_count") or len(records))
 
-    # Cap the inline list to a bounded sample with a machine-readable signal so a
-    # gene with many evidence records does not dump them all in one response.
-    sampled, signal = sample_with_signal(records, "evidence")
+    more = "request one source at a time with sources=[<source_name>]"
 
     result: dict[str, Any] = {
         "gene_symbol": meta.get("gene_symbol") or gene_symbol,
-        "evidence": sampled,
+        # Bounded inline, so a gene with many records does not dump them all.
+        "evidence": records[:DEFAULT_SAMPLE_SIZE],
         "evidence_count": evidence_count,
     }
     if resolved_from:
         result["resolved_from"] = resolved_from
-    if signal:
-        result["_meta"] = signal
 
     # Enforce the advertised char budget (evidence_data JSONB can be large even
     # after sampling, especially in standard/full).
-    max_chars = get_settings().mode_char_budgets.get(response_mode, 12000)
-    result, dropped = apply_budget(result, max_chars)
+    if len(records) > 1:
+        retrieve = more
+    elif response_mode != "full":
+        retrieve = "repeat the call with a wider response_mode"
+    else:
+        retrieve = (
+            "the complete record is only in the public REST API: GET "
+            f"/api/genes/{gene_symbol}/evidence"
+        )
+    result, dropped = apply_budget(
+        result, char_budget(response_mode), retrieve=retrieve
+    )
+    kept = len(result["evidence"])
+    _, signal = sample_with_signal(records, "evidence", size=kept, retrieve=more)
+    if signal:
+        # Name what is missing: the caller can request exactly these sources.
+        signal["evidence_omitted_sources"] = list(
+            dict.fromkeys(str(r.get("source_name")) for r in records[kept:])
+        )[:DEFAULT_SAMPLE_SIZE]
+        result["_meta"] = signal
     if dropped is not None:
         result["_dropped"] = dropped
 

@@ -11,7 +11,7 @@ class SchemaVersion(Base):
 
     __tablename__ = "schema_versions"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     version = Column(String(20), unique=True, nullable=False)  # Semantic version (e.g., 0.1.0)
     alembic_revision = Column(String(50), nullable=False)  # Alembic migration revision ID
     description = Column(Text, nullable=True)  # Human-readable description of changes

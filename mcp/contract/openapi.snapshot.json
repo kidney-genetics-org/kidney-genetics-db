@@ -1,9 +1,121 @@
 {
   "components": {
     "schemas": {
+      "AdminGroupRow": {
+        "properties": {
+          "clinical_group": {
+            "title": "Clinical Group",
+            "type": "string"
+          },
+          "genes": {
+            "title": "Genes",
+            "type": "integer"
+          },
+          "open_batches": {
+            "title": "Open Batches",
+            "type": "integer"
+          },
+          "records": {
+            "title": "Records",
+            "type": "integer"
+          },
+          "released": {
+            "title": "Released",
+            "type": "integer"
+          },
+          "reviewers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reviewers",
+            "type": "array"
+          },
+          "unassigned_genes": {
+            "title": "Unassigned Genes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clinical_group",
+          "reviewers",
+          "records",
+          "genes",
+          "released",
+          "open_batches",
+          "unassigned_genes"
+        ],
+        "title": "AdminGroupRow",
+        "type": "object"
+      },
+      "AdminReviewOverviewResponse": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/AdminGroupRow"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "needs_attention": {
+            "items": {
+              "$ref": "#/components/schemas/NeedsAttentionItem"
+            },
+            "title": "Needs Attention",
+            "type": "array"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/AdminReviewStats"
+          }
+        },
+        "required": [
+          "stats",
+          "needs_attention",
+          "groups"
+        ],
+        "title": "AdminReviewOverviewResponse",
+        "type": "object"
+      },
+      "AdminReviewStats": {
+        "properties": {
+          "human_reviewed": {
+            "title": "Human Reviewed",
+            "type": "integer"
+          },
+          "open_batches": {
+            "title": "Open Batches",
+            "type": "integer"
+          },
+          "open_genes": {
+            "title": "Open Genes",
+            "type": "integer"
+          },
+          "total_ai_associations": {
+            "title": "Total Ai Associations",
+            "type": "integer"
+          },
+          "total_ai_genes": {
+            "title": "Total Ai Genes",
+            "type": "integer"
+          },
+          "under_discussion": {
+            "title": "Under Discussion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_ai_associations",
+          "total_ai_genes",
+          "human_reviewed",
+          "under_discussion",
+          "open_batches",
+          "open_genes"
+        ],
+        "title": "AdminReviewStats",
+        "type": "object"
+      },
       "AdoptedClinGen": {
         "additionalProperties": false,
-        "description": "A ClinGen classification adopted in Gene Curator, not curated there (GC #105).",
+        "description": "ClinGen's classification of the entity: adopted (GC #105) or cited beside our own curation.",
         "properties": {
           "classification": {
             "maxLength": 40,
@@ -50,7 +162,332 @@
         "title": "AdoptedClinGen",
         "type": "object"
       },
+      "ApplicationCreate": {
+        "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "email": {
+            "format": "email",
+            "maxLength": 320,
+            "title": "Email",
+            "type": "string"
+          },
+          "gene_symbol": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "motivation": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Motivation",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "website": {
+            "default": "",
+            "description": "Honeypot; real users leave it empty",
+            "maxLength": 500,
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gene_symbol",
+          "name",
+          "email",
+          "motivation"
+        ],
+        "title": "ApplicationCreate",
+        "type": "object"
+      },
+      "ApplicationDecision": {
+        "properties": {
+          "decision": {
+            "enum": [
+              "approved",
+              "rejected"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "role": {
+            "default": "curator",
+            "enum": [
+              "viewer",
+              "curator",
+              "reviewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "ApplicationDecision",
+        "type": "object"
+      },
+      "ApplicationList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ApplicationResponse"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ApplicationMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApplicationList",
+        "type": "object"
+      },
+      "ApplicationMeta": {
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "pending_count": {
+            "title": "Pending Count",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "limit",
+          "offset",
+          "pending_count"
+        ],
+        "title": "ApplicationMeta",
+        "type": "object"
+      },
+      "ApplicationResponse": {
+        "description": "Admin view only: includes the applicant's contact details.",
+        "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decision_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Note"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "motivation": {
+            "title": "Motivation",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "id",
+          "gene_symbol",
+          "name",
+          "email",
+          "affiliation",
+          "orcid",
+          "motivation",
+          "status",
+          "decided_by",
+          "decided_at",
+          "decision_note",
+          "user_id",
+          "created_at"
+        ],
+        "title": "ApplicationResponse",
+        "type": "object"
+      },
+      "AssignGenesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "clinical_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "complement",
+                  "cakut",
+                  "glomerulopathy",
+                  "cyst_cilio",
+                  "tubulopathy",
+                  "nephrolithiasis",
+                  "neoplasia"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Group"
+          },
+          "due_days": {
+            "default": 21,
+            "maximum": 90.0,
+            "minimum": 1.0,
+            "title": "Due Days",
+            "type": "integer"
+          },
+          "gene_symbols": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Gene Symbols",
+            "type": "array"
+          },
+          "reviewer_id": {
+            "minimum": 1.0,
+            "title": "Reviewer Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reviewer_id",
+          "gene_symbols"
+        ],
+        "title": "AssignGenesRequest",
+        "type": "object"
+      },
       "AssociationCreate": {
+        "additionalProperties": false,
         "properties": {
           "adopted_clingen": {
             "anyOf": [
@@ -101,6 +538,16 @@
             ],
             "title": "Classification Rationale"
           },
+          "clinical_group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClinicalGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "diagnostics": {
             "anyOf": [
               {
@@ -120,6 +567,18 @@
             "minLength": 1,
             "title": "Disease Name",
             "type": "string"
+          },
+          "evidence_data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Data"
           },
           "evidence_strength": {
             "enum": [
@@ -451,6 +910,18 @@
             ],
             "title": "Classification Rationale"
           },
+          "clinical_group": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Group"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -479,6 +950,18 @@
           "disease_name": {
             "title": "Disease Name",
             "type": "string"
+          },
+          "evidence_data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Data"
           },
           "evidence_strength": {
             "enum": [
@@ -583,6 +1066,17 @@
             ],
             "title": "Human Reviewed At"
           },
+          "human_reviewer_affiliation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewer Affiliation"
+          },
           "human_reviewer_name": {
             "anyOf": [
               {
@@ -593,6 +1087,17 @@
               }
             ],
             "title": "Human Reviewer Name"
+          },
+          "human_reviewer_orcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewer Orcid"
           },
           "id": {
             "title": "Id",
@@ -699,6 +1204,22 @@
             ],
             "title": "Relationship Type",
             "type": "string"
+          },
+          "review_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in_review",
+                  "changes_requested",
+                  "under_discussion"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review State"
           },
           "reviewed_at": {
             "anyOf": [
@@ -808,6 +1329,7 @@
         "type": "object"
       },
       "AssociationUpdate": {
+        "additionalProperties": false,
         "description": "Partial update of a draft; the gene is fixed once created.\n\nClassification and provenance consistency is checked by the service on the merged record.",
         "properties": {
           "citations": {
@@ -837,6 +1359,16 @@
               }
             ],
             "title": "Classification Rationale"
+          },
+          "clinical_group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClinicalGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "diagnostics": {
             "anyOf": [
@@ -871,6 +1403,18 @@
               }
             ],
             "title": "Disease Name"
+          },
+          "evidence_data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Data"
           },
           "evidence_strength": {
             "anyOf": [
@@ -1113,6 +1657,63 @@
         ],
         "title": "BackupStatus",
         "type": "string"
+      },
+      "BackupTrigger": {
+        "description": "Backup trigger source enum",
+        "enum": [
+          "manual_api",
+          "scheduled_cron",
+          "pre_restore_safety"
+        ],
+        "title": "BackupTrigger",
+        "type": "string"
+      },
+      "BatchAssignResponse": {
+        "properties": {
+          "assigned_count": {
+            "title": "Assigned Count",
+            "type": "integer"
+          },
+          "batch_number": {
+            "title": "Batch Number",
+            "type": "integer"
+          },
+          "clinical_group": {
+            "title": "Clinical Group",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "gene_symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gene Symbols",
+            "type": "array"
+          },
+          "reviewer_id": {
+            "title": "Reviewer Id",
+            "type": "integer"
+          },
+          "reviewer_name": {
+            "title": "Reviewer Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "batch_number",
+          "clinical_group",
+          "reviewer_id",
+          "reviewer_name",
+          "assigned_count",
+          "gene_symbols",
+          "due_at"
+        ],
+        "title": "BatchAssignResponse",
+        "type": "object"
       },
       "Body_import_gene_curator_api_admin_gene_curator_import_post": {
         "properties": {
@@ -1440,75 +2041,6 @@
         "title": "CacheStatsResponse",
         "type": "object"
       },
-      "CacheWarmRequest": {
-        "description": "Cache warming request model.",
-        "properties": {
-          "force_refresh": {
-            "default": false,
-            "description": "Force refresh of existing cache",
-            "title": "Force Refresh",
-            "type": "boolean"
-          },
-          "priority": {
-            "default": "normal",
-            "pattern": "^(low|normal|high)$",
-            "title": "Priority",
-            "type": "string"
-          },
-          "sources": {
-            "description": "Data sources to warm up",
-            "items": {
-              "type": "string"
-            },
-            "title": "Sources",
-            "type": "array"
-          }
-        },
-        "required": [
-          "sources"
-        ],
-        "title": "CacheWarmRequest",
-        "type": "object"
-      },
-      "CacheWarmResponse": {
-        "description": "Cache warming response.",
-        "properties": {
-          "entries_created": {
-            "minimum": 0.0,
-            "title": "Entries Created",
-            "type": "integer"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "sources_warmed": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Sources Warmed",
-            "type": "array"
-          },
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          },
-          "time_taken_seconds": {
-            "minimum": 0.0,
-            "title": "Time Taken Seconds",
-            "type": "number"
-          }
-        },
-        "required": [
-          "success",
-          "sources_warmed",
-          "entries_created",
-          "time_taken_seconds",
-          "message"
-        ],
-        "title": "CacheWarmResponse",
-        "type": "object"
-      },
       "ClientLogCreate": {
         "description": "Schema for incoming client-side log entries.",
         "properties": {
@@ -1622,6 +2154,61 @@
         "title": "ClientLogResponse",
         "type": "object"
       },
+      "ClinicalGroup": {
+        "additionalProperties": false,
+        "description": "Curated kidney clinical group of the entity; descriptive, never scores.",
+        "properties": {
+          "primary": {
+            "enum": [
+              "complement",
+              "cakut",
+              "glomerulopathy",
+              "cyst_cilio",
+              "tubulopathy",
+              "nephrolithiasis",
+              "neoplasia"
+            ],
+            "title": "Primary",
+            "type": "string"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "minLength": 0,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "secondary": {
+            "default": [],
+            "items": {
+              "enum": [
+                "complement",
+                "cakut",
+                "glomerulopathy",
+                "cyst_cilio",
+                "tubulopathy",
+                "nephrolithiasis",
+                "neoplasia"
+              ],
+              "type": "string"
+            },
+            "maxItems": 6,
+            "title": "Secondary",
+            "type": "array"
+          }
+        },
+        "required": [
+          "primary"
+        ],
+        "title": "ClinicalGroup",
+        "type": "object"
+      },
       "CreateBackupRequest": {
         "description": "Request model for creating a backup",
         "properties": {
@@ -1641,19 +2228,20 @@
           },
           "include_cache": {
             "default": false,
-            "description": "Include cache tables",
+            "description": "Include cached rows",
             "title": "Include Cache",
             "type": "boolean"
           },
           "include_logs": {
             "default": false,
-            "description": "Include system log tables",
+            "description": "Include system log rows",
             "title": "Include Logs",
             "type": "boolean"
           },
           "parallel_jobs": {
-            "default": 2,
-            "description": "Number of parallel jobs",
+            "default": 1,
+            "deprecated": true,
+            "description": "Ignored: backup and all-or-nothing restore each use one connection",
             "maximum": 8.0,
             "minimum": 1.0,
             "title": "Parallel Jobs",
@@ -1661,6 +2249,135 @@
           }
         },
         "title": "CreateBackupRequest",
+        "type": "object"
+      },
+      "DecisionResponse": {
+        "description": "Decision result only (never listed): carries the invite link when it could not be emailed.",
+        "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decision_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Note"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "invite_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Url"
+          },
+          "motivation": {
+            "title": "Motivation",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "id",
+          "gene_symbol",
+          "name",
+          "email",
+          "affiliation",
+          "orcid",
+          "motivation",
+          "status",
+          "decided_by",
+          "decided_at",
+          "decision_note",
+          "user_id",
+          "created_at"
+        ],
+        "title": "DecisionResponse",
         "type": "object"
       },
       "Detectability": {
@@ -1897,6 +2614,103 @@
           "odds_ratio"
         ],
         "title": "EnrichmentResult",
+        "type": "object"
+      },
+      "ExistingReviewSummary": {
+        "properties": {
+          "association_id": {
+            "title": "Association Id",
+            "type": "integer"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ReviewChecks"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "release",
+              "release_minor_edits",
+              "do_not_release",
+              "outside_expertise"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          }
+        },
+        "required": [
+          "id",
+          "association_id",
+          "checks",
+          "score",
+          "decision",
+          "comment",
+          "created_at"
+        ],
+        "title": "ExistingReviewSummary",
+        "type": "object"
+      },
+      "FederationStatusResponse": {
+        "properties": {
+          "comment_sync_enabled": {
+            "title": "Comment Sync Enabled",
+            "type": "boolean"
+          },
+          "gene_curator_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gene Curator Url"
+          },
+          "oauth_enabled": {
+            "title": "Oauth Enabled",
+            "type": "boolean"
+          },
+          "provisioning_enabled": {
+            "title": "Provisioning Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "oauth_enabled",
+          "provisioning_enabled",
+          "comment_sync_enabled"
+        ],
+        "title": "FederationStatusResponse",
         "type": "object"
       },
       "GOEnrichmentRequest": {
@@ -2248,6 +3062,104 @@
         "title": "GeneNormalizationStagingResponse",
         "type": "object"
       },
+      "GeneReviewContextResponse": {
+        "properties": {
+          "assigned": {
+            "title": "Assigned",
+            "type": "boolean"
+          },
+          "assignment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Id"
+          },
+          "assignment_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment State"
+          },
+          "batch_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Number"
+          },
+          "batch_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Position"
+          },
+          "batch_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Total"
+          },
+          "clinical_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Group"
+          },
+          "next_gene_symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Gene Symbol"
+          },
+          "reviews_by_association": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ExistingReviewSummary"
+            },
+            "default": {},
+            "title": "Reviews By Association",
+            "type": "object"
+          }
+        },
+        "required": [
+          "assigned"
+        ],
+        "title": "GeneReviewContextResponse",
+        "type": "object"
+      },
       "HPOBatchEnrichmentRequest": {
         "description": "Request for HPO enrichment of several communities with pooled FDR (#332)",
         "properties": {
@@ -2539,6 +3451,328 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "InviteReviewerRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "clinical_groups": {
+            "items": {
+              "enum": [
+                "complement",
+                "cakut",
+                "glomerulopathy",
+                "cyst_cilio",
+                "tubulopathy",
+                "nephrolithiasis",
+                "neoplasia"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Clinical Groups",
+            "type": "array"
+          },
+          "email": {
+            "format": "email",
+            "title": "Email",
+            "type": "string"
+          },
+          "full_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Full Name",
+            "type": "string"
+          },
+          "gene_curator_role": {
+            "default": "reviewer",
+            "enum": [
+              "reviewer",
+              "curator",
+              "viewer"
+            ],
+            "title": "Gene Curator Role",
+            "type": "string"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "provision_gene_curator": {
+            "default": false,
+            "title": "Provision Gene Curator",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "full_name",
+          "email",
+          "clinical_groups"
+        ],
+        "title": "InviteReviewerRequest",
+        "type": "object"
+      },
+      "InviteReviewerResponse": {
+        "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "clinical_groups": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Clinical Groups",
+            "type": "array"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          },
+          "gene_curator_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gene Curator Detail"
+          },
+          "gene_curator_setup_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gene Curator Setup Url"
+          },
+          "gene_curator_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gene Curator Status"
+          },
+          "gene_curator_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gene Curator User Id"
+          },
+          "invite_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Url"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "username",
+          "full_name",
+          "role",
+          "orcid",
+          "affiliation",
+          "clinical_groups",
+          "created"
+        ],
+        "title": "InviteReviewerResponse",
+        "type": "object"
+      },
+      "LinkedIdentityResponse": {
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "external_metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Metadata"
+          },
+          "linked_at": {
+            "format": "date-time",
+            "title": "Linked At",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "subject",
+          "linked_at"
+        ],
+        "title": "LinkedIdentityResponse",
+        "type": "object"
+      },
+      "MyQueueResponse": {
+        "properties": {
+          "available_groups": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Groups",
+            "type": "array"
+          },
+          "batch_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Number"
+          },
+          "can_pull_next": {
+            "default": false,
+            "title": "Can Pull Next",
+            "type": "boolean"
+          },
+          "clinical_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Group"
+          },
+          "done_genes": {
+            "default": 0,
+            "title": "Done Genes",
+            "type": "integer"
+          },
+          "open_genes": {
+            "default": 0,
+            "title": "Open Genes",
+            "type": "integer"
+          },
+          "rows": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/QueueGeneRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "total_genes": {
+            "default": 0,
+            "title": "Total Genes",
+            "type": "integer"
+          }
+        },
+        "title": "MyQueueResponse",
+        "type": "object"
+      },
       "NamespaceStatsResponse": {
         "description": "Namespace-specific cache statistics.",
         "properties": {
@@ -2625,6 +3859,149 @@
           "total_size_bytes"
         ],
         "title": "NamespaceStatsResponse",
+        "type": "object"
+      },
+      "NeedsAttentionItem": {
+        "properties": {
+          "approval_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "human",
+                  "ai"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Kind"
+          },
+          "approval_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Model"
+          },
+          "association_id": {
+            "title": "Association Id",
+            "type": "integer"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "disease_id": {
+            "title": "Disease Id",
+            "type": "string"
+          },
+          "disease_name": {
+            "title": "Disease Name",
+            "type": "string"
+          },
+          "external_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Url"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "human_reviewed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewed At"
+          },
+          "human_reviewer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewer Name"
+          },
+          "review_state": {
+            "enum": [
+              "in_review",
+              "changes_requested",
+              "under_discussion"
+            ],
+            "title": "Review State",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "reviewer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Name"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          }
+        },
+        "required": [
+          "association_id",
+          "gene_symbol",
+          "disease_id",
+          "disease_name",
+          "review_state"
+        ],
+        "title": "NeedsAttentionItem",
         "type": "object"
       },
       "NetworkBuildRequest": {
@@ -3127,6 +4504,183 @@
         "title": "NormalizationStatsResponse",
         "type": "object"
       },
+      "NotificationPref": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "label",
+          "enabled"
+        ],
+        "title": "NotificationPref",
+        "type": "object"
+      },
+      "OAuthExchangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 2048,
+            "minLength": 16,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "OAuthExchangeRequest",
+        "type": "object"
+      },
+      "OAuthLinkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "default": "/profile",
+            "maxLength": 500,
+            "title": "Next",
+            "type": "string"
+          }
+        },
+        "title": "OAuthLinkRequest",
+        "type": "object"
+      },
+      "OAuthLinkResponse": {
+        "properties": {
+          "authorization_url": {
+            "title": "Authorization Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorization_url"
+        ],
+        "title": "OAuthLinkResponse",
+        "type": "object"
+      },
+      "OAuthProviderInfo": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "authorize_url"
+        ],
+        "title": "OAuthProviderInfo",
+        "type": "object"
+      },
+      "OAuthProvidersResponse": {
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/OAuthProviderInfo"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "title": "OAuthProvidersResponse",
+        "type": "object"
+      },
+      "OpenAssignmentItem": {
+        "properties": {
+          "assigned_at": {
+            "format": "date-time",
+            "title": "Assigned At",
+            "type": "string"
+          },
+          "assignment_id": {
+            "title": "Assignment Id",
+            "type": "integer"
+          },
+          "batch_number": {
+            "title": "Batch Number",
+            "type": "integer"
+          },
+          "clinical_group": {
+            "title": "Clinical Group",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "overdue": {
+            "title": "Overdue",
+            "type": "boolean"
+          },
+          "reviewer_eligible": {
+            "title": "Reviewer Eligible",
+            "type": "boolean"
+          },
+          "reviewer_id": {
+            "title": "Reviewer Id",
+            "type": "integer"
+          },
+          "reviewer_name": {
+            "title": "Reviewer Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignment_id",
+          "gene_symbol",
+          "reviewer_id",
+          "reviewer_name",
+          "reviewer_eligible",
+          "batch_number",
+          "clinical_group",
+          "assigned_at",
+          "due_at",
+          "overdue"
+        ],
+        "title": "OpenAssignmentItem",
+        "type": "object"
+      },
+      "OpenCountResponse": {
+        "properties": {
+          "open_genes": {
+            "title": "Open Genes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open_genes"
+        ],
+        "title": "OpenCountResponse",
+        "type": "object"
+      },
       "PaginationMeta": {
         "description": "Offset paging metadata, as in the other admin list endpoints",
         "properties": {
@@ -3232,6 +4786,297 @@
         "title": "PendingStagingPage",
         "type": "object"
       },
+      "ProvisionGeneCuratorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_accept": {
+            "default": true,
+            "title": "Auto Accept",
+            "type": "boolean"
+          },
+          "role": {
+            "default": "reviewer",
+            "enum": [
+              "reviewer",
+              "curator",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "title": "ProvisionGeneCuratorRequest",
+        "type": "object"
+      },
+      "ProvisionGeneCuratorResponse": {
+        "properties": {
+          "created": {
+            "default": false,
+            "title": "Created",
+            "type": "boolean"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "gc_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gc User Id"
+          },
+          "setup_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setup Url"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id",
+          "status"
+        ],
+        "title": "ProvisionGeneCuratorResponse",
+        "type": "object"
+      },
+      "PullBatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "clinical_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "complement",
+                  "cakut",
+                  "glomerulopathy",
+                  "cyst_cilio",
+                  "tubulopathy",
+                  "nephrolithiasis",
+                  "neoplasia"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Group"
+          }
+        },
+        "title": "PullBatchRequest",
+        "type": "object"
+      },
+      "QueueAssociationItem": {
+        "properties": {
+          "approval_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "human",
+                  "ai"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Kind"
+          },
+          "approval_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Model"
+          },
+          "association_id": {
+            "title": "Association Id",
+            "type": "integer"
+          },
+          "disease_id": {
+            "title": "Disease Id",
+            "type": "string"
+          },
+          "disease_name": {
+            "title": "Disease Name",
+            "type": "string"
+          },
+          "evidence_strength": {
+            "title": "Evidence Strength",
+            "type": "string"
+          },
+          "human_reviewed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewed At"
+          },
+          "human_reviewer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewer Name"
+          },
+          "review_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in_review",
+                  "changes_requested",
+                  "under_discussion"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review State"
+          },
+          "your_decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "release",
+                  "release_minor_edits",
+                  "do_not_release",
+                  "outside_expertise"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Your Decision"
+          },
+          "your_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Your Score"
+          }
+        },
+        "required": [
+          "association_id",
+          "disease_id",
+          "disease_name",
+          "evidence_strength"
+        ],
+        "title": "QueueAssociationItem",
+        "type": "object"
+      },
+      "QueueGeneRow": {
+        "properties": {
+          "assigned_at": {
+            "format": "date-time",
+            "title": "Assigned At",
+            "type": "string"
+          },
+          "assignment_id": {
+            "title": "Assignment Id",
+            "type": "integer"
+          },
+          "associations": {
+            "items": {
+              "$ref": "#/components/schemas/QueueAssociationItem"
+            },
+            "title": "Associations",
+            "type": "array"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "gene_id": {
+            "title": "Gene Id",
+            "type": "integer"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "assigned",
+              "completed",
+              "declined"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignment_id",
+          "gene_id",
+          "gene_symbol",
+          "state",
+          "assigned_at",
+          "due_at",
+          "associations"
+        ],
+        "title": "QueueGeneRow",
+        "type": "object"
+      },
       "RecommendedTranscript": {
         "additionalProperties": false,
         "properties": {
@@ -3313,6 +5158,76 @@
           "mane_status"
         ],
         "title": "RecommendedTranscript",
+        "type": "object"
+      },
+      "ReleaseAssignmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "due_days": {
+            "default": 21,
+            "maximum": 90.0,
+            "minimum": 1.0,
+            "title": "Due Days",
+            "type": "integer"
+          },
+          "reassign_to": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reviewer who takes the gene over",
+            "title": "Reassign To"
+          }
+        },
+        "title": "ReleaseAssignmentRequest",
+        "type": "object"
+      },
+      "ReleaseAssignmentResponse": {
+        "properties": {
+          "assignment_id": {
+            "title": "Assignment Id",
+            "type": "integer"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "new_batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BatchAssignResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_reviewer_id": {
+            "title": "Previous Reviewer Id",
+            "type": "integer"
+          },
+          "previous_reviewer_name": {
+            "title": "Previous Reviewer Name",
+            "type": "string"
+          },
+          "released_associations": {
+            "title": "Released Associations",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assignment_id",
+          "gene_symbol",
+          "previous_reviewer_id",
+          "previous_reviewer_name",
+          "released_associations"
+        ],
+        "title": "ReleaseAssignmentResponse",
         "type": "object"
       },
       "ReleaseList": {
@@ -3543,6 +5458,247 @@
         "title": "ReleaseUpdate",
         "type": "object"
       },
+      "ReportCreate": {
+        "properties": {
+          "association_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Association Id"
+          },
+          "gene_symbol": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "problem",
+              "suggestion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "reporter_email": {
+            "anyOf": [
+              {
+                "format": "email",
+                "maxLength": 320,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporter Email"
+          },
+          "reporter_name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporter Name"
+          },
+          "website": {
+            "default": "",
+            "description": "Honeypot; real users leave it empty",
+            "maxLength": 500,
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gene_symbol",
+          "kind",
+          "message"
+        ],
+        "title": "ReportCreate",
+        "type": "object"
+      },
+      "ReportList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ReportResponse"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ReportMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ReportList",
+        "type": "object"
+      },
+      "ReportMeta": {
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "open_count": {
+            "title": "Open Count",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "limit",
+          "offset",
+          "open_count"
+        ],
+        "title": "ReportMeta",
+        "type": "object"
+      },
+      "ReportResponse": {
+        "description": "Curator view only: includes the reporter's contact details.",
+        "properties": {
+          "association_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Association Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "gene_symbol": {
+            "title": "Gene Symbol",
+            "type": "string"
+          },
+          "handled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled At"
+          },
+          "handled_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled By"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "reporter_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporter Email"
+          },
+          "reporter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporter Name"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "gene_symbol",
+          "association_id",
+          "kind",
+          "message",
+          "reporter_name",
+          "reporter_email",
+          "status",
+          "handled_by",
+          "handled_at",
+          "created_at"
+        ],
+        "title": "ReportResponse",
+        "type": "object"
+      },
+      "ReportUpdate": {
+        "properties": {
+          "status": {
+            "enum": [
+              "open",
+              "resolved",
+              "dismissed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ReportUpdate",
+        "type": "object"
+      },
       "Resource": {
         "additionalProperties": false,
         "properties": {
@@ -3655,7 +5811,7 @@
           },
           "drop_existing": {
             "default": true,
-            "description": "Drop existing database",
+            "description": "Must be true: a restore replaces the whole database",
             "title": "Drop Existing",
             "type": "boolean"
           },
@@ -3667,6 +5823,214 @@
           }
         },
         "title": "RestoreBackupRequest",
+        "type": "object"
+      },
+      "ReviewChecks": {
+        "additionalProperties": false,
+        "properties": {
+          "classification": {
+            "default": false,
+            "title": "Classification",
+            "type": "boolean"
+          },
+          "entity": {
+            "default": false,
+            "title": "Entity",
+            "type": "boolean"
+          },
+          "evidence": {
+            "default": false,
+            "title": "Evidence",
+            "type": "boolean"
+          },
+          "kidney_phenotype": {
+            "default": false,
+            "title": "Kidney Phenotype",
+            "type": "boolean"
+          },
+          "lumping_splitting": {
+            "default": false,
+            "title": "Lumping Splitting",
+            "type": "boolean"
+          },
+          "summary": {
+            "default": false,
+            "title": "Summary",
+            "type": "boolean"
+          }
+        },
+        "title": "ReviewChecks",
+        "type": "object"
+      },
+      "ReviewCommentCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor_path": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor Path"
+          },
+          "body": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "ReviewCommentCreateRequest",
+        "type": "object"
+      },
+      "ReviewCommentResponse": {
+        "properties": {
+          "anchor_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor Path"
+          },
+          "association_id": {
+            "title": "Association Id",
+            "type": "integer"
+          },
+          "author_id": {
+            "title": "Author Id",
+            "type": "integer"
+          },
+          "author_name": {
+            "title": "Author Name",
+            "type": "string"
+          },
+          "author_role": {
+            "title": "Author Role",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "can_edit": {
+            "default": false,
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "external_comment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Comment Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "resolved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "association_id",
+          "author_id",
+          "author_name",
+          "author_role",
+          "body",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ReviewCommentResponse",
+        "type": "object"
+      },
+      "ReviewCommentUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "maxLength": 5000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "resolved"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "ReviewCommentUpdateRequest",
         "type": "object"
       },
       "ReviewDecision": {
@@ -3980,6 +6344,202 @@
         "title": "SubgraphRequest",
         "type": "object"
       },
+      "SubmitReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "$ref": "#/components/schemas/ReviewChecks"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "maxLength": 5000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "decision": {
+            "enum": [
+              "release",
+              "release_minor_edits",
+              "do_not_release",
+              "outside_expertise"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "expected_updated_at": {
+            "format": "date-time",
+            "title": "Expected Updated At",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "maximum": 10.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "time_spent_seconds": {
+            "anyOf": [
+              {
+                "maximum": 86400.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Spent Seconds"
+          }
+        },
+        "required": [
+          "expected_updated_at",
+          "checks",
+          "decision"
+        ],
+        "title": "SubmitReviewRequest",
+        "type": "object"
+      },
+      "SubmittedReviewResponse": {
+        "properties": {
+          "assignment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Id"
+          },
+          "assignment_state": {
+            "title": "Assignment State",
+            "type": "string"
+          },
+          "association_id": {
+            "title": "Association Id",
+            "type": "integer"
+          },
+          "association_updated_at": {
+            "format": "date-time",
+            "title": "Association Updated At",
+            "type": "string"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ReviewChecks"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "release",
+              "release_minor_edits",
+              "do_not_release",
+              "outside_expertise"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "human_reviewed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Reviewed At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "review_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in_review",
+                  "changes_requested",
+                  "under_discussion"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review State"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "time_spent_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Spent Seconds"
+          }
+        },
+        "required": [
+          "id",
+          "association_id",
+          "assignment_id",
+          "score",
+          "decision",
+          "comment",
+          "checks",
+          "time_spent_seconds",
+          "created_at",
+          "association_updated_at",
+          "review_state",
+          "human_reviewed_at",
+          "assignment_state"
+        ],
+        "title": "SubmittedReviewResponse",
+        "type": "object"
+      },
       "Token": {
         "description": "JWT token response",
         "properties": {
@@ -4042,6 +6602,49 @@
         "title": "UpdateSettingRequest",
         "type": "object"
       },
+      "UserProfileUpdate": {
+        "additionalProperties": false,
+        "description": "Self-service profile credit fields (never role, email, or account status).",
+        "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "display_consent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Consent"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          }
+        },
+        "title": "UserProfileUpdate",
+        "type": "object"
+      },
       "UserRegister": {
         "description": "User registration request (admin only)",
         "properties": {
@@ -4069,7 +6672,7 @@
           },
           "role": {
             "default": "viewer",
-            "pattern": "^(admin|curator|viewer)$",
+            "pattern": "^(admin|curator|reviewer|viewer)$",
             "title": "Role",
             "type": "string"
           },
@@ -4092,10 +6695,40 @@
       "UserResponse": {
         "description": "User response (public data)",
         "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "clinical_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Groups"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "display_consent": {
+            "default": false,
+            "title": "Display Consent",
+            "type": "boolean"
           },
           "email": {
             "title": "Email",
@@ -4136,6 +6769,17 @@
             ],
             "title": "Last Login"
           },
+          "orcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
           "permissions": {
             "items": {
               "type": "string"
@@ -4174,6 +6818,52 @@
       "UserUpdate": {
         "description": "User update request (admin only)",
         "properties": {
+          "affiliation": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "clinical_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "complement",
+                    "cakut",
+                    "glomerulopathy",
+                    "cyst_cilio",
+                    "tubulopathy",
+                    "nephrolithiasis",
+                    "neoplasia"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Groups"
+          },
+          "display_consent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Consent"
+          },
           "email": {
             "anyOf": [
               {
@@ -4220,10 +6910,22 @@
             ],
             "title": "Is Verified"
           },
+          "orcid": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
           "role": {
             "anyOf": [
               {
-                "pattern": "^(admin|curator|viewer)$",
+                "pattern": "^(admin|curator|reviewer|viewer)$",
                 "type": "string"
               },
               {
@@ -4317,7 +7019,7 @@
   "info": {
     "description": "RESTful API for kidney disease gene curation, evidence aggregation, and real-time data pipeline management",
     "title": "Kidney Genetics Database API",
-    "version": "0.23.0"
+    "version": "0.36.7"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -4349,7 +7051,7 @@
     },
     "/api/admin/backups": {
       "get": {
-        "description": "List all backups with optional status filter",
+        "description": "List backups, newest first; total counts all that match the filters",
         "operationId": "list_backups_api_admin_backups_get",
         "parameters": [
           {
@@ -4363,6 +7065,20 @@
               "maximum": 200,
               "minimum": 1,
               "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Result offset",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Result offset",
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
               "type": "integer"
             }
           },
@@ -4382,6 +7098,43 @@
               ],
               "description": "Filter by status",
               "title": "Status"
+            }
+          },
+          {
+            "description": "Filter by trigger",
+            "in": "query",
+            "name": "trigger_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BackupTrigger"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by trigger",
+              "title": "Trigger Source"
+            }
+          },
+          {
+            "description": "Text in the filename or description",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Text in the filename or description",
+              "title": "Search"
             }
           }
         ],
@@ -4451,7 +7204,7 @@
     },
     "/api/admin/backups/create": {
       "post": {
-        "description": "Create a database backup (admin only).\n\nOptions:\n- include_logs: Include system log tables\n- include_cache: Include cache tables\n- compression_level: 0-9 (higher = better compression, slower)\n- parallel_jobs: Number of parallel dump jobs (faster on multi-core)",
+        "description": "Create a database backup (admin only).\n\nOptions:\n- include_logs: Include system log rows\n- include_cache: Include cached rows\n- compression_level: 0-9 (higher = better compression, slower)",
         "operationId": "create_backup_api_admin_backups_create_post",
         "requestBody": {
           "content": {
@@ -4500,7 +7253,7 @@
     },
     "/api/admin/backups/restore/{backup_id}": {
       "post": {
-        "description": "Restore database from backup (admin only).\n\n⚠️ WARNING: This will replace the current database!\n\nOptions:\n- create_safety_backup: Create backup before restore (RECOMMENDED)\n- drop_existing: Drop current database (required for clean restore)\n- run_analyze: Run ANALYZE after restore (RECOMMENDED for performance)",
+        "description": "Restore database from backup (admin only).\n\n⚠️ WARNING: This will replace the current database!\n\nAll or nothing: a failed restore leaves the database unchanged. The list of backups\nsurvives, and so do the system logs unless the backup contains log rows. If the result\nsays migration_required, restart the backend to upgrade the restored schema.\n\nOptions:\n- create_safety_backup: Create backup before restore (RECOMMENDED)\n- run_analyze: Run ANALYZE after restore (RECOMMENDED for performance)",
         "operationId": "restore_backup_api_admin_backups_restore__backup_id__post",
         "parameters": [
           {
@@ -4731,6 +7484,33 @@
         ]
       }
     },
+    "/api/admin/cache": {
+      "delete": {
+        "description": "Clear every namespace in memory and database.",
+        "operationId": "clear_cache_api_admin_cache_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheClearResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Clear Cache",
+        "tags": [
+          "Administration - Cache Management"
+        ]
+      }
+    },
     "/api/admin/cache/cleanup": {
       "post": {
         "description": "Manually trigger cleanup of expired cache entries.",
@@ -4776,6 +7556,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Cache Config",
         "tags": [
           "Administration - Cache Management"
@@ -4800,6 +7585,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Database Pool Health",
         "tags": [
           "Administration - Cache Management"
@@ -4822,6 +7612,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Cache Health",
         "tags": [
           "Administration - Cache Management"
@@ -4892,6 +7687,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "List Cache Keys",
         "tags": [
           "Administration - Cache Management"
@@ -4912,6 +7712,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Prometheus Metrics",
         "tags": [
           "Administration - Cache Management"
@@ -4920,7 +7725,7 @@
     },
     "/api/admin/cache/monitoring/clear-all": {
       "post": {
-        "description": "Clear all data source caches.\n\nThis endpoint clears all cache entries across all data sources.\nUse with caution as this will impact performance until caches are rebuilt.",
+        "description": "Clear every cache namespace.\n\nUse with caution as this will impact performance until caches are rebuilt.",
         "operationId": "clear_all_caches_api_admin_cache_monitoring_clear_all_post",
         "responses": {
           "200": {
@@ -4965,6 +7770,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Monitoring Dashboard",
         "tags": [
           "Administration - Cache Management"
@@ -4989,6 +7799,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Cache System Health",
         "tags": [
           "Administration - Cache Management"
@@ -5013,6 +7828,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Performance Metrics",
         "tags": [
           "Administration - Cache Management"
@@ -5094,6 +7914,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Cache Stats",
         "tags": [
           "Administration - Cache Management"
@@ -5137,54 +7962,12 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Get Namespace Stats",
-        "tags": [
-          "Administration - Cache Management"
-        ]
-      }
-    },
-    "/api/admin/cache/warm": {
-      "post": {
-        "description": "Warm up cache by preloading data from specified sources.\n\nThis endpoint can be used to preload frequently accessed data\nto improve performance during peak usage.",
-        "operationId": "warm_cache_api_admin_cache_warm_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CacheWarmRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CacheWarmResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
         "security": [
           {
             "OAuth2PasswordBearer": []
           }
         ],
-        "summary": "Warm Cache",
+        "summary": "Get Namespace Stats",
         "tags": [
           "Administration - Cache Management"
         ]
@@ -5401,6 +8184,25 @@
               ],
               "description": "Request ID filter",
               "title": "Request Id"
+            }
+          },
+          {
+            "description": "Case-insensitive text to find in the message",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive text to find in the message",
+              "title": "Search"
             }
           },
           {
@@ -5635,6 +8437,356 @@
         "summary": "Get Log Statistics",
         "tags": [
           "Administration - Logging"
+        ]
+      }
+    },
+    "/api/admin/reviews/assign-genes": {
+      "post": {
+        "description": "Admin: assign an explicit list of unassigned AI-pending genes to a reviewer.",
+        "operationId": "assign_genes_api_admin_reviews_assign_genes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignGenesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchAssignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Assign Genes",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/assignments": {
+      "get": {
+        "description": "Admin: every open assignment, the longest-due first.",
+        "operationId": "list_open_assignments_api_admin_reviews_assignments_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OpenAssignmentItem"
+                  },
+                  "title": "Response List Open Assignments Api Admin Reviews Assignments Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Open Assignments",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/assignments/{assignment_id}/release": {
+      "post": {
+        "description": "Admin: return an assigned gene to the pool, or reassign it to another reviewer.",
+        "operationId": "release_assignment_api_admin_reviews_assignments__assignment_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assignment_id",
+            "required": true,
+            "schema": {
+              "title": "Assignment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReleaseAssignmentRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseAssignmentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Release Assignment",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/federation-status": {
+      "get": {
+        "description": "Report which Gene Curator federation features are configured on this server.",
+        "operationId": "federation_status_api_admin_reviews_federation_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Federation Status",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/groups/{clinical_group}/assign-next-batch": {
+      "post": {
+        "description": "Admin: assign the next 10-gene batch to the least-loaded reviewer in `clinical_group`.",
+        "operationId": "assign_next_batch_api_admin_reviews_groups__clinical_group__assign_next_batch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "clinical_group",
+            "required": true,
+            "schema": {
+              "title": "Clinical Group",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchAssignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Assign Next Batch",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/invite": {
+      "post": {
+        "description": "Admin: invite a domain expert reviewer and email a set-password link.",
+        "operationId": "invite_reviewer_api_admin_reviews_invite_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteReviewerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteReviewerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Invite Reviewer",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/overview": {
+      "get": {
+        "description": "Admin overview: counts, needs-attention items, and per-group progress.",
+        "operationId": "admin_overview_api_admin_reviews_overview_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminReviewOverviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Admin Overview",
+        "tags": [
+          "Administration - Expert Review"
+        ]
+      }
+    },
+    "/api/admin/reviews/users/{user_id}/provision-gene-curator": {
+      "post": {
+        "description": "Admin: create or link a Gene Curator scope account for an existing KGDB user.",
+        "operationId": "provision_user_gene_curator_api_admin_reviews_users__user_id__provision_gene_curator_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProvisionGeneCuratorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvisionGeneCuratorResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Provision User Gene Curator",
+        "tags": [
+          "Administration - Expert Review"
         ]
       }
     },
@@ -5957,169 +9109,6 @@
         ]
       }
     },
-    "/api/admin/shadow-tests/results": {
-      "get": {
-        "description": "Get historical shadow test results from monitoring.\n\nRetrieves metrics from the last N hours.",
-        "operationId": "get_shadow_test_results_api_admin_shadow_tests_results_get",
-        "parameters": [
-          {
-            "description": "Hours of history to retrieve",
-            "in": "query",
-            "name": "hours",
-            "required": false,
-            "schema": {
-              "default": 24,
-              "description": "Hours of history to retrieve",
-              "title": "Hours",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Shadow Test Results Api Admin Shadow Tests Results Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "summary": "Get Shadow Test Results",
-        "tags": [
-          "Administration - Shadow Testing"
-        ]
-      }
-    },
-    "/api/admin/shadow-tests/run-batch": {
-      "post": {
-        "description": "Run shadow tests for all configured endpoints.\n\nReturns summary report of all test results.",
-        "operationId": "run_batch_shadow_tests_api_admin_shadow_tests_run_batch_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Run Batch Shadow Tests Api Admin Shadow Tests Run Batch Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "summary": "Run Batch Shadow Tests",
-        "tags": [
-          "Administration - Shadow Testing"
-        ]
-      }
-    },
-    "/api/admin/shadow-tests/run-single": {
-      "post": {
-        "description": "Run a single shadow test for a specific endpoint.\n\nTests both old and new implementations and compares results.",
-        "operationId": "run_single_shadow_test_api_admin_shadow_tests_run_single_post",
-        "parameters": [
-          {
-            "description": "Endpoint to test",
-            "in": "query",
-            "name": "endpoint",
-            "required": true,
-            "schema": {
-              "description": "Endpoint to test",
-              "title": "Endpoint",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Run Single Shadow Test Api Admin Shadow Tests Run Single Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "summary": "Run Single Shadow Test",
-        "tags": [
-          "Administration - Shadow Testing"
-        ]
-      }
-    },
-    "/api/admin/shadow-tests/validate-migration": {
-      "post": {
-        "description": "Validate if the system is ready for full migration to views.\n\nRuns comprehensive tests and checks thresholds.",
-        "operationId": "validate_migration_readiness_api_admin_shadow_tests_validate_migration_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Validate Migration Readiness Api Admin Shadow Tests Validate Migration Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "summary": "Validate Migration Readiness",
-        "tags": [
-          "Administration - Shadow Testing"
-        ]
-      }
-    },
     "/api/annotations/batch": {
       "post": {
         "description": "Get annotations for multiple genes in batch.\n\nArgs:\n    gene_ids: List of gene IDs\n    sources: Optional source filter\n    db: Database session\n\nReturns:\n    Batch annotation results",
@@ -6375,7 +9364,7 @@
     },
     "/api/annotations/percentiles/refresh": {
       "post": {
-        "description": "Trigger global percentile recalculation for an annotation source.\n\nAdmin only. Runs in background to avoid blocking.\n\nArgs:\n    source: Source name (string_ppi, gnomad, gtex)\n    background_tasks: FastAPI background tasks\n    db: Database session\n    current_user: Admin user\n\nReturns:\n    Status response",
+        "description": "Trigger global percentile recalculation for an annotation source.\n\nAdmin only. Runs in background to avoid blocking.\n\nArgs:\n    source: Source name; only string_ppi stores percentiles\n    background_tasks: FastAPI background tasks\n    current_user: Admin user\n\nReturns:\n    Status response",
         "operationId": "refresh_global_percentiles_api_annotations_percentiles_refresh_post",
         "parameters": [
           {
@@ -6493,6 +9482,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Pipeline Status",
         "tags": [
           "Core Resources - Annotations"
@@ -6731,6 +9725,8 @@
             "schema": {
               "default": 7,
               "description": "Number of days to look back for new genes",
+              "maximum": 365,
+              "minimum": 1,
               "title": "Days Back",
               "type": "integer"
             }
@@ -6955,6 +9951,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Scheduled Jobs",
         "tags": [
           "Core Resources - Annotations"
@@ -7285,6 +10286,373 @@
         "tags": [
           "Authentication",
           "Authentication"
+        ]
+      },
+      "patch": {
+        "description": "Update the signed-in user's public credit preferences (ORCID, affiliation, consent).",
+        "operationId": "update_current_user_profile_api_auth_me_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserProfileUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Update Current User Profile",
+        "tags": [
+          "Authentication",
+          "Authentication"
+        ]
+      }
+    },
+    "/api/auth/oauth/exchange": {
+      "post": {
+        "description": "Exchange a short-lived single-use OAuth handoff code for KGDB JWT session tokens.",
+        "operationId": "exchange_oauth_handoff_api_auth_oauth_exchange_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Exchange Oauth Handoff",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
+        ]
+      }
+    },
+    "/api/auth/oauth/gene-curator/callback": {
+      "get": {
+        "description": "Handle Gene Curator OAuth callback, verify PKCE + state, and issue one-time handoff.",
+        "operationId": "gene_curator_oauth_callback_api_auth_oauth_gene_curator_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Gene Curator Oauth Callback",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
+        ]
+      }
+    },
+    "/api/auth/oauth/gene-curator/link": {
+      "post": {
+        "description": "Start linking a Gene Curator account to the signed-in user.\n\nThe browser then goes to the returned URL. The session token stays in the request header,\nso it never reaches a URL, a proxy log or the browser history.",
+        "operationId": "link_gene_curator_account_api_auth_oauth_gene_curator_link_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthLinkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Link Gene Curator Account",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
+        ]
+      }
+    },
+    "/api/auth/oauth/gene-curator/start": {
+      "get": {
+        "description": "Start an OAuth 2.1 + PKCE S256 sign-in against Gene Curator.",
+        "operationId": "start_gene_curator_oauth_api_auth_oauth_gene_curator_start_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "const": "login",
+              "default": "login",
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "next",
+            "required": false,
+            "schema": {
+              "default": "/reviews",
+              "title": "Next",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Gene Curator Oauth",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
+        ]
+      }
+    },
+    "/api/auth/oauth/identities": {
+      "get": {
+        "description": "Return external federated identities linked to the signed-in user.",
+        "operationId": "list_my_identities_api_auth_oauth_identities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LinkedIdentityResponse"
+                  },
+                  "title": "Response List My Identities Api Auth Oauth Identities Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List My Identities",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
+        ]
+      }
+    },
+    "/api/auth/oauth/identities/{provider}": {
+      "delete": {
+        "description": "Unlink an external identity from the signed-in user.",
+        "operationId": "unlink_my_identity_api_auth_oauth_identities__provider__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Unlink My Identity",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
+        ]
+      }
+    },
+    "/api/auth/oauth/providers": {
+      "get": {
+        "description": "Return enabled federated sign-in providers (public endpoint for Login UI).",
+        "operationId": "list_oauth_providers_api_auth_oauth_providers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthProvidersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Oauth Providers",
+        "tags": [
+          "Authentication",
+          "Authentication - OAuth Federation"
         ]
       }
     },
@@ -7637,6 +11005,93 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "description": "Search: gene symbol or disease ID prefix, or text in the disease name",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search: gene symbol or disease ID prefix, or text in the disease name",
+              "title": "Q"
+            }
+          },
+          {
+            "description": "Only these classifications (repeat the parameter)",
+            "in": "query",
+            "name": "evidence_strength",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "Definitive",
+                      "Strong",
+                      "Moderate",
+                      "Limited",
+                      "Disputed",
+                      "Refuted",
+                      "No Known Disease Relationship",
+                      "Established association",
+                      "Likely association",
+                      "Uncertain association",
+                      "Refuted association"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only these classifications (repeat the parameter)",
+              "title": "Evidence Strength"
+            }
+          },
+          {
+            "description": "Sorted within each relationship type",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "gene",
+              "description": "Sorted within each relationship type",
+              "enum": [
+                "gene",
+                "disease",
+                "classification",
+                "points",
+                "published",
+                "updated"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_order",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Sort Order",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7755,6 +11210,18 @@
             }
           },
           {
+            "description": "Only AI-approved records awaiting a human",
+            "in": "query",
+            "name": "pending_human",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only AI-approved records awaiting a human",
+              "title": "Pending Human",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "query",
             "name": "limit",
             "required": false,
@@ -7775,6 +11242,93 @@
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Search: gene symbol or disease ID prefix, or text in the disease name",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search: gene symbol or disease ID prefix, or text in the disease name",
+              "title": "Q"
+            }
+          },
+          {
+            "description": "Only these classifications (repeat the parameter)",
+            "in": "query",
+            "name": "evidence_strength",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "Definitive",
+                      "Strong",
+                      "Moderate",
+                      "Limited",
+                      "Disputed",
+                      "Refuted",
+                      "No Known Disease Relationship",
+                      "Established association",
+                      "Likely association",
+                      "Uncertain association",
+                      "Refuted association"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only these classifications (repeat the parameter)",
+              "title": "Evidence Strength"
+            }
+          },
+          {
+            "description": "Sorted within each relationship type",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "gene",
+              "description": "Sorted within each relationship type",
+              "enum": [
+                "gene",
+                "disease",
+                "classification",
+                "points",
+                "published",
+                "updated"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_order",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Sort Order",
+              "type": "string"
             }
           }
         ],
@@ -7863,6 +11417,64 @@
           }
         ],
         "summary": "Update Association",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      }
+    },
+    "/api/curation/associations/{record_id}/human-review": {
+      "post": {
+        "description": "Mark a published AI-approved Gene Curator import as human-reviewed (#639).",
+        "operationId": "human_review_association_api_curation_associations__record_id__human_review_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "title": "Record Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssociationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Human Review Association",
         "tags": [
           "Core Resources - Curated Associations"
         ]
@@ -8024,6 +11636,203 @@
           }
         ],
         "summary": "Submit Association",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      }
+    },
+    "/api/curation/reports/": {
+      "get": {
+        "description": "Reports with reporter contact details (curators and admins).",
+        "operationId": "list_reports_api_curation_reports__get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(open|resolved|dismissed)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "gene_symbol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Gene Symbol"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Reports",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      },
+      "post": {
+        "description": "Public: report a problem or suggestion on a published curated association.",
+        "operationId": "create_report_api_curation_reports__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Create Report Api Curation Reports  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Report",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      }
+    },
+    "/api/curation/reports/{report_id}": {
+      "patch": {
+        "operationId": "update_report_api_curation_reports__report_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Update Report",
         "tags": [
           "Core Resources - Curated Associations"
         ]
@@ -8813,6 +12622,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 500,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -8823,6 +12634,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "minimum": 0,
               "title": "Offset",
               "type": "integer"
             }
@@ -9092,6 +12904,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 500,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -9102,6 +12916,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "minimum": 0,
               "title": "Offset",
               "type": "integer"
             }
@@ -9698,7 +13513,7 @@
     },
     "/api/releases/": {
       "get": {
-        "description": "List all data releases.\n\nReturns releases ordered by version (newest first).\nOptionally filter by status.",
+        "description": "List all data releases.\n\nReturns releases ordered by version (newest first).\nOptionally filter by status. Only admins see unpublished releases.",
         "operationId": "list_releases_api_releases__get",
         "parameters": [
           {
@@ -9837,7 +13652,7 @@
     },
     "/api/releases/{release_id}": {
       "delete": {
-        "description": "Delete a draft release (admin only).\n\nOnly draft releases can be deleted. Published releases are immutable\nfor data integrity and citation purposes.\n\nArgs:\n    release_id: ID of release to delete\n    current_user: Authenticated admin user\n\nReturns:\n    Success message\n\nRaises:\n    404: Release not found\n    400: Release already published",
+        "description": "Delete a draft release (admin only).\n\nOnly draft releases can be deleted. Published releases are immutable\nfor data integrity and citation purposes.\n\nArgs:\n    release_id: ID of release to delete\n    current_user: Authenticated admin user\n\nReturns:\n    Success message\n\nRaises:\n    404: Release not found\n    409: Another request is changing the release\n    422: Release is not a draft without a DOI\n    503: The release may have a DOI; the message says what to do",
         "operationId": "delete_release_api_releases__release_id__delete",
         "parameters": [
           {
@@ -9887,7 +13702,7 @@
         ]
       },
       "patch": {
-        "description": "Update a draft release (admin only).\n\nOnly draft releases can be updated. Published releases are immutable.\n\nArgs:\n    release_id: ID of release to update\n    update_data: Fields to update (version and/or release_notes)\n    current_user: Authenticated admin user\n\nReturns:\n    Updated release\n\nRaises:\n    404: Release not found\n    400: Release already published or version exists",
+        "description": "Update a draft release (admin only).\n\nOnly draft releases can be updated. Published releases are immutable.\n\nArgs:\n    release_id: ID of release to update\n    update_data: Fields to update (version and/or release_notes)\n    current_user: Authenticated admin user\n\nReturns:\n    Updated release\n\nRaises:\n    404: Release not found\n    409: Another request is changing the release\n    422: Release is not an editable draft or version exists",
         "operationId": "update_release_api_releases__release_id__patch",
         "parameters": [
           {
@@ -9945,7 +13760,7 @@
     },
     "/api/releases/{release_id}/publish": {
       "post": {
-        "description": "Publish a release (admin only).\n\nThis operation:\n1. Exports current genes to an immutable JSON snapshot\n2. Calculates SHA256 checksum\n3. Updates release record with metadata\nLive gene rows are left unchanged.\n\nArgs:\n    release_id: ID of release to publish\n    current_user: Authenticated admin user\n\nReturns:\n    Published release with export metadata\n\nRaises:\n    404: Release not found\n    400: Release already published",
+        "description": "Publish a release (admin only).\n\nThis operation:\n1. Exports current genes to an immutable JSON snapshot\n2. Calculates SHA256 checksum\n3. Mints a DOI, if Zenodo is configured\n4. Updates release record with metadata\nLive gene rows are left unchanged. The status is \"publishing\" meanwhile; a release left in\nthat state by a crash can be published again after 30 minutes.\n\nArgs:\n    release_id: ID of release to publish\n    current_user: Authenticated admin user\n\nReturns:\n    Published release with export metadata\n\nRaises:\n    404: Release not found\n    409: Release is being published\n    422: Release already published\n    503: Publishing had to stop; the message says what to do",
         "operationId": "publish_release_api_releases__release_id__publish_post",
         "parameters": [
           {
@@ -9993,7 +13808,7 @@
     },
     "/api/releases/{version}": {
       "get": {
-        "description": "Get release metadata by version.\n\nArgs:\n    version: CalVer version string (e.g., \"2025.10\")\n\nReturns:\n    Release metadata including export path, checksum, and citation info\n\nRaises:\n    404: Release not found",
+        "description": "Get release metadata by version.\n\nArgs:\n    version: CalVer version string (e.g., \"2025.10\")\n\nReturns:\n    Release metadata including checksum and citation info\n\nRaises:\n    404: Release not found, or not published and the caller is not an admin",
         "operationId": "get_release_api_releases__version__get",
         "parameters": [
           {
@@ -10077,7 +13892,7 @@
     },
     "/api/releases/{version}/genes": {
       "get": {
-        "description": "Get genes from a specific release.\n\nServed from the release's immutable export snapshot, so results do not\nchange as the live gene set evolves.\n\nArgs:\n    version: Release version\n    limit: Maximum genes to return\n    offset: Pagination offset\n\nReturns:\n    Paginated list of genes from the release\n\nRaises:\n    404: Release not found\n    400: Release not published",
+        "description": "Get genes from a specific release.\n\nServed from the release's immutable export snapshot, so results do not\nchange as the live gene set evolves.\n\nArgs:\n    version: Release version\n    limit: Maximum genes to return\n    offset: Pagination offset\n\nReturns:\n    Paginated list of genes from the release\n\nRaises:\n    404: Release not found, or not published and the caller is not an admin\n    422: Release not published",
         "operationId": "get_release_genes_api_releases__version__genes_get",
         "parameters": [
           {
@@ -10143,6 +13958,386 @@
         ]
       }
     },
+    "/api/reviews/associations/{association_id}": {
+      "post": {
+        "description": "Submit an expert review decision on an assigned AI-curated association.",
+        "operationId": "submit_review_api_reviews_associations__association_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "association_id",
+            "required": true,
+            "schema": {
+              "title": "Association Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmittedReviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Submit Review",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
+    "/api/reviews/associations/{association_id}/comments": {
+      "get": {
+        "description": "List internal threaded review comments for an association (never public).",
+        "operationId": "list_association_comments_api_reviews_associations__association_id__comments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "association_id",
+            "required": true,
+            "schema": {
+              "title": "Association Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewCommentResponse"
+                  },
+                  "title": "Response List Association Comments Api Reviews Associations  Association Id  Comments Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Association Comments",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      },
+      "post": {
+        "description": "Post an internal review comment anchored to an evidence section/row or reply.",
+        "operationId": "create_association_comment_api_reviews_associations__association_id__comments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "association_id",
+            "required": true,
+            "schema": {
+              "title": "Association Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewCommentCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewCommentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Create Association Comment",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
+    "/api/reviews/batches/pull": {
+      "post": {
+        "description": "Pull the next 10-gene batch once the reviewer's current batch is finished.",
+        "operationId": "pull_batch_api_reviews_batches_pull_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PullBatchRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchAssignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Pull Batch",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
+    "/api/reviews/comments/{comment_id}": {
+      "patch": {
+        "description": "Edit comment body (author only) or resolve/reopen a review comment.",
+        "operationId": "update_review_comment_api_reviews_comments__comment_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "title": "Comment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewCommentUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewCommentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Update Review Comment",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
+    "/api/reviews/genes/{symbol}": {
+      "get": {
+        "description": "Return the signed-in reviewer's assignment context and own reviews for a gene.",
+        "operationId": "gene_review_context_api_reviews_genes__symbol__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "title": "Symbol",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneReviewContextResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Gene Review Context",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
+    "/api/reviews/my-queue": {
+      "get": {
+        "description": "Return the signed-in reviewer's current batch queue.",
+        "operationId": "my_queue_api_reviews_my_queue_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyQueueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "My Queue",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
+    "/api/reviews/my-queue/count": {
+      "get": {
+        "description": "Return count of open assigned genes for the header badge.",
+        "operationId": "my_queue_count_api_reviews_my_queue_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenCountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "My Queue Count",
+        "tags": [
+          "Core Resources - Expert Review"
+        ]
+      }
+    },
     "/api/staging/normalization/logs": {
       "get": {
         "description": "Get gene normalization logs for debugging and analysis",
@@ -10157,6 +14352,7 @@
               "default": 100,
               "description": "Maximum number of logs to return",
               "maximum": 500,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -10237,6 +14433,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Normalization Stats",
         "tags": [
           "Pipeline - Staging"
@@ -10372,6 +14573,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Get Staging Stats",
         "tags": [
           "Pipeline - Staging"
@@ -10753,6 +14959,268 @@
         ]
       }
     },
+    "/api/users/me/notification-prefs": {
+      "get": {
+        "operationId": "get_prefs_api_users_me_notification_prefs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationPref"
+                  },
+                  "title": "Response Get Prefs Api Users Me Notification Prefs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Get Prefs",
+        "tags": [
+          "Authentication"
+        ]
+      },
+      "put": {
+        "operationId": "put_prefs_api_users_me_notification_prefs_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationPref"
+                  },
+                  "title": "Response Put Prefs Api Users Me Notification Prefs Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Put Prefs",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/volunteer-applications/": {
+      "get": {
+        "description": "Applications with applicant contact details (admins only).",
+        "operationId": "list_applications_api_volunteer_applications__get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(pending|approved|rejected)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplicationList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Applications",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      },
+      "post": {
+        "description": "Public: apply to curate a gene. Stored data is never echoed.",
+        "operationId": "create_application_api_volunteer_applications__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Create Application Api Volunteer Applications  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Application",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      }
+    },
+    "/api/volunteer-applications/{application_id}/decision": {
+      "post": {
+        "operationId": "decide_application_api_volunteer_applications__application_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Decide Application",
+        "tags": [
+          "Core Resources - Curated Associations"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "description": "Health check endpoint for monitoring and load balancers",
@@ -10761,13 +15229,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Health Check Health Get",
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "Successful Response"

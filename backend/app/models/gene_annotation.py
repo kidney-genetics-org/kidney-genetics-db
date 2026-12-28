@@ -41,10 +41,8 @@ class GeneAnnotation(Base, TimestampMixin):
     __tablename__ = "gene_annotations"
     __table_args__ = (UniqueConstraint("gene_id", "source", name="unique_gene_source"),)
 
-    id = Column(BigInteger, primary_key=True, index=True)
-    gene_id = Column(
-        BigInteger, ForeignKey("genes.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    id = Column(BigInteger, primary_key=True)
+    gene_id = Column(BigInteger, ForeignKey("genes.id", ondelete="CASCADE"), nullable=False)
     source = Column(String(50), nullable=False, index=True)
     version = Column(String(20))
     annotations = Column(JSONB, nullable=False)
@@ -93,7 +91,7 @@ class AnnotationSource(Base, TimestampMixin):
 
     __tablename__ = "annotation_sources"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     source_name = Column(Text, unique=True, nullable=False)
     display_name = Column(Text, nullable=False)
     version = Column(Text, nullable=False, default="1.0")
@@ -126,7 +124,7 @@ class AnnotationHistory(Base):
 
     __tablename__ = "annotation_history"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     gene_id = Column(BigInteger, ForeignKey("genes.id"), index=True)
     source = Column(String(50), index=True)
     operation = Column(String(20))  # 'insert', 'update', 'delete'

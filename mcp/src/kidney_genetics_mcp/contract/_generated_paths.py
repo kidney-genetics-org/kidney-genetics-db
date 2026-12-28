@@ -10,7 +10,7 @@ from __future__ import annotations
 
 
 GENES = "/api/genes/"
-GENES_RESOLVE = "/api/genes/resolve"  # Wave 1b — not yet in OpenAPI snapshot
+GENES_RESOLVE = "/api/genes/resolve"
 GENES_BY_GENE_SYMBOL = "/api/genes/{gene_symbol}"
 GENES_BY_GENE_SYMBOL_EVIDENCE = "/api/genes/{gene_symbol}/evidence"
 ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS = (
@@ -23,6 +23,7 @@ ANNOTATIONS_SOURCES = "/api/annotations/sources"
 STATISTICS_SUMMARY = "/api/statistics/summary"
 DATASOURCES = "/api/datasources/"
 RELEASES = "/api/releases/"
+CURATION_ASSOCIATIONS = "/api/curation/associations/"
 VERSION = "/version"
 
 ALL_PATHS: tuple[str, ...] = (
@@ -36,5 +37,6 @@ ALL_PATHS: tuple[str, ...] = (
     STATISTICS_SUMMARY,
     DATASOURCES,
     RELEASES,
+    CURATION_ASSOCIATIONS,
     VERSION,
 )

@@ -236,7 +236,7 @@ class RateLimiter:
 
         Returns:
             ``True`` when allowed, ``False`` when it should be rejected with a
-            ``upstream_unavailable`` error.
+            ``rate_limited`` error.
         """
         if not await self._allow_global():
             return False

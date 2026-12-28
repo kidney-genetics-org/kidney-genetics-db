@@ -47,7 +47,6 @@ const mockState = vi.hoisted(() => ({
   getCacheStats: vi.fn(),
   getCacheNamespaces: vi.fn(),
   getCacheHealth: vi.fn(),
-  warmCache: vi.fn(),
   loadBackups: vi.fn(),
   loadBackupStats: vi.fn(),
   apiGet: vi.fn(),
@@ -83,7 +82,6 @@ vi.mock('@/api/admin/cache', () => ({
   getCacheStats: mockState.getCacheStats,
   getCacheNamespaces: mockState.getCacheNamespaces,
   getCacheHealth: mockState.getCacheHealth,
-  warmCache: mockState.warmCache,
   clearAllCache: vi.fn(),
   clearNamespace: vi.fn(),
   getNamespaceDetails: vi.fn()
@@ -745,7 +743,8 @@ describe('Admin modal, pagination & cache fixes', () => {
     mockState.loadBackupStats.mockResolvedValue({
       total_backups: 60,
       latest_backup_date: null,
-      total_size_gb: 1,
+      total_size_gb: 0,
+      total_size_bytes: 1536,
       retention_days: 30
     })
     mockState.loadBackups.mockResolvedValue({ backups: [], total: 60 })
@@ -755,6 +754,7 @@ describe('Admin modal, pagination & cache fixes', () => {
     await flushPromises()
 
     expect(w.text()).not.toContain('Time Range')
+    expect(w.text()).toContain('1.50 KB') // 0 when rounded to GB
 
     await w.get('button[aria-label="Next page"]').trigger('click')
     await flushPromises()
@@ -774,14 +774,13 @@ describe('Admin modal, pagination & cache fixes', () => {
     w.unmount()
   })
 
-  it('AdminCacheManagement guards zero hit_rate division and clears warmTimeout on unmount', async () => {
+  it('AdminCacheManagement guards zero hit_rate division and stops polling on unmount', async () => {
     vi.useFakeTimers()
     mockState.getCacheStats
       .mockResolvedValueOnce({ data: { hit_rate: 0, total_entries: 0 } })
       .mockResolvedValueOnce({ data: { hit_rate: 0.5, total_entries: 10 } })
     mockState.getCacheNamespaces.mockResolvedValue({ data: [] })
     mockState.getCacheHealth.mockResolvedValue({ data: { status: 'healthy' } })
-    mockState.warmCache.mockResolvedValue({})
 
     const w = mount(() => h(TooltipProvider, () => h(AdminCacheManagement)), {
       global: { stubs: { AdminHeader: true } }
@@ -795,15 +794,12 @@ describe('Admin modal, pagination & cache fixes', () => {
     expect(w.text()).not.toContain('Infinity')
     expect(w.text()).not.toContain('NaN')
 
-    // Trigger warmCache, unmount before 2000ms timer fires -> no extra loadStats call
-    const callsBeforeWarm = mockState.getCacheStats.mock.calls.length
-    const warmBtn = w.findAll('button').find(b => b.text().includes('Warm Cache'))!
-    await warmBtn.trigger('click')
-    await flushPromises()
+    // Unmount before the 30 s poll fires -> no extra loadStats call
+    const callsBeforeUnmount = mockState.getCacheStats.mock.calls.length
     w.unmount()
 
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(mockState.getCacheStats.mock.calls.length).toBe(callsBeforeWarm)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mockState.getCacheStats.mock.calls.length).toBe(callsBeforeUnmount)
   })
 })
 

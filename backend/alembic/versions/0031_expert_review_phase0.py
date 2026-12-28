@@ -153,6 +153,25 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    reviews, assignments, states, profiles = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT (SELECT count(*) FROM gda_reviews),"
+                " (SELECT count(*) FROM review_assignments),"
+                " (SELECT count(*) FROM gene_disease_associations WHERE review_state IS NOT NULL),"
+                " (SELECT count(*) FROM users WHERE display_consent"
+                " OR num_nonnulls(orcid, affiliation, clinical_groups) > 0)"
+            )
+        )
+        .one()
+    )
+    if reviews or assignments or states or profiles:
+        raise RuntimeError(
+            f"cannot downgrade 0031: it would delete {reviews} expert reviews,"
+            f" {assignments} review assignments, {states} review states and the ORCID,"
+            f" affiliation, consent or clinical groups of {profiles} users"
+        )
     op.drop_index("ix_gda_reviews_reviewer_id", table_name="gda_reviews")
     op.drop_index("ix_gda_reviews_assignment_id", table_name="gda_reviews")
     op.drop_index("ix_gda_reviews_association_id", table_name="gda_reviews")

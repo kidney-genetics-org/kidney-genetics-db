@@ -45,7 +45,7 @@ class BackupJob(Base, TimestampMixin):
     __tablename__ = "backup_jobs"
 
     # Primary fields
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
 
     # Backup metadata
     filename = Column(String(500), unique=True, nullable=False)

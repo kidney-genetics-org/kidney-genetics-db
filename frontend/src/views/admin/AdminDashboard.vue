@@ -158,7 +158,7 @@ const SECTIONS = [
     '/admin/volunteer-applications'
   ],
   ['logs', 'System Logs', 'Search and filter application logs', '/admin/logs'],
-  ['cache', 'Cache Management', 'Inspect, warm and clear cache namespaces', '/admin/cache'],
+  ['cache', 'Cache Management', 'Inspect and clear cache namespaces', '/admin/cache'],
   ['users', 'User Management', 'Manage accounts, roles and access', '/admin/users'],
   ['settings', 'System Settings', 'Review and change application settings', '/admin/settings']
 ]

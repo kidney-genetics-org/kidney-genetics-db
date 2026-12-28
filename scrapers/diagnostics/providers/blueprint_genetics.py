@@ -13,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData, SubPanel
-from utils import clean_gene_symbol
+from utils import clean_gene_symbol, drop_footnote_marks, find_gene_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ class BlueprintGeneticsScraper(BaseDiagnosticScraper):
         """Extract gene symbols from a single Blueprint panel page"""
         self.logger.debug("Starting gene extraction from panel content")
         soup = BeautifulSoup(content, 'html.parser')
+        drop_footnote_marks(soup)
         genes = []
 
         # Try multiple selectors for Blueprint Genetics tables
@@ -84,12 +85,7 @@ class BlueprintGeneticsScraper(BaseDiagnosticScraper):
             # Try to find genes in lists or divs
             for element in soup.find_all(['div', 'span', 'p']):
                 text = element.get_text()
-                # Look for patterns like uppercase gene symbols
-                import re
-                potential_genes = re.findall(r'\b[A-Z][A-Z0-9]{1,}[0-9]*[A-Z]*\b', text)
-                for gene in potential_genes:
-                    if 2 <= len(gene) <= 15:  # Reasonable gene symbol length
-                        genes.append(gene)
+                genes.extend(find_gene_symbols(text))
 
         # Apply filtering before returning
         unique_genes = list(set(genes))  # Remove duplicates

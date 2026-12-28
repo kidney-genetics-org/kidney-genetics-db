@@ -130,19 +130,4 @@ describe('useNetworkSearch', () => {
       expect(matchCount.value).toBe(0)
     })
   })
-
-  describe('isNodeMatched', () => {
-    it('returns true for matched node IDs', () => {
-      const { searchNodes, isNodeMatched } = useNetworkSearch()
-      const nodes = [makeMockNode('COL4A1'), makeMockNode('PKD1')]
-
-      const cy = makeMockCy(nodes) as any
-
-      searchNodes(cy, 'COL*')
-
-      // node IDs are lowercased labels in our mock
-      expect(isNodeMatched('col4a1')).toBe(true)
-      expect(isNodeMatched('pkd1')).toBe(false)
-    })
-  })
 })

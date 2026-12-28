@@ -7,6 +7,7 @@
 
 import { config } from '@/config'
 import { sanitizeLogEntry, sanitizeUrl } from '@/utils/logSanitizer'
+import { buildClientLogPayload, type ClientLogPayload } from './clientLogPayload'
 import type { LogEntry, LogLevel as LogLevelType } from '@/types/log'
 
 /**
@@ -66,7 +67,7 @@ export class LogService {
   minLogLevel: string
   correlationId: string | null
   metadata: Record<string, unknown>
-  private _reportQueue: Array<Record<string, unknown>> = []
+  private _reportQueue: ClientLogPayload[] = []
   private _reportTimer: ReturnType<typeof setTimeout> | null = null
   private _reportInterval = 5000 // 5 seconds between batches
   private _maxQueueSize = 10
@@ -180,29 +181,7 @@ export class LogService {
     // Only report ERROR and CRITICAL to backend
     if (entry.level !== 'ERROR' && entry.level !== 'CRITICAL') return
 
-    this._reportQueue.push({
-      level: entry.level,
-      message: entry.message,
-      error_type:
-        typeof entry.data === 'object' && entry.data !== null
-          ? ((entry.data as Record<string, unknown>).error_type ??
-            (entry.data as Record<string, unknown>).error ??
-            undefined)
-          : undefined,
-      error_message:
-        typeof entry.data === 'object' && entry.data !== null
-          ? ((entry.data as Record<string, unknown>).error_message ??
-            (entry.data as Record<string, unknown>).error ??
-            undefined)
-          : undefined,
-      stack_trace:
-        typeof entry.data === 'object' && entry.data !== null
-          ? ((entry.data as Record<string, unknown>).stack ?? undefined)
-          : undefined,
-      url: sanitizeUrl(window.location.href),
-      user_agent: navigator.userAgent,
-      context: entry.data
-    })
+    this._reportQueue.push(buildClientLogPayload(entry))
 
     // Trim queue if too large
     if (this._reportQueue.length > this._maxQueueSize) {

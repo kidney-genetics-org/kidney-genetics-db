@@ -85,6 +85,7 @@ enrichment:
     # Rate limiting for Enrichr API
     min_request_interval: 2.0  # Minimum seconds between API calls
     max_concurrent_requests: 1  # Only 1 concurrent request (IP blocking prevention)
+    max_pending_requests: 5  # Requests running or queued per process; more are refused
 
     # Retry configuration
     max_retries: 3  # GSEApy has built-in retry=5, this is our wrapper

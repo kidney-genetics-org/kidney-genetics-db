@@ -24,7 +24,7 @@ _PAIRWISE = [
         "source2_total": 180,
         "overlap_percentage": 50.0,
     }
-    for i in range(15)
+    for i in range(21)  # every pair of the 7 evidence sources
 ]
 
 _SUMMARY_RESPONSE = {
@@ -101,7 +101,7 @@ async def test_minimal_only_overview() -> None:
 
 
 @respx.mock
-async def test_full_includes_coverage_and_overlaps_sampled() -> None:
+async def test_full_includes_coverage_and_all_overlaps() -> None:
     respx.get(SUMMARY).mock(return_value=httpx.Response(200, json=_SUMMARY_RESPONSE))
     mcp, client = _make()
     r = await mcp.call_tool("get_database_stats", {"response_mode": "full"})
@@ -109,11 +109,9 @@ async def test_full_includes_coverage_and_overlaps_sampled() -> None:
 
     sc = unwrap(r.structured_content)
     assert sc["coverage"]["single_source_genes"] == 3000
-    # 15 overlaps > sample size 10 -> capped + meta signal
-    assert len(sc["pairwise_overlaps"]) == 10
-    assert sc["meta"]["pairwise_overlaps_truncated"] is True
-    assert sc["meta"]["pairwise_overlaps_total"] == 15
-    assert sc["meta"]["pairwise_overlaps_returned"] == 10
+    # The tool has no parameter to fetch omitted pairs, so none may be omitted.
+    assert sc["pairwise_overlaps"] == _PAIRWISE
+    assert "truncated" not in sc["meta"]
 
 
 async def test_invalid_response_mode_rejected() -> None:

@@ -59,6 +59,7 @@ const num = (v: string | undefined) => (v?.trim() ? Number(v) : null)
 const splitCitations = (v: string) => v.split(/[\s,;]+/).filter(Boolean)
 const blank = (v: string | undefined | null) => v?.trim() || null
 // Number inputs may hand back numbers; normalise to the string the other fields use
+type NumberField = z.ZodType<string | undefined, z.ZodTypeDef, string | number | undefined>
 const score = z.preprocess(
   v => (v == null || v === '' ? undefined : String(v)),
   z
@@ -68,14 +69,14 @@ const score = z.preprocess(
       v => !v?.trim() || (Number(v) >= 0 && Number(v) <= 100),
       'Points must be between 0 and 100'
     )
-)
+) as NumberField
 const ratio = z.preprocess(
   v => (v == null || v === '' ? undefined : String(v)),
   z
     .string()
     .optional()
     .refine(v => !v?.trim() || Number(v) > 0, 'Must be greater than 0')
-)
+) as NumberField
 
 // Mirrors backend validation; the API stays authoritative
 const schema = toTypedSchema(
@@ -469,6 +470,8 @@ const onSubmit = handleSubmit(
 
 const describedBy = (f: (typeof FIELDS)[number], hint?: string) =>
   [errors.value[f] ? `gda-${f}-error` : '', hint ?? ''].filter(Boolean).join(' ') || undefined
+// Not inline: vue-tsc 3.3 reads a "//" that ends a template attribute as a comment and reports the rest
+const URL_PLACEHOLDER = 'https://'
 const fieldClass =
   'flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50'
 </script>
@@ -716,7 +719,7 @@ const fieldClass =
             id="gda-external_url"
             v-model="externalUrl"
             type="url"
-            placeholder="https://"
+            :placeholder="URL_PLACEHOLDER"
             :disabled="busy"
             :aria-invalid="!!errors.external_url"
             :aria-describedby="describedBy('external_url')"
@@ -979,7 +982,7 @@ const fieldClass =
               :id="`gda-res-${i}-url`"
               v-model="r.url"
               type="url"
-              placeholder="https://"
+              :placeholder="URL_PLACEHOLDER"
               :disabled="busy"
             />
           </div>

@@ -4,7 +4,6 @@ import { RouterLink } from 'vue-router'
 import { BookOpen, CircleX, ClipboardCheck, TriangleAlert, X } from 'lucide-vue-next'
 import {
   CLINICAL_GROUP_LABELS,
-  extractReviewApiError,
   reviewsApi,
   type MyQueueResponse,
   type QueueGeneRow
@@ -12,6 +11,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { useReviewsStore } from '@/stores/reviews'
 import { loadVideos, useVideos } from '@/composables/useVideos'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { Chip, DataState, OntologyTerm, PageHeader, PAGE_CONTAINER } from '@/components/shared'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
 import {
@@ -116,7 +116,7 @@ async function load() {
     }
     void reviewsStore.refreshOpenCount()
   } catch (err: unknown) {
-    error.value = extractReviewApiError(err, 'Could not load your review queue.')
+    error.value = getApiErrorMessage(err, 'Could not load your review queue.')
   } finally {
     loading.value = false
   }
@@ -130,7 +130,7 @@ async function pullNext() {
     await reviewsApi.pullNextBatch(group || undefined)
     await load()
   } catch (err: unknown) {
-    pullError.value = extractReviewApiError(err, 'Could not pull a new batch.')
+    pullError.value = getApiErrorMessage(err, 'Could not pull a new batch.')
   } finally {
     pulling.value = false
   }

@@ -1,9 +1,8 @@
 name: Release — Create GitHub Release
 
+# Called by cd.yml for v* tags, after the tests passed and all images are published.
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_call:
 
 permissions:
   contents: read

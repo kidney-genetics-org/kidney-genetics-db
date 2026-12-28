@@ -7,21 +7,11 @@ from fastapi import Request, Response
 from pydantic import BaseModel
 
 from app.core.cache_decorator import cache
+from app.core.cache_service import CacheService
 
 
 class _Body(BaseModel):
     gene_ids: list[int]
-
-
-class _DictCache:
-    def __init__(self) -> None:
-        self.store: dict[tuple[str, str], object] = {}
-
-    async def get(self, key: str, namespace: str) -> object:
-        return self.store.get((namespace, key))
-
-    async def set(self, key: str, value: object, namespace: str, ttl: int | None) -> None:
-        self.store[(namespace, key)] = value
 
 
 def _request() -> Request:
@@ -31,7 +21,7 @@ def _request() -> Request:
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_distinct_requests_with_same_body_share_one_cache_key():
-    backend = _DictCache()
+    backend = CacheService(db_session=None)
     calls: list[list[int]] = []
 
     @cache(namespace="t", ttl=60)
@@ -46,4 +36,4 @@ async def test_distinct_requests_with_same_body_share_one_cache_key():
 
     assert first == second == {"n": 1}  # second call is a cache hit
     assert calls == [[1, 2], [3]]
-    assert len(backend.store) == 2  # one key per distinct body
+    assert len(backend.memory_cache) == 2  # one key per distinct body

@@ -73,8 +73,9 @@ export class WebSocketService {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       const wsUrl = window._env_?.WS_URL ?? import.meta.env.VITE_WS_URL
       if (wsUrl) {
-        // Use configured WS URL (e.g., /ws in Docker)
-        url = `${protocol}//${window.location.host}${wsUrl}/progress/ws`
+        // Configured prefix: a path on this host (/ws in Docker) or absolute (wss://host/api)
+        const base = /^wss?:/.test(wsUrl) ? wsUrl : `${protocol}//${window.location.host}${wsUrl}`
+        url = `${base}/progress/ws`
       } else {
         // Dev fallback: derive from API base URL
         const apiBase =

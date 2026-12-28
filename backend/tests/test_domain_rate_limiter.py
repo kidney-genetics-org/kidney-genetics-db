@@ -17,10 +17,9 @@ class TestDomainRateLimiterRegistry:
         """Requests to the same domain are rate-limited."""
         registry = DomainRateLimiterRegistry(
             domain_configs={
-                "api.example.com": {"max_rate": 10.0, "max_concurrent": 2},
+                "api.example.com": {"max_rate": 10.0},
             },
             default_max_rate=5.0,
-            default_max_concurrent=3,
         )
 
         limiter = registry.get("api.example.com")
@@ -34,7 +33,6 @@ class TestDomainRateLimiterRegistry:
         registry = DomainRateLimiterRegistry(
             domain_configs={},
             default_max_rate=5.0,
-            default_max_concurrent=3,
         )
 
         limiter = registry.get("unknown.example.com")
@@ -47,7 +45,6 @@ class TestDomainRateLimiterRegistry:
         registry = DomainRateLimiterRegistry(
             domain_configs={},
             default_max_rate=5.0,
-            default_max_concurrent=3,
         )
 
         limiter1 = registry.get("api.example.com")
@@ -60,7 +57,7 @@ class TestDomainRateLimiterRegistry:
         """Acquire should enforce rate limiting."""
         registry = DomainRateLimiterRegistry(
             domain_configs={
-                "slow.api.com": {"max_rate": 5.0, "max_concurrent": 1},
+                "slow.api.com": {"max_rate": 5.0},
             },
         )
 
@@ -74,42 +71,23 @@ class TestDomainRateLimiterRegistry:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_concurrency_semaphore(self):
-        """Max concurrent requests should be enforced."""
-        registry = DomainRateLimiterRegistry(
-            domain_configs={
-                "api.example.com": {"max_rate": 100.0, "max_concurrent": 2},
-            },
-        )
+    async def test_failed_or_cancelled_callers_do_not_block_the_domain(self):
+        """A caller that raises, or is cancelled while waiting, holds no slot."""
+        limiter = DomainLimiter(max_rate=20.0)
 
-        limiter = registry.get("api.example.com")
-        active = 0
-        max_active = 0
-
-        async def worker():
-            nonlocal active, max_active
+        async def fail():
             async with limiter.acquire():
-                active += 1
-                max_active = max(max_active, active)
-                await asyncio.sleep(0.05)
-                active -= 1
+                raise ValueError("upstream error")
 
-        await asyncio.gather(*[worker() for _ in range(5)])
-        assert max_active <= 2
+        await asyncio.gather(*(fail() for _ in range(20)), return_exceptions=True)
+        waiting = asyncio.create_task(fail())
+        await asyncio.sleep(0)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
 
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_pause_domain(self):
-        """pause() should set paused state."""
-        registry = DomainRateLimiterRegistry(
-            domain_configs={
-                "api.example.com": {"max_rate": 100.0, "max_concurrent": 5},
-            },
-        )
-
-        limiter = registry.get("api.example.com")
-        limiter.pause(seconds=0.5)
-        assert limiter.is_paused
+        async with asyncio.timeout(1):
+            async with limiter.acquire():
+                pass
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -117,7 +95,7 @@ class TestDomainRateLimiterRegistry:
         """get_for_url extracts domain and returns limiter."""
         registry = DomainRateLimiterRegistry(
             domain_configs={
-                "rest.ensembl.org": {"max_rate": 15.0, "max_concurrent": 5},
+                "rest.ensembl.org": {"max_rate": 15.0},
             },
         )
 
@@ -127,6 +105,5 @@ class TestDomainRateLimiterRegistry:
     @pytest.mark.unit
     def test_domain_limiter_init(self):
         """DomainLimiter stores max_rate correctly."""
-        limiter = DomainLimiter(max_rate=10.0, max_concurrent=5)
+        limiter = DomainLimiter(max_rate=10.0)
         assert limiter.max_rate == 10.0
-        assert not limiter.is_paused

@@ -70,6 +70,9 @@ async function mountProfile(user?: Partial<User>) {
   return { wrapper, authStore }
 }
 
+const inputValue = (w: VueWrapper, selector: string) =>
+  (w.get(selector).element as unknown as { value: string }).value
+
 async function submit(current = '', next = '', confirm = '') {
   const { wrapper: w } = await mountProfile()
   await w.find('input[name="currentPassword"]').setValue(current)
@@ -144,7 +147,13 @@ describe('Profile reviewer profile form', () => {
     vi.mocked(authApi.updateProfile).mockRejectedValueOnce({
       response: {
         status: 400,
-        data: { detail: 'ORCID check digit is invalid' }
+        // The error envelope of the API (ResponseBuilder.build_validation_error)
+        data: {
+          error: {
+            title: 'Validation Error',
+            detail: "Validation failed for 'orcid': Value error, ORCID check digit is invalid"
+          }
+        }
       }
     })
 
@@ -153,7 +162,37 @@ describe('Profile reviewer profile form', () => {
     await flushPromises()
 
     const alert = w.get('form[data-testid="reviewer-profile-form"] [role="alert"]')
-    expect(alert.text()).toContain('ORCID check digit is invalid')
+    expect(alert.text()).toBe('ORCID check digit is invalid')
     expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('keeps unsaved ORCID and affiliation when the credit switch saves', async () => {
+    const { wrapper: w, authStore } = await mountProfile()
+    await w.get('#profile-orcid').setValue('0000-0002-1825-0097')
+    await w.get('#profile-affiliation').setValue('Draft')
+    vi.mocked(authApi.updateProfile).mockResolvedValueOnce({
+      ...authStore.user!,
+      display_consent: true
+    })
+
+    await w.get('#display-consent').trigger('click')
+    await flushPromises()
+
+    expect(authStore.user?.display_consent).toBe(true)
+    expect(inputValue(w, '#profile-orcid')).toBe('0000-0002-1825-0097')
+    expect(inputValue(w, '#profile-affiliation')).toBe('Draft')
+  })
+
+  it('follows newer saved values and another user when nothing is unsaved', async () => {
+    const { wrapper: w, authStore } = await mountProfile({ affiliation: 'Cached' })
+    const value = () => inputValue(w, '#profile-affiliation')
+    authStore.user = { ...authStore.user!, affiliation: 'From server' }
+    await flushPromises()
+    expect(value()).toBe('From server')
+
+    await w.get('#profile-affiliation').setValue('Draft')
+    authStore.user = { ...authStore.user!, id: 2, affiliation: 'Other user' }
+    await flushPromises()
+    expect(value()).toBe('Other user')
   })
 })

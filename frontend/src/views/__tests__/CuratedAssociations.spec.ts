@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createRouter, createMemoryHistory } from 'vue-router'
+import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
+import { createHead } from '@unhead/vue/client'
 
 vi.stubGlobal('logService', { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 vi.mock('@/api/curation', async importOriginal => ({
@@ -72,7 +73,7 @@ async function mountAs(
     routes: [{ path: '/:rest(.*)', component: { render: () => null } }]
   })
   await router.push(url)
-  const wrapper = mount(CuratedAssociations, { global: { plugins: [router, pinia] } })
+  const wrapper = mount(CuratedAssociations, { global: { plugins: [router, pinia, createHead()] } })
   await flushPromises()
   return Object.assign(wrapper, { router })
 }
@@ -542,5 +543,152 @@ describe('CuratedAssociations', () => {
     expect(anon.find('[data-testid="assigned-review-strip"]').exists()).toBe(false)
     expect(anon.find('[data-testid="gda-assigned-chip"]').exists()).toBe(false)
     expect(revApi.getMyQueue).not.toHaveBeenCalled()
+  })
+
+  it('does not claim that nothing is published when the list could not be loaded', async () => {
+    api.listPublished.mockRejectedValue({ response: { status: 500 } })
+    const w = await mountAs('curator')
+    expect(w.text()).toContain('Request failed')
+    expect(w.text()).toContain('could not be loaded')
+    expect(w.text()).not.toContain('No published associations')
+    // The next request clears the shared error, but the published list is still unknown
+    await w.get('[data-testid="wf-pending-human"]').trigger('click')
+    await flushPromises()
+    expect(w.text()).not.toContain('No published associations')
+  })
+
+  it('sets a canonical URL and a description', async () => {
+    await mountAs(null)
+    await vi.waitFor(() => {
+      const canonical = document.head.querySelector('link[rel="canonical"]')
+      expect(canonical?.getAttribute('href')).toMatch(/\/curation\/associations$/)
+      const description = document.head.querySelector('meta[name="description"]')
+      expect(description?.getAttribute('content')).toContain('gene–disease associations')
+    })
+  })
+})
+
+describe('CuratedAssociations URL', () => {
+  const LIST = '/curation/associations'
+  /** The view inside a real RouterView; /slow is a lazy route the test releases itself */
+  async function mountRouted(url: string) {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    let release!: () => void
+    const chunk = new Promise<{ render: () => null }>(resolve => {
+      release = () => resolve({ render: () => null })
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: LIST, component: CuratedAssociations },
+        { path: '/slow', component: () => chunk },
+        { path: '/:rest(.*)', component: { render: () => null } }
+      ]
+    })
+    await router.push(url)
+    const replace = vi.spyOn(router, 'replace')
+    const w = mount(RouterView, { global: { plugins: [router, pinia, createHead()] } })
+    await flushPromises()
+    const at = () => router.currentRoute.value.fullPath
+    return { w, router, replace, release, at }
+  }
+  const nextPage = '[aria-label="Go to next page"]'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    api.listPublished.mockResolvedValue({
+      data: [RECORDS[3]!],
+      meta: { total: 120, limit: 25, offset: 0 }
+    })
+  })
+
+  it('updates the URL before the list answers and leaves it alone otherwise', async () => {
+    const { w, replace, at } = await mountRouted(`${LIST}?q=pkd&page=2`)
+    expect(replace).not.toHaveBeenCalled()
+    api.listPublished.mockReturnValue(new Promise(() => {}))
+    await w.get(nextPage).trigger('click')
+    await flushPromises()
+    expect(at()).toBe(`${LIST}?q=pkd&page=3`)
+    expect(replace).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not cancel a navigation that starts while the list loads', async () => {
+    let answer!: () => void
+    api.listPublished.mockReturnValue(
+      new Promise(resolve => (answer = () => resolve(page([RECORDS[3]!]))))
+    )
+    const { router, release, at } = await mountRouted(LIST)
+    const navigation = router.push('/slow')
+    await flushPromises()
+    answer()
+    await flushPromises()
+    release()
+    await navigation
+    expect(at()).toBe('/slow')
+  })
+
+  it("does not write a late search or page onto the next page's URL", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { w, router, release, at } = await mountRouted(LIST)
+      await w.get('#gda-filter').setValue('COL4A5')
+      const navigation = router.push('/slow')
+      await vi.advanceTimersByTimeAsync(400) // the debounced search fires while /slow loads
+      release()
+      await navigation
+      await vi.advanceTimersByTimeAsync(400)
+      expect(at()).toBe('/slow')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps searching after a cancelled navigation', async () => {
+    const { w, router, at } = await mountRouted(LIST)
+    const stop = router.beforeEach(() => false)
+    await router.push('/genes')
+    stop()
+    await w.get(nextPage).trigger('click')
+    await flushPromises()
+    expect(at()).toBe(`${LIST}?page=2`)
+  })
+
+  it('keeps searching after a link to this list replaced a slow navigation', async () => {
+    const { w, router, at } = await mountRouted(`${LIST}?q=pkd`)
+    void router.push('/slow') // its page never loads
+    await flushPromises()
+    await router.push(LIST)
+    await flushPromises()
+    await w.get(nextPage).trigger('click')
+    await flushPromises()
+    expect(at()).toBe(`${LIST}?page=2`)
+  })
+
+  it('follows back, forward and links to the same page', async () => {
+    const { w, router, at } = await mountRouted(`${LIST}?q=pkd`)
+    await router.push(LIST)
+    await flushPromises()
+    expect(api.listPublished).toHaveBeenLastCalledWith(has({ q: undefined }))
+    router.back()
+    await vi.waitFor(() => expect(at()).toBe(`${LIST}?q=pkd`))
+    await flushPromises()
+    expect(api.listPublished).toHaveBeenLastCalledWith(has({ q: 'pkd' }))
+    expect((w.get('#gda-filter').element as { value: string }).value).toBe('pkd')
+    expect(api.listPublished).toHaveBeenCalledTimes(3)
+
+    await router.push('/genes')
+    expect(api.listPublished).toHaveBeenCalledTimes(3)
+    router.back()
+    await vi.waitFor(() => expect(api.listPublished).toHaveBeenCalledTimes(4))
+    expect(at()).toBe(`${LIST}?q=pkd`)
+  })
+
+  it('writes the last page into the URL when the requested one no longer exists', async () => {
+    api.listPublished
+      .mockResolvedValueOnce({ data: [], meta: { total: 30, limit: 25, offset: 200 } })
+      .mockResolvedValue({ data: [RECORDS[3]!], meta: { total: 30, limit: 25, offset: 25 } })
+    const { at } = await mountRouted(`${LIST}?page=9`)
+    expect(at()).toBe(`${LIST}?page=2`)
   })
 })

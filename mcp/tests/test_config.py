@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from pydantic import ValidationError
 
 from kidney_genetics_mcp.config import Settings, get_settings
 
@@ -11,8 +14,6 @@ def test_defaults() -> None:
     settings = Settings()
     assert settings.api_base_url == "http://localhost:8000"
     assert settings.port == 8789
-    assert settings.protocol_version == "2025-11-25"
-    assert settings.default_response_mode == "compact"
     assert settings.max_response_chars_cap == 80000
     assert settings.rate_limit_global_rps == 10.0
     assert settings.mode_char_budgets == {
@@ -47,3 +48,34 @@ def test_get_settings_cached() -> None:
     first = get_settings()
     second = get_settings()
     assert first is second
+
+
+def test_retired_variables_in_env_file_do_not_stop_startup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # .env.example shipped both until they were removed as never read.
+    (tmp_path / ".env").write_text(
+        "KGDB_MCP_PROTOCOL_VERSION=2025-11-25\n"
+        "KGDB_MCP_DEFAULT_RESPONSE_MODE=compact\n"
+        "KGDB_MCP_PORT=9998\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    assert Settings().port == 9998
+
+
+def test_env_example_lists_exactly_the_settings_that_exist() -> None:
+    example = Path(__file__).resolve().parents[1] / ".env.example"
+    names = {
+        line.split("=", 1)[0].removeprefix("KGDB_MCP_").lower()
+        for line in example.read_text().splitlines()
+        if line.startswith("KGDB_MCP_")
+    }
+    assert names == set(Settings.model_fields) - {"mode_char_budgets"}
+
+
+def test_limits_too_small_to_answer_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KGDB_MCP_MAX_RESPONSE_CHARS_CAP", "500")
+    with pytest.raises(ValidationError):
+        Settings()

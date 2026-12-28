@@ -8,7 +8,6 @@ This module extends the existing DataSourceClient with unified patterns for:
 - Consistent error handling
 """
 
-import hashlib
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Any
@@ -17,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import CacheService
 from app.core.cached_http_client import CachedHttpClient
-from app.core.data_source_base import DataSourceClient
+from app.core.data_source_base import DataSourceClient, SourcePausedError
 from app.core.logging import get_logger
 from app.core.retry_utils import RetryStrategy
 
@@ -154,6 +153,9 @@ class UnifiedDataSource(DataSourceClient, ABC):
 
             return data
 
+        except SourcePausedError:
+            raise  # an admin's pause, not a failed fetch
+
         except Exception as e:
             self.stats["errors"] += 1
 
@@ -251,30 +253,6 @@ class UnifiedDataSource(DataSourceClient, ABC):
 
         return results
 
-    async def invalidate_cache(self, pattern: str | None = None) -> int:
-        """
-        Invalidate cached data for this source.
-
-        Args:
-            pattern: Optional pattern to match (default: all cache for this source)
-
-        Returns:
-            Number of cache entries invalidated
-        """
-        if not self.cache_service:
-            return 0
-
-        cache_pattern = f"{self.namespace}:{pattern or '*'}"
-
-        try:
-            # Use clear_namespace which is available on CacheService
-            count = await self.cache_service.clear_namespace(self.namespace)
-            logger.sync_info("Invalidated cache entries", count=count, pattern=cache_pattern)
-            return int(count)
-        except Exception as e:
-            logger.sync_error("Failed to invalidate cache", pattern=cache_pattern, error=e)
-            return 0
-
     def _get_source_detail(self, evidence_data: dict[str, Any]) -> str:
         """
         Generate source detail string for evidence.
@@ -282,52 +260,3 @@ class UnifiedDataSource(DataSourceClient, ABC):
         """
         count = evidence_data.get("evidence_count", 0)
         return f"{self.source_name}: {count} evidence items"
-
-    def get_cache_key(self, *parts: Any) -> str:
-        """
-        Generate a cache key from parts.
-
-        Args:
-            *parts: Parts to include in cache key
-
-        Returns:
-            Generated cache key
-        """
-        # Create a string representation of all parts
-        key_parts = [str(p) for p in parts]
-        key_string = ":".join(key_parts)
-
-        # If key is too long, hash it
-        if len(key_string) > 200:
-            hash_obj = hashlib.sha256(key_string.encode())
-            return hash_obj.hexdigest()[:32]
-
-        return key_string
-
-    def get_statistics(self) -> dict[str, Any]:
-        """
-        Get statistics for this data source session.
-
-        Returns:
-            Dictionary of statistics
-        """
-        stats: dict[str, Any] = dict(self.stats)
-
-        # Calculate hit rate
-        total_requests = stats["cache_hits"] + stats["cache_misses"]
-        if total_requests > 0:
-            stats["cache_hit_rate"] = stats["cache_hits"] / total_requests
-        else:
-            stats["cache_hit_rate"] = 0.0
-
-        return stats
-
-    def reset_statistics(self) -> None:
-        """Reset statistics counters."""
-        self.stats = {
-            "cache_hits": 0,
-            "cache_misses": 0,
-            "api_calls": 0,
-            "retries": 0,
-            "errors": 0,
-        }

@@ -23,6 +23,7 @@ from app.pipeline.sources.unified.kidney_assertions import (
     KidneyAssertionIndex,
     ciliopathy_match,
     load_kidney_assertion_index,
+    missing_index_warning,
 )
 
 if TYPE_CHECKING:
@@ -94,6 +95,9 @@ class ClinGenUnifiedSource(UnifiedDataSource):
         logger.sync_info(
             "ClinGenUnifiedSource initialized", kidney_panels=len(self.kidney_panel_names)
         )
+
+    def _incomplete_reason(self) -> str | None:
+        return missing_index_warning(self.kidney_index)
 
     def _get_default_ttl(self) -> int:
         """Get default TTL for ClinGen data."""

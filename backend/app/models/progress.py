@@ -22,12 +22,16 @@ class SourceStatus(PyEnum):
     paused = "paused"
 
 
+# How the current_operation of a run starts that stopped without anybody asking for it
+INTERRUPTED = "Interrupted"
+
+
 class DataSourceProgress(Base):
     """Model for tracking data source update progress"""
 
     __tablename__ = "data_source_progress"
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     source_name = Column(String, unique=True, nullable=False, index=True)
     status = Column(
         Enum(SourceStatus, native_enum=True, name="source_status"),
@@ -63,6 +67,14 @@ class DataSourceProgress(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
+    @property
+    def paused_by_admin(self) -> bool:
+        """Paused on purpose, so only an admin resumes it; an interrupted run goes on by itself."""
+        operation = self.current_operation or ""
+        # Versions up to 0.36 wrote "Paused (server restarted)" for an interrupted run
+        interrupted = operation.startswith((INTERRUPTED, "Paused (server restarted)"))
+        return bool(self.status == SourceStatus.paused and not interrupted)
+
     def to_dict(self) -> dict:
         """Convert to dictionary for API responses"""
         return {
@@ -92,8 +104,13 @@ class DataSourceProgress(Base):
 
 
 def _public_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
-    """Checkpoint metadata for status/WebSocket payloads: a gene count, not every gene ID."""
+    """Checkpoint metadata for status/WebSocket payloads: counts, not every gene ID or page."""
     public = dict(metadata or {})
     if isinstance(public.get("gene_ids"), list):
         public["gene_count"] = len(public.pop("gene_ids"))
+    if "retry_pages" in public:
+        entries = public.pop("retry_pages") or []
+        public["retry_page_count"] = sum(len(entry.get("pages") or []) for entry in entries)
+    if "interrupted_full" in public:
+        public["interrupted_full"] = bool(public["interrupted_full"])
     return public

@@ -8,10 +8,11 @@
 [![DOI](https://zenodo.org/badge/1029597888.svg)](https://doi.org/10.5281/zenodo.19316248)
 
 The Kidney-Genetics Database curates kidney-disease genes and the evidence behind
-them. It integrates 5,080+ genes from 17 sources (among them PanelApp, ClinGen,
-GenCC, HPO, gnomAD, ClinVar, GTEx and PubTator) into an evidence score, with
-provenance-aware annotations and a staging-to-curated ingestion pipeline. It
-modernizes the original [kidney-genetics R pipeline](https://github.com/kidney-genetics-org/kidney-genetics-v1)
+them. It scores 5,080+ genes on 7 evidence sources (PanelApp, ClinGen, GenCC, HPO,
+PubTator, diagnostic panels and curated literature) and adds provenance-aware
+annotations from 11 sources (among them gnomAD, ClinVar, GTEx, HPO and MONDO), with
+a staging-to-curated ingestion pipeline. It modernizes the original
+[kidney-genetics R pipeline](https://github.com/kidney-genetics-org/kidney-genetics-v1)
 as a reproducible web application: a FastAPI/PostgreSQL backend, a Vue 3
 frontend and a read-only [MCP](mcp/README.md) server for AI assistants.
 

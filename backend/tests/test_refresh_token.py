@@ -1,126 +1,81 @@
-"""Tests for opaque refresh token system."""
-
-from datetime import datetime, timedelta, timezone
+"""Refresh tokens are stored as SHA-256 hashes only, and existing sessions survive the change."""
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy import text
+
+from app.core.security import create_access_token, create_refresh_token, hash_token
+from tests.fixtures.auth import get_or_create_user
+from tests.test_audit_migration_views import _alembic, baseline_db  # noqa: F401 - fixture
+
+PASSWORD = "Synthetic-Refresh-Pw-5Tn!"
+XHR = {"X-Requested-With": "XMLHttpRequest"}
+
+
+@pytest.fixture
+def user(db_session):
+    return get_or_create_user(
+        db_session, "refresh_hash", "refresh_hash@example.com", PASSWORD, "viewer"
+    )
+
+
+async def _refresh(client: AsyncClient, token: str) -> int:
+    client.cookies.clear()
+    resp = await client.post("/api/auth/refresh", headers=XHR, json={"refresh_token": token})
+    return resp.status_code
 
 
 @pytest.mark.unit
-class TestRefreshTokenModel:
-    """Verify RefreshToken model structure."""
-
-    def test_model_exists(self):
-        from app.models.refresh_token import RefreshToken
-
-        assert RefreshToken.__tablename__ == "refresh_tokens"
-
-    def test_has_required_columns(self):
-        from app.models.refresh_token import RefreshToken
-
-        columns = {c.name for c in RefreshToken.__table__.columns}
-        assert "id" in columns
-        assert "token_hash" in columns
-        assert "family_id" in columns
-        assert "user_id" in columns
-        assert "is_revoked" in columns
-        assert "created_at" in columns
-        assert "expires_at" in columns
-
-
-@pytest.mark.unit
-class TestOpaqueRefreshToken:
-    """Verify opaque refresh token creation and hashing."""
-
-    def test_create_opaque_refresh_token(self):
-        from app.core.security import create_opaque_refresh_token
-
-        raw_token, token_hash = create_opaque_refresh_token()
-        assert isinstance(raw_token, str)
-        assert isinstance(token_hash, str)
-        assert len(token_hash) == 64  # SHA-256 hex
-
-    def test_token_hash_is_deterministic(self):
-        from app.core.security import hash_token
-
-        token = "test_token_value"
-        hash1 = hash_token(token)
-        hash2 = hash_token(token)
-        assert hash1 == hash2
-        assert len(hash1) == 64
-
-    def test_different_tokens_different_hashes(self):
-        from app.core.security import create_opaque_refresh_token
-
-        _, hash1 = create_opaque_refresh_token()
-        _, hash2 = create_opaque_refresh_token()
-        assert hash1 != hash2
+def test_token_hash_is_deterministic() -> None:
+    assert hash_token("a") == hash_token("a") != hash_token("b")
+    assert len(hash_token("a")) == 64
 
 
 @pytest.mark.integration
-class TestTokenRotation:
-    """Verify refresh token rotation and family-based reuse detection."""
+async def test_login_stores_only_the_hash(async_client: AsyncClient, db_session, user) -> None:
+    resp = await async_client.post(
+        "/api/auth/login", data={"username": user.username, "password": PASSWORD}
+    )
+    assert resp.status_code == 200, resp.text
+    token = resp.cookies["refresh_token"]
+    db_session.refresh(user)
+    assert user.refresh_token == hash_token(token)
 
-    @pytest.fixture(autouse=True)
-    def _create_test_user(self, db_session):
-        """Create a test user for FK constraint satisfaction."""
-        from tests.factories import UserFactory
+    assert await _refresh(async_client, token) == 200
+    # What a database reader sees is no credential
+    assert await _refresh(async_client, user.refresh_token) == 401
 
-        self.user = UserFactory.build()
-        self.user._session = db_session
-        db_session.add(self.user)
-        db_session.flush()
+    await async_client.post(
+        "/api/auth/logout",
+        headers={"Authorization": f"Bearer {create_access_token(subject=user.username)}"},
+    )
+    assert await _refresh(async_client, token) == 401
 
-    def test_refresh_returns_new_token(self, db_session):
-        """Creating and revoking a token should work."""
-        from app.core.security import create_opaque_refresh_token
-        from app.models.refresh_token import RefreshToken
 
-        raw_token, token_hash = create_opaque_refresh_token()
-        rt = RefreshToken(
-            token_hash=token_hash,
-            family_id="test-family",
-            user_id=self.user.id,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
-        )
-        db_session.add(rt)
-        db_session.commit()
+@pytest.mark.integration
+def test_migration_hashes_existing_tokens_in_place(baseline_db) -> None:  # noqa: F811
+    engine, url = baseline_db
+    token = create_refresh_token(subject="mig0036")
+    insert = text(
+        "INSERT INTO users (email, username, hashed_password, role, is_active, is_verified,"
+        " failed_login_attempts, refresh_token) VALUES (:e, :u, 'x', 'viewer', true, true, 0, :t)"
+    )
+    stored = text("SELECT refresh_token FROM users WHERE username = :u")
+    table = text("SELECT to_regclass('refresh_tokens') IS NOT NULL")
 
-        assert not rt.is_revoked
+    _alembic(url, "upgrade", "0035")
+    with engine.begin() as conn:
+        conn.execute(insert, {"e": "mig0036@example.org", "u": "mig0036", "t": token})
+        conn.execute(insert, {"e": "out0036@example.org", "u": "out0036", "t": None})
 
-    def test_reused_token_revokes_family(self, db_session):
-        """Presenting a revoked token should invalidate the entire family."""
-        from app.models.refresh_token import RefreshToken
+    _alembic(url, "upgrade", "0036")
+    with engine.begin() as conn:
+        assert conn.execute(stored, {"u": "mig0036"}).scalar_one() == hash_token(token)
+        assert conn.execute(stored, {"u": "out0036"}).scalar_one() is None
+        assert conn.execute(table).scalar_one() is False
 
-        family_id = "reuse-test-family"
-        rt1 = RefreshToken(
-            token_hash="hash1_unique_test",
-            family_id=family_id,
-            user_id=self.user.id,
-            is_revoked=True,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
-        )
-        rt2 = RefreshToken(
-            token_hash="hash2_unique_test",
-            family_id=family_id,
-            user_id=self.user.id,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
-        )
-        db_session.add_all([rt1, rt2])
-        db_session.commit()
-
-        # Simulate reuse detection
-        db_session.query(RefreshToken).filter(RefreshToken.family_id == family_id).update(
-            {"is_revoked": True}
-        )
-        db_session.commit()
-
-        assert (
-            db_session.query(RefreshToken)
-            .filter(
-                RefreshToken.family_id == family_id,
-                RefreshToken.is_revoked == False,  # noqa: E712
-            )
-            .count()
-            == 0
-        )
+    _alembic(url, "downgrade", "0035")
+    with engine.begin() as conn:
+        assert conn.execute(stored, {"u": "mig0036"}).scalar_one() is None
+        assert conn.execute(table).scalar_one() is True
+    _alembic(url, "upgrade", "head")

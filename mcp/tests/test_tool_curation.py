@@ -128,6 +128,8 @@ async def test_minimal_omits_diagnostics_full_keeps_them() -> None:
         "relationship_type",
         "evidence_strength",
         "moi",
+        "approval_kind",
+        "human_reviewed_at",
     }
     assert full["associations"][0]["diagnostics"] == _MENDELIAN["diagnostics"]
     assert full["associations"][0]["citations"] == ["PMID:1"]
@@ -160,3 +162,20 @@ async def test_large_curation_list_is_budget_trimmed() -> None:
     assert len(res["associations"]) < len(many)
     assert res["meta"]["truncated"] is True
     assert res["meta"]["dropped_summary"]["dropped_records"] > 0
+
+
+@pytest.mark.parametrize("mode", ["minimal", "compact", "standard", "full"])
+@respx.mock
+async def test_every_mode_shows_that_a_human_review_is_pending(mode: str) -> None:
+    row = {**_MENDELIAN, "approval_kind": "ai", "human_reviewed_at": None}
+    respx.get(LIST).mock(return_value=httpx.Response(200, json={"data": [row]}))
+    mcp, client = _make()
+    try:
+        result = await mcp.call_tool(
+            "list_curated_associations", {"response_mode": mode}
+        )
+    finally:
+        await client.aclose()
+    (record,) = unwrap(result.structured_content)["associations"]
+    assert record["approval_kind"] == "ai"
+    assert record["human_reviewed_at"] is None

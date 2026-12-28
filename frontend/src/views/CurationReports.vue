@@ -102,17 +102,21 @@ const filter = ref<ReportStatus | undefined>('open')
 const loading = ref(true)
 const error = ref('')
 
+// Only the latest request may write, so a slow earlier filter never shows under the current one
+let seq = 0
 async function load() {
+  const current = ++seq
   loading.value = true
   error.value = ''
   try {
     const res = await curationReportsApi.list({ status: filter.value })
+    if (current !== seq) return
     reports.value = res.data
     openCount.value = res.meta.open_count
   } catch {
-    error.value = 'Could not load the reports.'
+    if (current === seq) error.value = 'Could not load the reports.'
   } finally {
-    loading.value = false
+    if (current === seq) loading.value = false
   }
 }
 

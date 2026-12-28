@@ -43,6 +43,7 @@ describe('status', () => {
     expect(getStatusConfig('WARNING').tone).toBe('warning')
     expect(getStatusConfig('completed').tone).toBe('success')
     expect(getStatusConfig('draft').tone).toBe('neutral')
+    expect(getStatusConfig('publishing')).toMatchObject({ tone: 'info', label: 'Publishing' })
   })
 
   it('classes HTTP codes and keeps unknown labels neutral', () => {

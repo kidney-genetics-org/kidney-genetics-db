@@ -54,13 +54,13 @@
 
       <DialogFooter>
         <Button variant="outline" @click="handleCancel">Cancel</Button>
-        <Button variant="destructive" :disabled="loading" @click="handleRestore">
+        <PendingButton variant="destructive" :pending="loading" @click="handleRestore">
           <span
             v-if="loading"
             class="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
           />
           Restore Database
-        </Button>
+        </PendingButton>
       </DialogFooter>
     </DialogContent>
   </Dialog>
@@ -78,6 +78,7 @@ import {
   DialogDescription,
   DialogFooter
 } from '@/components/ui/dialog'
+import PendingButton from '@/components/admin/PendingButton.vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'

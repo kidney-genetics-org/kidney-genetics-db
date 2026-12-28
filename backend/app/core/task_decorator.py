@@ -13,20 +13,21 @@ from typing import Any, cast
 from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.core.progress_tracker import ProgressTracker
-from app.db.safe_sql import refresh_score_views
 
 logger = get_logger(__name__)
 
 
-def managed_task(
-    source_name: str, refresh_scores: bool = True
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def is_paused(result: Any) -> bool:
+    """True for the result of a run that an admin paused before it was finished."""
+    return isinstance(result, dict) and result.get("status") == "paused"
+
+
+def managed_task(source_name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
     Decorator for background tasks with common setup/teardown.
 
     Args:
         source_name: Name of the data source for tracking
-        refresh_scores: Refresh gene_scores after success (evidence sources change it)
     """
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -38,7 +39,7 @@ def managed_task(
             # Use context manager for guaranteed cleanup
             with get_db_context() as db:
                 try:
-                    tracker = ProgressTracker(db, source_name, self.broadcast_callback)
+                    tracker = ProgressTracker(db, source_name)
                     logger.sync_info(
                         "Starting source update", source_name=source_name, resume=resume, mode=mode
                     )
@@ -54,8 +55,9 @@ def managed_task(
                         result = await func(self, db, tracker, resume)
 
                     db.commit()  # Explicit commit on success
-                    if refresh_scores:
-                        await asyncio.to_thread(refresh_score_views, db)
+                    if is_paused(result):
+                        logger.sync_info("Source update paused", source_name=source_name)
+                        return result
                     logger.sync_info(
                         "Source update completed", source_name=source_name, result=result
                     )
@@ -73,57 +75,15 @@ def managed_task(
     return decorator
 
 
-def executor_task(source_name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """
-    Decorator for background tasks that need to run in thread executor.
-
-    Args:
-        source_name: Name of the data source for tracking
-    """
-
-    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        @wraps(func)
-        async def wrapper(self: Any, resume: bool = False) -> dict[str, Any]:
-            """Wrapper with executor and ROBUST database management."""
-            tracker = None
-
-            # Use context manager for guaranteed cleanup
-            with get_db_context() as db:
-                try:
-                    tracker = ProgressTracker(db, source_name, self.broadcast_callback)
-                    logger.sync_info(
-                        "Starting source update", source_name=source_name, resume=resume
-                    )
-
-                    # Execute the actual task in thread executor
-                    loop = asyncio.get_event_loop()
-                    result: dict[str, Any] = await loop.run_in_executor(
-                        self.executor, func, self, db, tracker, resume
-                    )
-
-                    db.commit()  # Explicit commit on success
-                    logger.sync_info(
-                        "Source update completed", source_name=source_name, result=result
-                    )
-                    return result
-
-                except Exception as e:
-                    db.rollback()  # Explicit rollback on error
-                    logger.sync_error("Source update failed", source_name=source_name, error=e)
-                    if tracker:
-                        tracker.error(str(e))
-                    raise
-
-        return wrapper
-
-    return decorator
+def task_method_name(source_name: str) -> str:
+    """Name of the TaskMixin method that updates a source."""
+    return f"_run_{source_name.lower()}"
 
 
 class TaskMixin:
     """Mixin providing common task functionality with unified client architecture."""
 
-    # These will be set by subclasses
-    broadcast_callback: Callable[..., Any] | None
+    # Set by subclasses
     executor: Any
 
     def _get_source_instance(self, source_name: str, db_session: Any) -> Any:
@@ -186,7 +146,7 @@ class TaskMixin:
         result: dict[str, Any] = await source.update_data(db, tracker, mode=mode)
         return result
 
-    @managed_task("Evidence_Aggregation", refresh_scores=False)
+    @managed_task("Evidence_Aggregation")
     async def _run_evidence_aggregation(
         self, db: Any, tracker: Any, resume: bool = False
     ) -> dict[str, Any]:
@@ -209,7 +169,7 @@ class TaskMixin:
         tracker.complete(f"Aggregated evidence for {result.get('genes_processed', 0)} genes")
         return result
 
-    @managed_task("annotation_pipeline", refresh_scores=False)  # refreshes itself
+    @managed_task("annotation_pipeline")
     async def _run_annotation_pipeline(
         self, db: Any, tracker: Any, resume: bool = False, mode: str = "smart"
     ) -> dict[str, Any]:

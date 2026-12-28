@@ -8,7 +8,9 @@ proper evidence merging to prevent data loss, and checkpoint-based resume capabi
 import asyncio
 import hashlib
 import re
-from datetime import datetime, timezone
+import sys
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -17,10 +19,12 @@ from sqlalchemy.orm import Session
 
 from app.core.cache_service import CacheService
 from app.core.cached_http_client import CachedHttpClient
+from app.core.data_source_base import SourcePausedError
 from app.core.datasource_config import get_source_parameter
+from app.core.gene_normalizer import clean_gene_text, is_likely_gene_symbol
 from app.core.logging import get_logger
 from app.core.retry_utils import RetryConfig, SimpleRateLimiter, retry_with_backoff
-from app.models.gene import Gene, GeneEvidence
+from app.models.gene import GeneEvidence
 from app.models.progress import DataSourceProgress
 from app.pipeline.sources.unified.base import UnifiedDataSource
 from app.pipeline.sources.unified.filtering_utils import (
@@ -32,6 +36,55 @@ if TYPE_CHECKING:
     from app.core.progress_tracker import ProgressTracker
 
 logger = get_logger(__name__)
+
+# Full runs read the whole corpus by relevance. Smart runs read the newest publication dates first
+# and stop at known articles, but the date is no index date: journals date articles months ahead
+# (year-end issues fill the first pages) and PubMed adds articles long after they were published.
+# So known articles end a smart run only behind smart_update.lookback_days. Articles added to
+# PubMed even later are only found by a full run, which is still needed from time to time.
+SORT_BY_MODE = {"full": "score desc", "smart": "date desc"}
+
+# State of an unfinished run in the shared progress metadata
+RUN_KEYS = frozenset(
+    {
+        "last_page",  # last page that is stored; a finished run leaves none
+        "mode",
+        "sort",
+        "count",  # articles in the corpus
+        "start_count",  # and when the run began
+        "articles_read",
+        "aborts",  # runs in a row that ended because pages could not be read
+        "run_started_at",
+        "dirty",
+        "updated_at",
+    }
+)
+# Counters that add up when one request runs two scans
+SUMMED_STATS = (
+    "processed_articles",
+    "processed_genes",
+    "genes_processed",
+    "genes_created",
+    "genes_updated",
+    "evidence_created",
+    "evidence_updated",
+    "errors",
+)
+# Everything this source owns there; startup keeps the source config beside it
+CHECKPOINT_KEYS = RUN_KEYS | {"query_hash", "retry_pages", "interrupted_full"}
+
+PAGE_SIZE = 10  # articles per page, fixed by the API
+
+# Runs that try to repair the same failed pages before giving up until the next full run
+MAX_RETRY_ATTEMPTS = 5
+# After this many aborted runs the unreadable pages are left for a retry and the next run goes on
+MAX_ABORTS = 3
+# A full run may always delete this many genes, whatever max_prune_share says
+MIN_PRUNE_ROWS = 20
+
+
+class PubTatorUnavailableError(Exception):
+    """Too many pages in a row could not be fetched: stop instead of skipping the corpus."""
 
 
 class PubTatorUnifiedSource(UnifiedDataSource):
@@ -93,22 +146,40 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             requests_per_second=get_source_parameter("PubTator", "requests_per_second", 3.0)
         )
 
-        self.sort_order = "score desc"
-        # Full-run state (#291), set per run in _stream_process_pubtator
-        self._run_started_at: datetime | None = None
+        # Bounds of a smart run, which never needs the whole corpus
+        smart = get_source_parameter("PubTator", "smart_update", None) or {}
+        self.smart_max_pages: int | None = smart.get("max_pages", 500)
+        self.duplicate_threshold = float(smart.get("duplicate_threshold", 0.9))
+        self.lookback_days = int(smart.get("lookback_days", 365))
+        self.consecutive_duplicate_pages = int(smart.get("consecutive_pages", 3))
+        self.max_consecutive_failures = int(
+            get_source_parameter("PubTator", "max_consecutive_failed_pages", 5)
+        )
+
+        self.max_prune_share = float(get_source_parameter("PubTator", "max_prune_share", 0.2))
+
+        # Run state, set by _start_run
+        self.sort_order = SORT_BY_MODE["full"]
+        self._run_started_at: datetime | None = None  # full runs only (#291)
         self._run_dirty = False
+        self._article_count = 0  # corpus size the API reported last
+        self._start_count = 0  # and first in this scan
+        self._resumed_count = 0  # and when the resumed run stopped
+        self._run_start_count = 0  # and when that run began
+        self._page_count = 0
+        self._articles_read = 0
+        self._articles_stored = 0  # those of them up to the last stored page
+        self._aborts = 0  # aborted runs before this one
+        self._consecutive_failures = 0
+        self._gaps: list[str] = []  # why this scan may have missed articles
+        self._scan_finished = False
+        # Unfinished full run waiting while a smart run reads the new articles
+        self._interrupted_full: dict[str, Any] | None = None
+        self._failed_pages: set[int] = set()  # of this run, under self.sort_order
+        # Pages earlier runs could not read or store: {sort, count, pages, attempts}
+        self._retry_pages: list[dict[str, Any]] = []
         # Load optimized chunk configuration
         self.chunk_size = get_source_parameter("PubTator", "chunk_size", 300)  # Reduced from 1000
-        self.transaction_size = get_source_parameter(
-            "PubTator", "transaction_size", 1000
-        )  # Reduced from 5000
-
-        # PubTator3 search API URL (different from the older pubtator-api)
-        self.search_api_url = get_source_parameter(
-            "PubTator",
-            "search_api_url",
-            "https://www.ncbi.nlm.nih.gov/research/pubtator3-api",
-        )
 
         logger.sync_info(
             f"{self.source_name} initialized with rate limiting and filtering",
@@ -118,7 +189,6 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             filtering_enabled=self.filtering_enabled,
             filter_after_complete=self.filter_after_complete,
             chunk_size=self.chunk_size,
-            transaction_size=self.transaction_size,
         )
 
     def _get_default_ttl(self) -> int:
@@ -217,6 +287,7 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                 evidence_created=stats.get("evidence_created", 0),
             )
 
+            await self._publish_scores(db, tracker, stats)
             if tracker:
                 # Push final stats to tracker before completing
                 tracker.update(
@@ -225,12 +296,17 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                     items_failed=stats.get("errors", 0),
                     force=True,
                 )
-                tracker.complete(
+                self._complete(
+                    tracker,
+                    stats,
                     f"{self.source_name}: {total_genes} genes, {total_evidence} evidence "
-                    f"(+{stats.get('genes_created', 0)} new genes, +{stats.get('evidence_created', 0)} new evidence)"
+                    f"(+{stats.get('genes_created', 0)} new genes, +{stats.get('evidence_created', 0)} new evidence)",
                 )
 
             return stats
+
+        except SourcePausedError:
+            return self._paused_result(tracker, stats)
 
         except Exception as e:
             logger.sync_error(
@@ -267,7 +343,6 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         Fetch a single page using CachedHttpClient with rate limiting.
 
         The client automatically handles:
-        - HTTP caching (Hishel)
         - Database fallback caching
         - Circuit breakers
         - Timeout handling
@@ -306,238 +381,492 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
     # ── Keyword search (paginated) ─────────────────────────────────────
 
+    def _raise_if_paused(self, tracker: "ProgressTracker | None") -> None:
+        """No pause inside a flush: the stream checks for one between two pages."""
+
+    def _unfinished(self, run: dict[str, Any] | None) -> dict[str, Any]:
+        """The run fields of a checkpoint if that run can go on, else {}."""
+        last_page = (run or {}).get("last_page")
+        if not run or last_page is None or (self.max_pages and last_page >= self.max_pages):
+            return {}
+        return {k: v for k, v in run.items() if k in RUN_KEYS}
+
+    def _start_scan(self, checkpoint: dict[str, Any], mode: str) -> int:
+        """Set the run state from the checkpoint; returns the first page to read.
+
+        Only the same kind of run may continue an unfinished one: page numbers mean nothing
+        under another sort order. An unfinished full run is kept while a smart run goes first.
+        """
+        run = self._unfinished(checkpoint)
+        waiting = self._unfinished(checkpoint.get("interrupted_full"))
+        if mode == "full":
+            self._interrupted_full = None
+            run = run if run.get("mode") == "full" else waiting
+        else:
+            self._interrupted_full = (run if run.get("mode") == "full" else waiting) or None
+
+        self.sort_order = SORT_BY_MODE.get(mode, SORT_BY_MODE["full"])
+        self._consecutive_failures = 0
+        self._failed_pages = set()
+        self._retry_pages = [dict(entry) for entry in checkpoint.get("retry_pages") or []]
+        self._gaps = []
+        self._scan_finished = False
+        self._run_dirty = False
+        self._run_started_at = None
+        self._page_count = 0
+
+        # Older full checkpoints have no sort; smart ones without it read by relevance and got
+        # stuck in the middle of the corpus.
+        resumable = (
+            run.get("mode") == mode and run.get("sort", SORT_BY_MODE["full"]) == self.sort_order
+        )
+        self._aborts = int(run.get("aborts") or 0) if resumable else 0
+        if mode == "full":
+            # Full run (#291): each gene's evidence is replaced on its first touch in the run and
+            # untouched rows are pruned only after a verified complete run. run_started_at and
+            # the dirty flag live in the checkpoint so a resume continues the same run.
+            resumable = resumable and bool(run.get("run_started_at"))
+            if resumable:
+                self._run_started_at = datetime.fromisoformat(run["run_started_at"])
+                self._run_dirty = bool(run.get("dirty")) or run.get("articles_read") is None
+            else:
+                self._retry_pages = []  # this run reads every page anyway
+                if self.db_session is not None:
+                    self._run_started_at = self.db_session.execute(text("SELECT now()")).scalar()
+        elif self._aborts:
+            resumable = False  # the newest articles matter more than the unreadable pages
+
+        self._resumed_count = int(run.get("count") or 0) if resumable else 0
+        self._article_count = self._start_count = self._resumed_count
+        self._run_start_count = int(run.get("start_count") or 0) if resumable else 0
+        self._articles_read = int(run.get("articles_read") or 0) if resumable else 0
+        self._articles_stored = self._articles_read
+        start_page = int(run["last_page"]) + 1 if resumable else 1
+        logger.sync_info(
+            "PubTator run planned",
+            mode=mode,
+            start_page=start_page,
+            checkpoint_page=checkpoint.get("last_page"),
+            checkpoint_mode=checkpoint.get("mode"),
+            pages_to_retry=sum(len(e["pages"]) for e in self._retry_pages),
+        )
+        return start_page
+
+    def _has_evidence(self) -> bool:
+        if self.db_session is None:
+            return False
+        return bool(
+            self.db_session.execute(
+                text("SELECT EXISTS (SELECT 1 FROM gene_evidence WHERE source_name = :s)"),
+                {"s": self.source_name},
+            ).scalar()
+        )
+
+    async def _read_page(self, page: int, query: str, stats: dict[str, Any]) -> dict | None:
+        """Fetch a page; None if it failed. Raises once too many pages in a row failed.
+
+        A page without articles is a failure too (the API answers some errors with status 200),
+        unless it lies behind the last page: _is_behind_end tells. So is a page that reports a
+        much smaller corpus than the pages before: it comes from another or partial index.
+        """
+        error = "no usable response"
+        response: dict | None
+        try:
+            response = await self._fetch_page(page, query)
+        except Exception as e:  # all retries exhausted
+            response = None
+            error = str(e) or type(e).__name__
+
+        if response:
+            total_pages = int(response.get("total_pages") or 0)
+            # Articles may be withdrawn during a run, a page's worth at most. After more than that
+            # the run aborts, and the next one takes the new size.
+            if 0 < total_pages < self._page_count - 1:
+                error = f"{total_pages} pages reported, {self._page_count} before"
+            elif response.get("results"):
+                self._page_count = total_pages or self._page_count
+                self._article_count = int(response.get("count") or self._article_count)
+                self._consecutive_failures = 0
+                return response
+            elif page > total_pages > 0:
+                self._page_count = total_pages
+                self._consecutive_failures = 0
+                return response
+            else:
+                error = "page without results"
+
+        logger.sync_error(f"Failed to fetch page {page} after retries: {error}")
+        stats["errors"] += 1
+        self._consecutive_failures += 1
+        # Each aborted run lets the next one read further ahead: an outage fails every page,
+        # a group of unreadable pages ends somewhere
+        limit = self.max_consecutive_failures << min(self._aborts, 2)
+        if self._consecutive_failures >= limit:
+            raise PubTatorUnavailableError(
+                f"PubTator unavailable: {self._consecutive_failures} pages in a row failed, "
+                f"last page {page}: {error}"
+            )
+        return None
+
+    @staticmethod
+    def _is_short(page: int, response: dict[str, Any]) -> bool:
+        """True if a page before the last one lacks articles."""
+        total_pages = int(response.get("total_pages") or 0)
+        if page >= total_pages:
+            return False
+        size = int(response.get("page_size") or -(-int(response.get("count") or 0) // total_pages))
+        return len(response["results"]) < size
+
+    def _is_behind_end(self, page: int) -> bool:
+        return 0 < self._page_count < page
+
+    async def _retry_failed_pages(
+        self,
+        query: str,
+        query_hash: str,
+        stats: dict[str, Any],
+        tracker: "ProgressTracker | None",
+        mode: str,
+        flushed_page: int,
+    ) -> None:
+        """Re-read the pages earlier runs could not read or store.
+
+        At most smart_max_pages are read, the rest waits for the next run. Pages that keep
+        failing must not block the main scan: they are given up after MAX_RETRY_ATTEMPTS runs.
+        """
+        run_sort, run_aborts = self.sort_order, self._aborts
+        self._aborts = 0  # no patience for these pages
+        budget = self.smart_max_pages or sys.maxsize
+        try:
+            for entry in self._retry_pages:
+                self.sort_order = entry["sort"]
+                stored: dict[int, bool] = {}
+                for failed_page in list(entry["pages"]):
+                    repaired = await self._retry_page(
+                        failed_page, entry, query, stats, tracker, stored, budget
+                    )
+                    if repaired:
+                        entry["pages"].remove(failed_page)
+                        await self._save_checkpoint(flushed_page, mode, query_hash)
+                budget -= len(stored)
+                if False in stored.values():
+                    entry["attempts"] = entry.get("attempts", 0) + 1
+                if entry["pages"] and entry.get("attempts", 0) >= MAX_RETRY_ATTEMPTS:
+                    logger.sync_error(
+                        "Giving up on PubTator pages until the next full run",
+                        pages=entry["pages"],
+                    )
+                    self._gaps.append(
+                        f"gave up on {len(entry['pages'])} page(s) that failed in "
+                        f"{MAX_RETRY_ATTEMPTS} runs, a full update reads them again"
+                    )
+                    entry["pages"] = []
+        except PubTatorUnavailableError as e:
+            # The main scan finds out itself whether the API is down or only these pages are
+            logger.sync_warning("Retry of failed pages stopped", error=str(e))
+            entry["attempts"] = entry.get("attempts", 0) + 1
+            self._consecutive_failures = 0
+        finally:
+            self._retry_pages = [e for e in self._retry_pages if e["pages"]]
+            self.sort_order, self._aborts = run_sort, run_aborts
+
+    async def _retry_page(
+        self,
+        failed_page: int,
+        entry: dict[str, Any],
+        query: str,
+        stats: dict[str, Any],
+        tracker: "ProgressTracker | None",
+        stored: dict[int, bool],
+        budget: int,
+    ) -> bool:
+        """Read one failed page and those its articles may have moved to; True if all stored.
+
+        ``stored`` holds the result per page, so overlapping windows are read once.
+        """
+        page = last = failed_page
+        while page <= last:
+            if page not in stored:
+                if len(stored) >= budget:
+                    return False
+                if self._is_paused(tracker):
+                    raise SourcePausedError(self.source_name)
+                stored[page] = False
+                response = await self._read_page(page, query, stats)
+                if response:
+                    # Behind the end the API may repeat the last page
+                    results = [] if self._is_behind_end(page) else response.get("results") or []
+                    articles = [a for a in results if a.get("pmid")]
+                    genes: dict[str, dict[str, Any]] = {}
+                    for article in articles:
+                        self._accumulate_gene_data(article, genes, page)
+                    failed = await self._flush_buffers(articles, genes, stats, tracker)
+                    stored[page] = not failed and not self._is_short(page, response)
+            last = failed_page + self._shifted_pages(entry.get("count"))
+            if self._page_count:
+                last = min(last, self._page_count)
+            page += 1
+        return all(stored[p] for p in range(failed_page, last + 1))
+
+    def _shifted_pages(self, old_count: int | None) -> int:
+        """Pages that articles may have moved back since the corpus had old_count articles."""
+        growth = self._article_count - (old_count or self._article_count)
+        return max(0, -(-growth // PAGE_SIZE))
+
+    def _unresolvable_symbols(self, symbols: set[str]) -> set[str]:
+        """Symbols that are known not to resolve: no gene symbol, or staged for review.
+
+        An approved staging record does resolve, and a symbol whose lookup failed was not staged.
+        """
+        bad = {s for s in symbols if not is_likely_gene_symbol(clean_gene_text(s))}
+        if self.db_session is None or not symbols - bad:
+            return bad
+        rows = self.db_session.execute(
+            text(
+                "SELECT original_text FROM gene_normalization_staging WHERE source_name = :s "
+                "AND status IN ('pending_review', 'rejected') AND original_text = ANY(:symbols)"
+            ),
+            {"s": self.source_name, "symbols": sorted(symbols - bad)},
+        )
+        return bad | {row[0] for row in rows}
+
+    async def _known_share(self, articles: list[dict[str, Any]]) -> float | None:
+        """Share of a page's articles that are stored already, among those that can be.
+
+        Only stored evidence records a PMID, so an article without a resolvable gene looks new
+        on every run. It counts neither way; a page of nothing else has no share (None).
+        """
+        known = await self._check_pmids_exist_batch([str(a["pmid"]) for a in articles])
+        symbols = [
+            {g["symbol"] for g in self._extract_genes_from_highlight(a.get("text_hl"))}
+            for a in articles
+            if str(a["pmid"]) not in known
+        ]
+        unresolvable = self._unresolvable_symbols(set().union(*symbols))
+        relevant = len(known) + sum(1 for s in symbols if s - unresolvable)
+        return len(known) / relevant if relevant else None
+
+    @staticmethod
+    def _publication_dates(articles: list[dict[str, Any]]) -> list[date]:
+        """Publication dates of a page in page order; dates of an unknown format are left out."""
+        dates = []
+        for article in articles:
+            try:
+                dates.append(datetime.fromisoformat(article["date"]).date())
+            except (KeyError, TypeError, ValueError):
+                pass
+        return dates
+
     async def _stream_process_pubtator(
         self, query: str, tracker: "ProgressTracker | None", mode: str
     ) -> dict[str, Any]:
         """
         Main streaming processor - fetches, processes, and stores data in chunks.
 
-        Key improvements:
-        1. No memory accumulation
-        2. Checkpoint-based resume
-        3. Bulk database operations
-        4. Proper error handling
+        A smart run reads newest first and ends after a few pages of known articles; a full run
+        reads the whole corpus. A run that finished leaves no checkpoint. One that stopped early
+        (pause, outage, resources, page limit) leaves the last stored page and continues there.
+        Pages that could not be read or stored are listed in the checkpoint for the next run.
+
+        A smart request, which is all the UI and /progress/resume send, also finishes an
+        interrupted full run, whose genes hold only the PMIDs read so far. If that run broke off
+        at unreadable pages, the new articles are read first and it cannot fail the request.
         """
-        # Load checkpoint for resume
-        checkpoint = await self._load_checkpoint()
+        if mode != "smart" or self.db_session is None:
+            return await self._scan(query, tracker, mode)
 
-        # Detailed logging for checkpoint state
-        logger.sync_info(
-            "Checkpoint state before processing",
-            checkpoint_exists=bool(checkpoint),
-            last_page=checkpoint.get("last_page"),
-            mode=checkpoint.get("mode"),
-            requested_mode=mode,
+        checkpoint = await self._load_checkpoint(query)
+        run = self._unfinished(checkpoint)
+        full_first = (run.get("mode") == "full" and not run.get("aborts")) or (
+            not self._has_evidence()  # the first load must not end at the smart limits
         )
+        if full_first:
+            logger.sync_info("Smart update starts with the unfinished or missing full run")
+            try:
+                return await self._scan(query, tracker, "full")
+            except PubTatorUnavailableError as e:
+                logger.sync_warning("Full run aborted, reading new articles only", error=str(e))
+                aborted = e
+            stats = await self._scan(query, tracker, "smart")
+            return self._with_aborted_full(stats, aborted)
 
-        start_page = checkpoint.get("last_page", 0) + 1 if checkpoint else 1
+        stats = await self._scan(query, tracker, "smart")
+        if not (self._scan_finished and self._interrupted_full):
+            return stats
+        try:
+            full_stats = await self._scan(query, tracker, "full", retry=False)
+        except PubTatorUnavailableError as e:
+            return self._with_aborted_full(stats, e)
+        for key, value in full_stats.items():
+            if key in SUMMED_STATS:
+                stats[key] += value
+        stats["warnings"] = list(dict.fromkeys(stats["warnings"] + full_stats["warnings"]))
+        stats["incomplete"] = stats["incomplete"] or full_stats["incomplete"]
+        stats["entries_deleted"] = full_stats.get("entries_deleted", 0)
+        return stats
 
-        # Debug tracker status
-        if tracker:
-            logger.sync_info(
-                "Tracker status check",
-                current_status=str(tracker.progress_record.status),
-                status_value=str(tracker.progress_record.status.value)
-                if hasattr(tracker.progress_record.status, "value")
-                else "No value",
-                status_type=type(tracker.progress_record.status).__name__,
-                has_checkpoint=bool(checkpoint),
-            )
+    @staticmethod
+    def _with_aborted_full(stats: dict[str, Any], error: Exception) -> dict[str, Any]:
+        stats["warnings"].append(
+            f"incomplete: the full update stopped again and stays unfinished: {error}"
+        )
+        stats["incomplete"] = True
+        return stats
 
-            # Ensure tracker is in running state when resuming
-            from app.models.progress import SourceStatus
-
-            if checkpoint and tracker.progress_record.status != SourceStatus.running:
-                logger.sync_info(
-                    "Resuming from checkpoint - setting status to running",
-                    old_status=str(tracker.progress_record.status),
-                )
-                tracker.resume()  # This sets status to running
-                # Force immediate update to ensure status is persisted
-                tracker.update(operation=f"Resumed from page {start_page - 1}", force=True)
-                # Log status after resume
-                logger.sync_info(
-                    "Status after resume", new_status=str(tracker.progress_record.status)
-                )
-        # MD5 used for cache key fingerprinting, not security
-        query_hash = hashlib.md5(query.encode(), usedforsecurity=False).hexdigest()[:8]
-
-        # Verify same query on resume
-        if checkpoint.get("query_hash") and checkpoint.get("query_hash") != query_hash:
-            logger.sync_warning("Query changed, starting from beginning")
-            start_page = 1
-
-        # Handle mode change - only reset if switching TO full mode
-        if checkpoint and checkpoint.get("mode") and checkpoint.get("mode") != mode:
-            logger.sync_info(
-                "Mode change detected",
-                old_mode=checkpoint.get("mode"),
-                new_mode=mode,
-                action="resetting" if mode == "full" else "continuing",
-            )
-            if mode == "full":
-                logger.sync_info("Full mode requested - restarting from page 1")
-                start_page = 1
-            else:
-                # Smart mode: continue from checkpoint
-                logger.sync_info(
-                    "Smart mode requested - continuing from checkpoint", resume_page=start_page
-                )
-        elif not checkpoint:
-            logger.sync_info("No checkpoint found - starting from page 1")
-            start_page = 1
-
-        # Full run (#291): each gene's evidence is replaced on its first touch in the run and
-        # untouched rows are pruned only after a verified complete run. run_started_at and the
-        # dirty flag live in the checkpoint so a resume continues the same run.
-        self._run_started_at = None
-        self._run_dirty = False
-        if mode == "full" and self.db_session is not None:
-            if start_page > 1 and checkpoint.get("run_started_at"):
-                self._run_started_at = datetime.fromisoformat(checkpoint["run_started_at"])
-                self._run_dirty = bool(checkpoint.get("dirty"))
-            else:
-                start_page = 1  # fresh run (also replaces legacy checkpoints without a start)
-                self._run_started_at = self.db_session.execute(text("SELECT now()")).scalar()
+    async def _scan(
+        self,
+        query: str,
+        tracker: "ProgressTracker | None",
+        mode: str,
+        retry: bool = True,
+    ) -> dict[str, Any]:
+        """Read the corpus in the order of the mode, from the checkpoint or from page 1."""
+        checkpoint = await self._load_checkpoint(query)
+        query_hash = self._query_hash(query)
+        start_page = self._start_scan(checkpoint, mode)
 
         # Initialize streaming state
         article_buffer: list[dict[str, Any]] = []
         gene_data_buffer: dict[str, dict[str, Any]] = {}
         stats: dict[str, Any] = {
-            "processed_articles": 0,
-            "processed_genes": 0,
+            "mode": mode,
             "current_page": start_page - 1,
             "total_pages": None,
-            "genes_processed": 0,
-            "genes_created": 0,
-            "genes_updated": 0,
-            "evidence_created": 0,
-            "evidence_updated": 0,
-            "errors": 0,
+            **dict.fromkeys(SUMMED_STATS, 0),
+            "warnings": [],
         }
 
-        # Smart mode: will check PMIDs in batches instead of loading all into memory
-        # This reduces memory usage from O(50000) to O(batch_size)
-
-        # Streaming loop
         page = start_page
-        consecutive_duplicates = 0
-        reached_end = False
+        duplicate_pages = 0
+        finished = False  # the run read all it had to
+        reached_end = False  # of the corpus
+        stopped: Exception | None = None  # raised once the buffered articles are stored
+        page_limit = ""  # which limit ended the run
+        aborts = 0
         # Last page whose articles are stored; checkpoints never point past it (#291)
         flushed_page = start_page - 1
+        # A resumed smart run first meets articles the interrupted run stored: those it buffered
+        # when it broke off and those newer articles pushed back. They do not end the run.
+        reread_until = 0
+        # Known articles end a smart run only behind this publication date
+        lookback = datetime.now(timezone.utc).date() - timedelta(days=self.lookback_days)
+        newest: date | None = None  # publication date on the last page read
 
-        while True:
-            try:
+        try:
+            if mode == "full" and start_page == 1:
+                # From its first stored gene on, this run must be known as unfinished
+                await self._save_checkpoint(0, mode, query_hash)
+            if self._retry_pages and retry:
+                await self._retry_failed_pages(
+                    query, query_hash, stats, tracker, mode, flushed_page
+                )
+
+            while True:
+                if self._is_behind_end(page):
+                    logger.sync_info(f"No more results at page {page}")
+                    finished = reached_end = True
+                    break
+                if self._is_paused(tracker):
+                    stopped = SourcePausedError(self.source_name)
+                    break
                 # Check memory usage
                 if not self._check_resources():
                     logger.sync_warning("Resource limit reached, saving progress")
                     break
-
-                # Fetch page (with automatic caching via CachedHttpClient)
-                logger.sync_debug(f"Fetching page {page}")
+                if self.max_pages and page > self.max_pages:
+                    page_limit = f"max_pages ({self.max_pages})"
+                    break
+                # This limit is per run: an unfinished smart run continues below it next time
+                if (
+                    mode == "smart"
+                    and self.smart_max_pages
+                    and page - start_page >= self.smart_max_pages
+                ):
+                    page_limit = f"smart_update.max_pages ({self.smart_max_pages})"
+                    break
 
                 try:
-                    response = await self._fetch_page(page, query)
-                except Exception as e:
-                    # All retries exhausted, log and continue with next page
-                    logger.sync_error(f"Failed to fetch page {page} after retries: {str(e)}")
-                    self._run_dirty = True  # a skipped page means this run can never prune
-                    stats["errors"] += 1
-                    # Persist the dirty flag without skipping buffered, unstored pages
-                    await self._save_checkpoint(flushed_page, mode, query_hash)
+                    response = await self._read_page(page, query, stats)
+                except PubTatorUnavailableError as e:
+                    stopped = e
+                    self._failed_pages.add(page)
+                    progressed = int(stats["current_page"]) >= start_page
+                    if self._aborts >= MAX_ABORTS:
+                        # Leave these pages to the retry list, or no run would ever pass them
+                        stats["current_page"] = page
+                        aborts = 0 if mode == "smart" else 1
+                    else:
+                        aborts = 1 if progressed and mode == "full" else self._aborts + 1
+                    break
+                if self._is_behind_end(page):
+                    continue  # ends the run
+                if response is None:
+                    self._failed_pages.add(page)
                     page += 1
                     continue
 
-                if not response:
-                    logger.sync_warning(f"No response for page {page}")
-                    break
-
-                results = response.get("results", [])
-                if not results:
-                    logger.sync_info(f"No more results at page {page}")
-                    reached_end = True
-                    break
+                results = response["results"]
+                self._articles_read += len(results)
+                if self._is_short(page, response):
+                    self._failed_pages.add(page)  # stored below, but incomplete
 
                 # Update total pages on first response
                 if stats["total_pages"] is None:
-                    stats["total_pages"] = response.get("total_pages", 0)
+                    stats["total_pages"] = self._page_count
+                    self._start_count = self._article_count
+                    self._run_start_count = self._run_start_count or self._article_count
+                    if start_page > 1:
+                        reread_until = (
+                            start_page
+                            + -(-self.chunk_size // PAGE_SIZE)
+                            + self._shifted_pages(self._resumed_count)
+                        )
                     if tracker:
                         tracker.update(
                             total_pages=stats["total_pages"], total_items=response.get("count", 0)
                         )
 
-                # Process articles in this page
-                # In smart mode, collect articles first then check in batch
-                page_articles = []
-                for article in results:
-                    pmid = str(article.get("pmid", ""))
-                    if pmid:
-                        page_articles.append(article)
+                page_articles = [article for article in results if article.get("pmid")]
+                known_share = None
+                if mode == "smart":
+                    dates = self._publication_dates(page_articles)
+                    if page == start_page and dates != sorted(dates, reverse=True):
+                        self._gaps.append(
+                            "PubTator did not return the newest articles first, new articles may "
+                            "be missing until a full update"
+                        )
+                    newest = max(dates, default=None)
+                    if page > reread_until and newest and newest < lookback:
+                        known_share = await self._known_share(page_articles)
 
-                # Batch check for existing PMIDs in smart mode
-                if mode == "smart" and page_articles:
-                    # Extract PMIDs from this page
-                    page_pmids = [str(a.get("pmid", "")) for a in page_articles]
+                # Known articles are merged again: an interrupted run may have stored only some
+                # of an article's genes
+                article_buffer.extend(page_articles)
+                for article in page_articles:
+                    self._accumulate_gene_data(article, gene_data_buffer, page)
+                stats["current_page"] = page
 
-                    # Check which PMIDs already exist (database query, not memory)
-                    existing_pmids_in_page = await self._check_pmids_exist_batch(page_pmids)
-
-                    # Filter out existing articles
-                    new_articles_list = [
-                        a
-                        for a in page_articles
-                        if str(a.get("pmid", "")) not in existing_pmids_in_page
-                    ]
-
-                    # Track duplicates for early stopping
-                    duplicate_count = len(page_articles) - len(new_articles_list)
-                    if duplicate_count > len(page_articles) * 0.9:  # >90% duplicates
-                        consecutive_duplicates += 1
-                    else:
-                        consecutive_duplicates = 0
-
-                    # Add new articles to buffer
-                    article_buffer.extend(new_articles_list)
-                else:
-                    # Full mode: add all articles
-                    article_buffer.extend(page_articles)
-
-                # Extract and accumulate gene data for new articles only
-                # (articles just added to the buffer in this iteration)
-                if mode == "smart" and page_articles:
-                    # In smart mode, only process genuinely new articles
-                    for article in new_articles_list:
-                        self._accumulate_gene_data(article, gene_data_buffer)
-                elif mode != "smart":
-                    # In full mode, process all articles from this page
-                    for article in page_articles:
-                        self._accumulate_gene_data(article, gene_data_buffer)
-
-                # Check for high duplicate rate in smart mode
-                if mode == "smart" and consecutive_duplicates > 100:
-                    logger.sync_info("Smart mode: High duplicate rate, stopping")
-                    break
+                if known_share is not None:
+                    duplicate_pages = (
+                        duplicate_pages + 1 if known_share >= self.duplicate_threshold else 0
+                    )
+                    if duplicate_pages >= self.consecutive_duplicate_pages:
+                        logger.sync_info("Smart mode: reached known articles, stopping", page=page)
+                        finished = True
+                        break
 
                 # Process buffer when it reaches chunk size
                 if len(article_buffer) >= self.chunk_size:
-                    await self._flush_buffers(article_buffer, gene_data_buffer, stats, tracker)
+                    self._failed_pages |= await self._flush_buffers(
+                        article_buffer, gene_data_buffer, stats, tracker
+                    )
                     article_buffer.clear()
                     gene_data_buffer.clear()
-
-                    # Save checkpoint
+                    self._articles_stored = self._articles_read
                     await self._save_checkpoint(page, mode, query_hash)
                     flushed_page = page
 
-                    # Commit transaction periodically
-                    if stats["processed_articles"] % self.transaction_size == 0:
-                        if self.db_session is not None:
-                            self.db_session.commit()
-                        logger.sync_info(
-                            f"Transaction committed at {stats['processed_articles']} articles"
-                        )
-
                 # Update progress
-                stats["current_page"] = page
                 if tracker:
                     tracker.update(
                         current_page=page,
@@ -545,65 +874,107 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                         operation=f"Processing page {page}/{stats['total_pages'] or '?'}",
                     )
 
-                # Check stopping conditions
-                if self.max_pages and page >= self.max_pages:
-                    logger.sync_info(f"Reached max pages limit: {self.max_pages}")
-                    break
-
                 page += 1
 
-            except Exception as e:
-                logger.sync_error(f"Error on page {page}: {str(e)}")
-                # Resume from the last stored page: buffered articles were never written
-                await self._save_checkpoint(flushed_page, mode, query_hash)
-                raise
+        except SourcePausedError as e:
+            stopped = e  # while retrying: nothing is buffered yet
+        except Exception as e:
+            logger.sync_error(f"Error on page {page}: {str(e)}")
+            if self.db_session is not None:
+                self.db_session.rollback()  # the error may have broken the transaction
+            # Resume from the last stored page: buffered articles were never written
+            await self._save_checkpoint(flushed_page, mode, query_hash)
+            raise
 
         # Flush remaining buffers
         if article_buffer or gene_data_buffer:
-            await self._flush_buffers(article_buffer, gene_data_buffer, stats, tracker)
-            current_page = int(stats["current_page"]) if stats["current_page"] is not None else 0
-            await self._save_checkpoint(current_page, mode, query_hash)
+            self._failed_pages |= await self._flush_buffers(
+                article_buffer, gene_data_buffer, stats, tracker
+            )
+        self._articles_stored = self._articles_read
 
         # Final commit before filtering
         if self.db_session is not None:
             self.db_session.commit()
 
-        if not reached_end:
-            # Early stop (resources, max_pages, bad response, smart duplicates): resume later.
+        self._scan_finished = finished
+        if stopped is not None:
+            await self._save_checkpoint(int(stats["current_page"]), mode, query_hash, aborts)
+            raise stopped
+
+        unread = len(self._failed_pages) + sum(len(e["pages"]) for e in self._retry_pages)
+        if unread:
+            self._gaps.append(
+                f"{unread} page(s) could not be read or stored completely, the next run "
+                "retries them"
+            )
+        if not finished:
+            gap = f"stopped at page {stats['current_page']}"
+            if page_limit:
+                gap += f" by {page_limit}"
+            if mode == "smart" and (newest is None or newest >= lookback):
+                gap += (
+                    f", publication date {newest or 'unknown'}, before the look-back to {lookback} "
+                    "was covered"
+                )
+            if not page_limit.startswith("max_pages"):
+                gap += "; the next run continues there"
+            self._gaps.append(gap)
+        elif start_page > 1 and self._article_count != self._run_start_count:
+            self._gaps.append(
+                f"continued at page {start_page}: articles indexed since the interruption may be "
+                "missing until the next smart update"
+            )
+        if reached_end and mode == "full":
+            # Withdrawn articles move others up, past the page that is read next. A few are normal.
+            expected = max(self._article_count, self._run_start_count)
+            if self._articles_read < expected - max(PAGE_SIZE, expected // 1000):
+                self._gaps.append(f"only {self._articles_read} of {expected} articles were read")
+            if self._run_dirty and not self._gaps:
+                self._gaps.append("pages failed before the run was resumed")
+        touched: set[int] = set()
+        if reached_end and self._run_started_at is not None and self.db_session is not None:
+            touched = self._touched_genes(self._run_started_at)
+            if not self._gaps and (excess := self._excessive_prune(touched)):
+                self._gaps.append(excess)
+        incomplete = bool(self._gaps)
+        if self._gaps:
+            stats["warnings"].append("incomplete: " + "; ".join(self._gaps))
+        stats["incomplete"] = incomplete
+        stats["articles_read"] = self._articles_read
+
+        if not finished:
+            # Early stop: resume after the last page read, which is stored now.
             logger.sync_warning(
-                "PubTator stream stopped before the last page: checkpoint kept, no prune",
+                "PubTator stream stopped early: checkpoint kept, no prune",
                 last_page=stats["current_page"],
                 mode=mode,
             )
+            await self._save_checkpoint(int(stats["current_page"]), mode, query_hash)
         else:
-            if self._run_started_at is not None and not self._run_dirty and self.db_session:
-                touched = {
-                    int(gene_id)
-                    for (gene_id,) in self.db_session.query(GeneEvidence.gene_id).filter(
-                        GeneEvidence.source_name == self.source_name,
-                        GeneEvidence.updated_at >= self._run_started_at,
+            if reached_end and self._run_started_at is not None:
+                if incomplete:
+                    logger.sync_warning(
+                        "Full run reached the end with gaps or errors: no prune",
+                        source_name=self.source_name,
                     )
-                }
-                stats["entries_deleted"] = self._prune_unreported_evidence(
-                    self.db_session, touched, stats
-                )
-            elif self._run_started_at is not None:
-                logger.sync_warning(
-                    "Full run reached the end with failed pages or errors: no prune",
-                    source_name=self.source_name,
-                )
-            # Resuming past the last page recovers nothing, so the next run starts at page 1.
-            await self._clear_checkpoint()
+                elif self.db_session:
+                    stats["entries_deleted"] = self._prune_unreported_evidence(
+                        self.db_session, touched, stats
+                    )
+            # The next run starts at page 1 and first repairs the pages that failed.
+            await self._clear_checkpoint(query_hash)
 
-        # A full run's rows hold partial data until it completes cleanly; filtering them
-        # earlier would delete genes whose remaining publications are still to come (#291).
-        run_complete = reached_end and not self._run_dirty
+        # A full run's rows hold partial data until it completes cleanly; filtering them earlier,
+        # also by a smart run, would delete genes with publications still to come (#291).
+        if self._run_started_at is not None:
+            data_complete = reached_end and not incomplete
+        else:
+            # A run that ends at PubTator.max_pages reads no further next time
+            to_the_end = finished or page_limit.startswith("max_pages")
+            data_complete = to_the_end and not unread and not self._interrupted_full
         # Apply final filtering if enabled
-        if (
-            self.filtering_enabled
-            and self.filter_after_complete
-            and (self._run_started_at is None or run_complete)
-        ):
+        if self.filtering_enabled and self.filter_after_complete and data_complete:
             logger.sync_info(
                 "Applying final filter to complete PubTator dataset",
                 min_publications=self.min_publications,
@@ -664,10 +1035,41 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         return stats
 
+    def _touched_genes(self, since: datetime) -> set[int]:
+        """Genes whose evidence was written since then."""
+        if self.db_session is None:
+            return set()
+        rows = self.db_session.query(GeneEvidence.gene_id).filter(
+            GeneEvidence.source_name == self.source_name, GeneEvidence.updated_at >= since
+        )
+        return {int(gene_id) for (gene_id,) in rows}
+
+    def _excessive_prune(self, touched: set[int]) -> str | None:
+        """Why this run must not prune, if it would delete more genes than a full run may.
+
+        An API that serves only a part of its index from page 1 on looks like a complete run.
+        """
+        if self.db_session is None or self._run_started_at is None:
+            return None
+        rows = self.db_session.query(GeneEvidence.gene_id).filter(
+            GeneEvidence.source_name == self.source_name
+        )
+        stale = rows.count() - len(touched)
+        # Without the genes this run added, which would hide how many of the old ones are gone
+        total = rows.filter(GeneEvidence.created_at < self._run_started_at).count()
+        if stale <= max(MIN_PRUNE_ROWS, self.max_prune_share * total):
+            return None
+        return (
+            f"{stale} of {total} genes were not found again ({stale / total:.0%}), more than "
+            f"max_prune_share ({self.max_prune_share:.0%}) lets a run delete, so all were kept. "
+            "If PubTator really dropped them, raise PubTator.max_prune_share in "
+            "config/datasources.yaml and run a full update again"
+        )
+
     def _accumulate_gene_data(
-        self, article: dict[str, Any], gene_buffer: dict[str, dict[str, Any]]
+        self, article: dict[str, Any], gene_buffer: dict[str, dict[str, Any]], page: int
     ) -> None:
-        """Accumulate gene data from article into buffer."""
+        """Accumulate gene data from article into buffer, remembering the page it came from."""
         genes = self._extract_genes_from_highlight(article.get("text_hl"))
 
         for gene in genes:
@@ -677,6 +1079,7 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
             if gene_symbol not in gene_buffer:
                 gene_buffer[gene_symbol] = {
+                    "pages": set(),
                     "pmids": set(),
                     "mentions": [],
                     "identifiers": set(),
@@ -687,6 +1090,7 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
             # Add data
             pmid = str(article.get("pmid", ""))
+            gene_buffer[gene_symbol]["pages"].add(page)
             gene_buffer[gene_symbol]["pmids"].add(pmid)
             gene_buffer[gene_symbol]["identifiers"].add(gene.get("identifier", ""))
             gene_buffer[gene_symbol]["mentions"].append(
@@ -695,11 +1099,11 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                     "title": article.get("title", ""),
                     "journal": article.get("journal", ""),
                     "date": article.get("date", ""),
-                    "score": article.get("score", 0),
+                    "score": article.get("score") or 0,
                     "text": gene.get("text", ""),
                 }
             )
-            gene_buffer[gene_symbol]["evidence_score"] += article.get("score", 0)
+            gene_buffer[gene_symbol]["evidence_score"] += article.get("score") or 0
 
     async def _flush_buffers(
         self,
@@ -707,15 +1111,19 @@ class PubTatorUnifiedSource(UnifiedDataSource):
         gene_buffer: dict[str, dict[str, Any]],
         stats: dict[str, Any],
         tracker: "ProgressTracker | None" = None,
-    ) -> None:
+    ) -> set[int]:
         """
         Flush buffers to database with MERGE logic to prevent data loss.
 
         CRITICAL: This method merges with existing evidence, not replace it!
         Otherwise we lose all PMIDs from previous chunks.
+
+        Returns the pages holding a gene that an error (an HGNC outage, a failed write) kept
+        from being stored. An unknown symbol is staged for review and is not an error.
         """
         if not gene_buffer:
-            return
+            stats["processed_articles"] += len(article_buffer)
+            return set()
 
         # Process each gene with the parent class method
         # which handles normalization and gene creation
@@ -723,7 +1131,7 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         for gene_symbol, new_data in gene_buffer.items():
             # Convert sets to lists for the new data
-            processed_data = new_data.copy()
+            processed_data = {k: v for k, v in new_data.items() if k != "pages"}
             processed_data["pmids"] = list(new_data["pmids"])
             processed_data["identifiers"] = list(new_data["identifiers"])
             processed_data["publication_count"] = len(processed_data["pmids"])
@@ -745,25 +1153,16 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
             processed_genes[gene_symbol] = processed_data
 
-        # Use parent class method to store genes
-        # We'll override _create_or_update_evidence to handle merging
-        if tracker is not None and self.db_session is not None:
+        failed_symbols: set[str] = set()
+        # Use parent class method to store genes; _merge_into_existing handles merging
+        if self.db_session is not None:
             await self._store_genes_in_database(
                 self.db_session,
                 processed_genes,
                 stats,
-                tracker,  # Pass the tracker
+                tracker,
+                failed_symbols=failed_symbols,
             )
-        elif self.db_session is not None:
-            # No tracker, process without progress updates
-            await self._store_genes_without_tracker(
-                self.db_session,
-                processed_genes,
-                stats,
-            )
-
-        if stats["errors"]:
-            self._run_dirty = True
 
         # Update stats
         stats["processed_articles"] += len(article_buffer)
@@ -773,126 +1172,29 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             f"Flushed buffers: {len(article_buffer)} articles, "
             f"{len(processed_genes)} genes processed (filtering will be applied after all chunks)"
         )
+        failed_pages: set[int] = set().union(*(gene_buffer[s]["pages"] for s in failed_symbols))
+        return failed_pages
 
-    async def _store_genes_without_tracker(
-        self,
-        db: Session,
-        gene_data: dict[str, dict[str, Any]],
-        stats: dict[str, Any],
-    ) -> None:
+    def _merge_into_existing(
+        self, existing: GeneEvidence, evidence_data: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """MERGE evidence instead of replacing it, or later chunks would drop earlier PMIDs.
+
+        The exception is a full run's first touch of a gene, which replaces the old run's data.
+        None if the row knows all of it: smart runs read known articles again, and updated_at
+        is the source's "last updated".
         """
-        Store genes without progress tracking.
-
-        Used when tracker is None.
-        """
-        from app.core.gene_normalizer import normalize_genes_batch_async
-
-        gene_symbols = list(gene_data.keys())
-        batch_size = 50
-        total_batches = (len(gene_symbols) + batch_size - 1) // batch_size
-
-        for batch_num in range(total_batches):
-            start_idx = batch_num * batch_size
-            end_idx = min(start_idx + batch_size, len(gene_symbols))
-            batch_symbols = gene_symbols[start_idx:end_idx]
-
-            normalization_results = await normalize_genes_batch_async(
-                db, batch_symbols, self.source_name
-            )
-
-            for symbol in batch_symbols:
-                try:
-                    stats["genes_processed"] += 1
-                    data = gene_data[symbol]
-
-                    norm_result = normalization_results.get(symbol, {})
-                    if norm_result.get("status") != "normalized":
-                        # An HGNC outage must block the prune; staged not-founds do not.
-                        if norm_result.get("status") == "error":
-                            stats["errors"] += 1
-                        continue
-
-                    gene = await self._get_or_create_gene(db, norm_result, symbol, stats)
-                    if gene:
-                        await self._create_or_update_evidence(db, gene, data, stats)
-                except Exception as e:
-                    logger.sync_error("Error processing gene", symbol=symbol, error=str(e))
-                    stats["errors"] += 1
-                    # Rollback broken transaction so subsequent queries work
-                    try:
-                        db.rollback()
-                    except Exception:
-                        pass
-
-            try:
-                db.commit()
-            except Exception as e:
-                logger.sync_error(
-                    "Batch commit failed, rolling back",
-                    batch_num=batch_num + 1,
-                    error=str(e),
-                )
-                db.rollback()
-                # The whole batch was lost: count it so a full run does not prune (#291).
-                stats["errors"] += len(batch_symbols)
-
-    async def _create_or_update_evidence(
-        self, db: Session, gene: Gene, evidence_data: dict[str, Any], stats: dict[str, Any]
-    ) -> None:
-        """
-        Override parent method to MERGE evidence instead of replacing.
-
-        CRITICAL: This prevents data loss when processing in chunks!
-        """
-        try:
-            # Check if evidence already exists
-            existing = (
-                db.query(GeneEvidence)
-                .filter(
-                    GeneEvidence.gene_id == gene.id,
-                    GeneEvidence.source_name == self.source_name,
-                )
-                .first()
-            )
-
-            if existing:
-                started = self._run_started_at
-                # updated_at is still an unflushed func.now() if this run touched the row already
-                first_touch = (
-                    started is not None
-                    and isinstance(existing.updated_at, datetime)
-                    and existing.updated_at < started
-                )
-                # MERGE with existing data, except on a full run's first touch, which replaces
-                if existing.evidence_data and not first_touch:
-                    merged_data = self._merge_evidence_data(existing.evidence_data, evidence_data)
-                else:
-                    merged_data = evidence_data
-
-                # Update existing evidence with merged data
-                existing.source_detail = self._get_source_detail(merged_data)
-                existing.evidence_data = merged_data
-                existing.evidence_date = datetime.now(timezone.utc).date()
-                existing.updated_at = func.now()  # marks the touch even if data is unchanged
-                db.add(existing)
-                stats["evidence_updated"] += 1
-
-                logger.sync_debug(
-                    "Updated evidence for gene",
-                    gene_symbol=gene.approved_symbol,
-                    source_name=self.source_name,
-                )
-            else:
-                # Call parent's implementation for new evidence
-                await super()._create_or_update_evidence(db, gene, evidence_data, stats)
-
-        except Exception as e:
-            logger.sync_error(
-                "Error creating/updating evidence for gene",
-                gene_symbol=gene.approved_symbol,
-                error_detail=str(e),
-            )
-            stats["errors"] += 1
+        started = self._run_started_at
+        first_touch = started is not None and existing.updated_at < started
+        if existing.evidence_data and not first_touch:
+            if all(
+                set(evidence_data[key]) <= set(existing.evidence_data.get(key) or [])
+                for key in ("pmids", "identifiers")
+            ):
+                return None
+            evidence_data = self._merge_evidence_data(existing.evidence_data, evidence_data)
+        existing.updated_at = func.now()  # marks the touch even if the data stays the same
+        return evidence_data
 
     def _merge_evidence_data(self, existing_data: dict, new_data: dict) -> dict:
         """
@@ -963,8 +1265,13 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         return merged
 
-    async def _load_checkpoint(self) -> dict[str, Any]:
-        """Load checkpoint from DataSourceProgress table."""
+    @staticmethod
+    def _query_hash(query: str) -> str:
+        # MD5 used for cache key fingerprinting, not security
+        return hashlib.md5(query.encode(), usedforsecurity=False).hexdigest()[:8]
+
+    async def _load_checkpoint(self, query: str) -> dict[str, Any]:
+        """Load the query's checkpoint from the DataSourceProgress table."""
         logger.sync_debug("Starting checkpoint load for PubTator")
 
         if self.db_session is None:
@@ -999,6 +1306,9 @@ class PubTatorUnifiedSource(UnifiedDataSource):
                     mode=checkpoint_data.get("mode"),
                     query_hash=checkpoint_data.get("query_hash"),
                 )
+                if checkpoint_data.get("query_hash") not in (None, self._query_hash(query)):
+                    logger.sync_warning("Query changed, starting from beginning")
+                    return {}
                 return checkpoint_data
             else:
                 logger.sync_warning("Progress record exists but metadata is empty")
@@ -1007,7 +1317,9 @@ class PubTatorUnifiedSource(UnifiedDataSource):
 
         return {}
 
-    async def _save_checkpoint(self, page: int, mode: str, query_hash: str) -> None:
+    async def _save_checkpoint(
+        self, page: int, mode: str, query_hash: str, aborts: int = 0
+    ) -> None:
         """Save checkpoint to DataSourceProgress table."""
         if self.db_session is None:
             return
@@ -1020,31 +1332,62 @@ class PubTatorUnifiedSource(UnifiedDataSource):
             progress = DataSourceProgress(source_name="PubTator")
             self.db_session.add(progress)
 
-        # Keep it simple - just essentials
         run_started_at = self._run_started_at
+        # Pages after the checkpoint are read again anyway
+        failed = [p for p in self._failed_pages if p <= page]
         progress.progress_metadata = {
+            **self._other_metadata(progress),
             "last_page": page,
             "mode": mode,
+            "sort": SORT_BY_MODE.get(mode, SORT_BY_MODE["full"]),
             "query_hash": query_hash,
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "run_started_at": run_started_at.isoformat() if run_started_at else None,
-            "dirty": self._run_dirty,
+            "articles_read": self._articles_stored,
+            "aborts": aborts,
+            # A page that failed means this run can never prune
+            "dirty": self._run_dirty or bool(failed),
+            "count": self._article_count,
+            "start_count": self._run_start_count,
+            "retry_pages": self._pages_to_retry(failed),
+            "interrupted_full": self._interrupted_full,
         }
         progress.current_page = page
 
         self.db_session.commit()
         logger.sync_debug(f"Checkpoint saved at page {page}")
 
-    async def _clear_checkpoint(self) -> None:
-        """Drop the resume checkpoint once the stream has reached its last page."""
+    async def _clear_checkpoint(self, query_hash: str) -> None:
+        """Drop the resume checkpoint of a finished run; only work for later runs stays listed."""
         if self.db_session is None:
             return
         progress = (
             self.db_session.query(DataSourceProgress).filter_by(source_name="PubTator").first()
         )
         if progress:
-            progress.progress_metadata = {}
+            metadata = self._other_metadata(progress)
+            left = {
+                "retry_pages": self._pages_to_retry(self._failed_pages),
+                "interrupted_full": self._interrupted_full,
+            }
+            if any(left.values()):
+                metadata |= {"query_hash": query_hash} | {k: v for k, v in left.items() if v}
+            progress.progress_metadata = metadata
             self.db_session.commit()
+
+    @staticmethod
+    def _other_metadata(progress: DataSourceProgress) -> dict[str, Any]:
+        """Metadata that is not ours: startup keeps auto_update and the display names there."""
+        metadata: dict[str, Any] = progress.progress_metadata or {}
+        return {k: v for k, v in metadata.items() if k not in CHECKPOINT_KEYS}
+
+    def _pages_to_retry(self, failed: Iterable[int]) -> list[dict[str, Any]]:
+        """Unrepaired pages of earlier runs plus the given ones of this run."""
+        entries = [dict(e) for e in self._retry_pages if e["pages"]]
+        if pages := sorted(failed):
+            # The count from the start of the scan: articles added since have moved the pages
+            entries.append({"sort": self.sort_order, "count": self._start_count, "pages": pages})
+        return entries
 
     async def _check_pmids_exist_batch(self, pmids: list[str]) -> set[str]:
         """

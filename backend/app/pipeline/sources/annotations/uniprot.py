@@ -146,6 +146,7 @@ class UniProtAnnotationSource(BaseAnnotationSource):
                     gene_symbol=gene.approved_symbol,
                     status_code=response.status_code,
                 )
+                self._mark_failed(gene)
                 return None
 
             data = response.json()
@@ -178,6 +179,7 @@ class UniProtAnnotationSource(BaseAnnotationSource):
                 gene_symbol=gene.approved_symbol,
                 error_detail=str(e),
             )
+            self._mark_failed(gene)
             return None
 
     def _parse_protein_data(self, gene_symbol: str, data: dict[str, Any]) -> dict[str, Any] | None:

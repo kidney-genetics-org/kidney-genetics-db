@@ -1,5 +1,6 @@
 """gene_scores is refreshed after evidence tasks and before release export (#367)."""
 
+import inspect
 import json
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -8,55 +9,56 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy import text
 
-from app.core import arq_tasks, task_decorator
+from app.core import data_source_base, task_decorator
+from app.pipeline.sources.unified import get_unified_source
+from app.pipeline.sources.unified.panelapp import PanelAppUnifiedSource
 from app.services.release_service import ReleaseService
 
 
 @pytest.fixture
-def refreshed(monkeypatch) -> list:
-    """Record refresh_score_views calls in the task modules; no DB needed."""
-    calls: list = []
-    for module in (task_decorator, arq_tasks):
-        monkeypatch.setattr(module, "refresh_score_views", calls.append)
-        monkeypatch.setattr(module, "ProgressTracker", MagicMock())
+def no_db(monkeypatch) -> None:
+    monkeypatch.setattr(task_decorator, "ProgressTracker", MagicMock())
 
-        @contextmanager
-        def fake_db():
-            yield MagicMock()
+    @contextmanager
+    def fake_db():
+        yield MagicMock()
 
-        monkeypatch.setattr(module, "get_db_context", fake_db)
-    return calls
+    monkeypatch.setattr(task_decorator, "get_db_context", fake_db)
 
 
 @pytest.mark.unit
-async def test_managed_evidence_task_refreshes_scores_once(refreshed):
-    class Manager(task_decorator.TaskMixin):
-        broadcast_callback = None
+async def test_evidence_run_counts_as_completed_only_with_fresh_scores(monkeypatch):
+    """Whoever waits for ``completed`` reads the scores next."""
+    order: list[str] = []
+    monkeypatch.setattr(data_source_base, "refresh_score_views", lambda db: order.append("scores"))
+    tracker = MagicMock()
+    tracker.complete.side_effect = lambda *_: order.append("completed")
+    source = PanelAppUnifiedSource(db_session=MagicMock())
+    monkeypatch.setattr(source, "fetch_raw_data", AsyncMock(return_value=[1]))
+    monkeypatch.setattr(source, "process_data", AsyncMock(return_value={"A": {}}))
+    monkeypatch.setattr(source, "_store_genes_in_database", AsyncMock())
+    monkeypatch.setattr(source, "_is_paused", lambda _tracker: False)
 
-        @task_decorator.managed_task("W4Source")
-        async def _run(self, db, tracker, resume=False):
-            return {"ok": True}
+    await source.update_data(MagicMock(), tracker)
 
-        @task_decorator.managed_task("W4Agg", refresh_scores=False)
-        async def _run_agg(self, db, tracker, resume=False):
-            return {"ok": True}
-
-    assert await Manager()._run() == {"ok": True}
-    assert len(refreshed) == 1
-    await Manager()._run_agg()
-    assert len(refreshed) == 1
+    assert order == ["scores", "completed"]
 
 
 @pytest.mark.unit
-async def test_arq_evidence_task_refreshes_scores(refreshed, monkeypatch):
-    source = MagicMock(update_data=AsyncMock(return_value={"added": 1}))
-    monkeypatch.setattr("app.core.cache_service.get_cache_service", MagicMock())
-    monkeypatch.setattr("app.core.cached_http_client.get_cached_http_client", MagicMock())
-    monkeypatch.setattr(
-        "app.pipeline.sources.unified.get_unified_source", MagicMock(return_value=source)
-    )
-    assert await arq_tasks.run_pipeline_task({}, "PanelApp") == {"added": 1}
-    assert len(refreshed) == 1
+@pytest.mark.parametrize("name", ["PanelApp", "HPO", "PubTator", "ClinGen", "GenCC"])
+def test_every_evidence_source_publishes_its_scores(name):
+    """One with an update_data of its own has to do it itself."""
+    update = get_unified_source(name, db_session=MagicMock()).update_data
+    assert "self._publish_scores(" in inspect.getsource(inspect.unwrap(update.__func__))
+
+
+@pytest.mark.unit
+async def test_failed_score_refresh_is_a_warning(monkeypatch):
+    monkeypatch.setattr(data_source_base, "refresh_score_views", lambda db: False)
+    stats: dict = {}
+    source = PanelAppUnifiedSource(db_session=MagicMock())
+    await source._publish_scores(MagicMock(), None, stats)
+    assert stats["warnings"] == ["gene scores could not be refreshed"]
 
 
 @pytest.mark.unit
@@ -69,7 +71,7 @@ async def test_arq_evidence_task_refreshes_scores(refreshed, monkeypatch):
     ],
 )
 async def test_annotation_pipeline_fails_only_when_no_source_succeeded(
-    refreshed, monkeypatch, result, failed
+    no_db, monkeypatch, result, failed
 ):
     tracker = MagicMock()
     monkeypatch.setattr(task_decorator, "ProgressTracker", MagicMock(return_value=tracker))
@@ -84,7 +86,6 @@ async def test_annotation_pipeline_fails_only_when_no_source_succeeded(
     await Manager()._run_annotation_pipeline()
     assert tracker.error.called is failed
     assert tracker.complete.called is not failed
-    assert refreshed == []  # the pipeline refreshes its own views
 
 
 @pytest.mark.integration
@@ -110,7 +111,7 @@ def test_release_export_uses_fresh_scores(db_session, tmp_path):
 
 
 @pytest.mark.unit
-async def test_already_running_annotation_pipeline_leaves_progress_alone(refreshed, monkeypatch):
+async def test_already_running_annotation_pipeline_leaves_progress_alone(no_db, monkeypatch):
     tracker = MagicMock()
     monkeypatch.setattr(task_decorator, "ProgressTracker", MagicMock(return_value=tracker))
     pipeline = MagicMock(

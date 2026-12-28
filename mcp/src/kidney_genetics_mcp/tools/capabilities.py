@@ -38,7 +38,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:  # noqa: ARG001
         """Return server capabilities, tool inventory, and operational metadata.
 
         Discover what the Kidney-Genetics-DB MCP server can do: canonical
-        workflows, the full 11-tool inventory with per-tool summaries, the
+        workflows, the full 12-tool inventory with per-tool summaries, the
         enum-constrained filterable fields per tool, supported payload modes with
         character budgets, pagination limits, the canonical identifier forms, the
         citation contract, error codes (with one worked example each), the

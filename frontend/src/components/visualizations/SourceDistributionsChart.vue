@@ -118,6 +118,7 @@ import { DataState } from '@/components/shared'
 import { getClassificationConfig } from '@/utils/evidenceTiers'
 import { getSourceConfig, sourceDisplayName } from '@/utils/sources'
 import ChartSkeleton from './ChartSkeleton.vue'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { binCounts } from './histogramBins'
 
 // Props
@@ -230,7 +231,8 @@ const loadData = async () => {
       })
     }
   } catch (err) {
-    error.value = err.message || 'Failed to load source distribution data'
+    if (request !== loadSeq) return
+    error.value = getApiErrorMessage(err)
     window.logService.error('Error loading source distributions:', err)
   } finally {
     if (request === loadSeq) loading.value = false

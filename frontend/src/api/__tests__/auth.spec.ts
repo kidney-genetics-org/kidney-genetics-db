@@ -26,7 +26,14 @@ vi.stubGlobal('logService', {
 })
 
 import apiClient from '@/api/client'
-import { login, getCurrentUser, refreshToken, logout, getAllUsers } from '@/api/auth'
+import {
+  login,
+  getCurrentUser,
+  refreshToken,
+  logout,
+  getAllUsers,
+  startGeneCuratorLink
+} from '@/api/auth'
 
 const mockApiClient = apiClient as {
   get: ReturnType<typeof vi.fn>
@@ -146,6 +153,14 @@ describe('authApi', () => {
       expect(mockApiClient.get).toHaveBeenCalledWith('/api/auth/users')
       expect(result).toHaveLength(1)
       expect(result[0].username).toBe('admin')
+    })
+  })
+
+  it('starts Gene Curator linking with an authenticated POST', async () => {
+    mockApiClient.post.mockResolvedValue({ data: { authorization_url: 'https://gc/authorize' } })
+    await expect(startGeneCuratorLink('/profile')).resolves.toBe('https://gc/authorize')
+    expect(mockApiClient.post).toHaveBeenCalledWith('/api/auth/oauth/gene-curator/link', {
+      next: '/profile'
     })
   })
 })

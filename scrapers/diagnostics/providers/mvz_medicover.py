@@ -30,17 +30,24 @@ class MVZMedicoverScraper(BaseDiagnosticScraper):
         genes = []
 
         # The Medicover page has genes embedded in JSON within the HTML
-        # Look for gene slugs in the format: "slug":"genename"
+        # Look for gene slugs in the format: "slug":"genename","title":"GENENAME"
         import re
 
-        # Find all gene slugs in the HTML
-        gene_pattern = r'"slug":"([a-zA-Z0-9]+)"'
-        matches = re.findall(gene_pattern, content)
+        # Find all slugs in the HTML, with the title of the same record
+        slug_pattern = r'"slug":"([a-zA-Z0-9-]+)"(?:,"title":"([^"]*)")?'
+        matches = re.findall(slug_pattern, content)
 
         # Process matches
-        for match in matches:
-            # Convert to uppercase
-            gene = match.upper()
+        for slug, title in matches:
+            symbol = clean_gene_symbol(title)
+            if symbol.lower() == slug.lower():
+                # The title has the spelling the slug lost (C8orf37)
+                gene = symbol
+            elif '-' in slug:
+                # Upper-casing cannot tell nkx2-5 from alport-syndrom
+                continue
+            else:
+                gene = slug.upper()
             # Check if it looks like a gene symbol
             if gene and gene[0].isalpha() and 2 <= len(gene) <= 15:
                 # Skip common non-gene words

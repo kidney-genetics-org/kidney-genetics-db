@@ -5,12 +5,7 @@ annotations:
   # Common configuration values for annotation sources
   common:
     default_timeout: 30.0  # Default HTTP request timeout in seconds
-    long_timeout: 60.0  # Timeout for long-running requests
-    short_timeout: 10.0  # Timeout for quick health checks
     user_agent: KidneyGeneticsDB/1.0  # User agent for API requests
-    cache_time_day: 86400  # Seconds in a day
-    cache_time_week: 604800  # Seconds in a week
-    cache_time_month: 2592000  # Seconds in 30 days
 
   gnomad:
     display_name: gnomAD
@@ -22,7 +17,6 @@ annotations:
     requests_per_second: 1.0  # gnomAD rate-limits GraphQL with HTTP 400 (#364)
     max_retries: 5
     cache_ttl_days: 90
-    use_http_cache: true
     batch_size: 50
 
   clinvar:
@@ -39,11 +33,9 @@ annotations:
     # ncbi_api_key: null
     max_retries: 5
     cache_ttl_days: 90
-    use_http_cache: true
 
     # Gene processing configuration
     gene_batch_size: 20  # How many genes to process per batch (sequentially with concurrency=1)
-    max_concurrent_genes: 1  # Keep at 1 to respect NCBI rate limits
 
     # Variant fetching configuration
     variant_batch_size: 200  # How many variants to fetch per esummary call
@@ -71,7 +63,6 @@ annotations:
     requests_per_second: 10.0
     max_retries: 3
     cache_ttl_days: 90
-    use_http_cache: true
 
   mpo_mgi:
     display_name: MPO/MGI
@@ -83,7 +74,6 @@ annotations:
     requests_per_second: 2.0  # MGI servers are slower
     max_retries: 3
     cache_ttl_days: 90
-    use_http_cache: true
     # MPO kidney phenotype root term configuration
     kidney_root_term: MP:0005367  # renal/urinary system phenotype
     kidney_root_node: 117579  # JAX tree node ID for root term
@@ -103,7 +93,6 @@ annotations:
     requests_per_second: 5.0
     max_retries: 3
     cache_ttl_days: 90
-    use_http_cache: true
 
   string_ppi:
     display_name: STRING PPI
@@ -115,7 +104,6 @@ annotations:
     requests_per_second: 5.0
     max_retries: 3
     cache_ttl_days: 90
-    use_http_cache: true
 
   gtex:
     display_name: GTEx
@@ -127,7 +115,6 @@ annotations:
     requests_per_second: 3.0
     max_retries: 3
     cache_ttl_days: 90
-    use_http_cache: true
 
   descartes:
     display_name: Descartes
@@ -139,7 +126,6 @@ annotations:
     requests_per_second: 5.0
     max_retries: 3
     cache_ttl_days: 90
-    use_http_cache: true
 
   ensembl:
     display_name: Ensembl
@@ -151,7 +137,6 @@ annotations:
     requests_per_second: 15.0  # Ensembl allows 15 req/s (55k/hour)
     max_retries: 5
     cache_ttl_days: 30
-    use_http_cache: true
     batch_size: 500  # Safety margin (API limit: 1000)
 
   uniprot:
@@ -164,7 +149,6 @@ annotations:
     requests_per_second: 5.0
     max_retries: 5
     cache_ttl_days: 30
-    use_http_cache: true
     batch_size: 100  # UniProt OR query hard limit: 100 conditions
 
   mondo:

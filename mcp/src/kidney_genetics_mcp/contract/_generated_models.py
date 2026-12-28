@@ -18,6 +18,25 @@ from pydantic import (
 )
 
 
+class AdminGroupRow(BaseModel):
+    clinical_group: Annotated[str, Field(title="Clinical Group")]
+    genes: Annotated[int, Field(title="Genes")]
+    open_batches: Annotated[int, Field(title="Open Batches")]
+    records: Annotated[int, Field(title="Records")]
+    released: Annotated[int, Field(title="Released")]
+    reviewers: Annotated[list[str], Field(title="Reviewers")]
+    unassigned_genes: Annotated[int, Field(title="Unassigned Genes")]
+
+
+class AdminReviewStats(BaseModel):
+    human_reviewed: Annotated[int, Field(title="Human Reviewed")]
+    open_batches: Annotated[int, Field(title="Open Batches")]
+    open_genes: Annotated[int, Field(title="Open Genes")]
+    total_ai_associations: Annotated[int, Field(title="Total Ai Associations")]
+    total_ai_genes: Annotated[int, Field(title="Total Ai Genes")]
+    under_discussion: Annotated[int, Field(title="Under Discussion")]
+
+
 class AdoptedClinGen(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -33,6 +52,92 @@ class AdoptedClinGen(BaseModel):
     ]
     id: Annotated[str, Field(max_length=200, min_length=1, title="Id")]
     url: Annotated[str, Field(max_length=2000, title="Url")]
+
+
+class Affiliation(RootModel[str]):
+    root: Annotated[str, Field(max_length=300, title="Affiliation")]
+
+
+class Orcid(RootModel[str]):
+    root: Annotated[str, Field(max_length=19, title="Orcid")]
+
+
+class ApplicationCreate(BaseModel):
+    affiliation: Annotated[Affiliation | None, Field(title="Affiliation")] = None
+    email: Annotated[EmailStr, Field(max_length=320, title="Email")]
+    gene_symbol: Annotated[
+        str, Field(max_length=100, min_length=1, title="Gene Symbol")
+    ]
+    motivation: Annotated[str, Field(max_length=4000, min_length=1, title="Motivation")]
+    name: Annotated[str, Field(max_length=200, min_length=1, title="Name")]
+    orcid: Annotated[Orcid | None, Field(title="Orcid")] = None
+    website: Annotated[
+        str | None,
+        Field(
+            description="Honeypot; real users leave it empty",
+            max_length=500,
+            title="Website",
+        ),
+    ] = ""
+
+
+class Note(RootModel[str]):
+    root: Annotated[str, Field(max_length=2000, title="Note")]
+
+
+class ApplicationDecision(BaseModel):
+    decision: Annotated[Literal["approved", "rejected"], Field(title="Decision")]
+    note: Annotated[Note | None, Field(title="Note")] = None
+    role: Annotated[
+        Literal["viewer", "curator", "reviewer"] | None, Field(title="Role")
+    ] = "curator"
+
+
+class ApplicationMeta(BaseModel):
+    limit: Annotated[int, Field(title="Limit")]
+    offset: Annotated[int, Field(title="Offset")]
+    pending_count: Annotated[int, Field(title="Pending Count")]
+    total: Annotated[int, Field(title="Total")]
+
+
+class ApplicationResponse(BaseModel):
+    affiliation: Annotated[str | None, Field(title="Affiliation")]
+    created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    decided_at: Annotated[AwareDatetime | None, Field(title="Decided At")]
+    decided_by: Annotated[int | None, Field(title="Decided By")]
+    decision_note: Annotated[str | None, Field(title="Decision Note")]
+    email: Annotated[str, Field(title="Email")]
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    id: Annotated[int, Field(title="Id")]
+    motivation: Annotated[str, Field(title="Motivation")]
+    name: Annotated[str, Field(title="Name")]
+    orcid: Annotated[str | None, Field(title="Orcid")]
+    status: Annotated[str, Field(title="Status")]
+    user_id: Annotated[int | None, Field(title="User Id")]
+
+
+class AssignGenesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    clinical_group: Annotated[
+        Literal[
+            "complement",
+            "cakut",
+            "glomerulopathy",
+            "cyst_cilio",
+            "tubulopathy",
+            "nephrolithiasis",
+            "neoplasia",
+        ]
+        | None,
+        Field(title="Clinical Group"),
+    ] = None
+    due_days: Annotated[int | None, Field(ge=1, le=90, title="Due Days")] = 21
+    gene_symbols: Annotated[
+        list[str], Field(max_length=50, min_length=1, title="Gene Symbols")
+    ]
+    reviewer_id: Annotated[int, Field(ge=1, title="Reviewer Id")]
 
 
 class AiAgent(RootModel[str]):
@@ -110,11 +215,15 @@ class AssociationResponse(BaseModel):
     classification_rationale: Annotated[
         str | None, Field(title="Classification Rationale")
     ] = None
+    clinical_group: Annotated[dict[str, Any] | None, Field(title="Clinical Group")] = (
+        None
+    )
     created_at: Annotated[AwareDatetime, Field(title="Created At")]
     curator_id: Annotated[int, Field(title="Curator Id")]
     diagnostics: Annotated[dict[str, Any] | None, Field(title="Diagnostics")] = None
     disease_id: Annotated[str, Field(title="Disease Id")]
     disease_name: Annotated[str, Field(title="Disease Name")]
+    evidence_data: Annotated[dict[str, Any] | None, Field(title="Evidence Data")] = None
     evidence_strength: Annotated[
         Literal[
             "Definitive",
@@ -144,7 +253,13 @@ class AssociationResponse(BaseModel):
     human_reviewed_at: Annotated[
         AwareDatetime | None, Field(title="Human Reviewed At")
     ] = None
+    human_reviewer_affiliation: Annotated[
+        str | None, Field(title="Human Reviewer Affiliation")
+    ] = None
     human_reviewer_name: Annotated[str | None, Field(title="Human Reviewer Name")] = (
+        None
+    )
+    human_reviewer_orcid: Annotated[str | None, Field(title="Human Reviewer Orcid")] = (
         None
     )
     id: Annotated[int, Field(title="Id")]
@@ -166,6 +281,10 @@ class AssociationResponse(BaseModel):
     relationship_type: Annotated[
         Literal["mendelian", "susceptibility"], Field(title="Relationship Type")
     ]
+    review_state: Annotated[
+        Literal["in_review", "changes_requested", "under_discussion"] | None,
+        Field(title="Review State"),
+    ] = None
     reviewed_at: Annotated[AwareDatetime | None, Field(title="Reviewed At")] = None
     reviewer_id: Annotated[int | None, Field(title="Reviewer Id")] = None
     risk_allele: Annotated[str | None, Field(title="Risk Allele")] = None
@@ -194,6 +313,25 @@ class BackupStatus(
         Literal["pending", "running", "completed", "failed", "restored"],
         Field(description="Backup job status enum", title="BackupStatus"),
     ]
+
+
+class BackupTrigger(
+    RootModel[Literal["manual_api", "scheduled_cron", "pre_restore_safety"]]
+):
+    root: Annotated[
+        Literal["manual_api", "scheduled_cron", "pre_restore_safety"],
+        Field(description="Backup trigger source enum", title="BackupTrigger"),
+    ]
+
+
+class BatchAssignResponse(BaseModel):
+    assigned_count: Annotated[int, Field(title="Assigned Count")]
+    batch_number: Annotated[int, Field(title="Batch Number")]
+    clinical_group: Annotated[str, Field(title="Clinical Group")]
+    due_at: Annotated[AwareDatetime, Field(title="Due At")]
+    gene_symbols: Annotated[list[str], Field(title="Gene Symbols")]
+    reviewer_id: Annotated[int, Field(title="Reviewer Id")]
+    reviewer_name: Annotated[str, Field(title="Reviewer Name")]
 
 
 class BodyImportGeneCuratorApiAdminGeneCuratorImportPost(BaseModel):
@@ -294,27 +432,6 @@ class CacheStatsResponse(BaseModel):
     ]
 
 
-class CacheWarmRequest(BaseModel):
-    force_refresh: Annotated[
-        bool | None,
-        Field(description="Force refresh of existing cache", title="Force Refresh"),
-    ] = False
-    priority: Annotated[
-        str | None, Field(pattern="^(low|normal|high)$", title="Priority")
-    ] = "normal"
-    sources: Annotated[
-        list[str], Field(description="Data sources to warm up", title="Sources")
-    ]
-
-
-class CacheWarmResponse(BaseModel):
-    entries_created: Annotated[int, Field(ge=0, title="Entries Created")]
-    message: Annotated[str, Field(title="Message")]
-    sources_warmed: Annotated[list[str], Field(title="Sources Warmed")]
-    success: Annotated[bool, Field(title="Success")]
-    time_taken_seconds: Annotated[float, Field(ge=0.0, title="Time Taken Seconds")]
-
-
 class ErrorMessage(RootModel[str]):
     root: Annotated[
         str, Field(description="Error message", max_length=2000, title="Error Message")
@@ -386,6 +503,44 @@ class ClientLogResponse(BaseModel):
     status: Annotated[str | None, Field(title="Status")] = "accepted"
 
 
+class Rationale(RootModel[str]):
+    root: Annotated[str, Field(max_length=400, min_length=0, title="Rationale")]
+
+
+class ClinicalGroup(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    primary: Annotated[
+        Literal[
+            "complement",
+            "cakut",
+            "glomerulopathy",
+            "cyst_cilio",
+            "tubulopathy",
+            "nephrolithiasis",
+            "neoplasia",
+        ],
+        Field(title="Primary"),
+    ]
+    rationale: Annotated[Rationale | None, Field(title="Rationale")] = None
+    secondary: Annotated[
+        list[
+            Literal[
+                "complement",
+                "cakut",
+                "glomerulopathy",
+                "cyst_cilio",
+                "tubulopathy",
+                "nephrolithiasis",
+                "neoplasia",
+            ]
+        ]
+        | None,
+        Field(max_length=6, title="Secondary"),
+    ] = []
+
+
 class CreateBackupRequest(BaseModel):
     compression_level: Annotated[
         int | None,
@@ -398,16 +553,38 @@ class CreateBackupRequest(BaseModel):
         Field(description="Optional description for the backup", title="Description"),
     ] = ""
     include_cache: Annotated[
-        bool | None, Field(description="Include cache tables", title="Include Cache")
+        bool | None, Field(description="Include cached rows", title="Include Cache")
     ] = False
     include_logs: Annotated[
-        bool | None,
-        Field(description="Include system log tables", title="Include Logs"),
+        bool | None, Field(description="Include system log rows", title="Include Logs")
     ] = False
     parallel_jobs: Annotated[
         int | None,
-        Field(description="Number of parallel jobs", ge=1, le=8, title="Parallel Jobs"),
-    ] = 2
+        Field(
+            deprecated=True,
+            description="Ignored: backup and all-or-nothing restore each use one connection",
+            ge=1,
+            le=8,
+            title="Parallel Jobs",
+        ),
+    ] = 1
+
+
+class DecisionResponse(BaseModel):
+    affiliation: Annotated[str | None, Field(title="Affiliation")]
+    created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    decided_at: Annotated[AwareDatetime | None, Field(title="Decided At")]
+    decided_by: Annotated[int | None, Field(title="Decided By")]
+    decision_note: Annotated[str | None, Field(title="Decision Note")]
+    email: Annotated[str, Field(title="Email")]
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    id: Annotated[int, Field(title="Id")]
+    invite_url: Annotated[str | None, Field(title="Invite Url")] = None
+    motivation: Annotated[str, Field(title="Motivation")]
+    name: Annotated[str, Field(title="Name")]
+    orcid: Annotated[str | None, Field(title="Orcid")]
+    status: Annotated[str, Field(title="Status")]
+    user_id: Annotated[int | None, Field(title="User Id")]
 
 
 class AffectedVariants(RootModel[str]):
@@ -460,6 +637,13 @@ class EnrichmentResult(BaseModel):
     p_value: Annotated[float, Field(title="P Value")]
     term_id: Annotated[str, Field(title="Term Id")]
     term_name: Annotated[str, Field(title="Term Name")]
+
+
+class FederationStatusResponse(BaseModel):
+    comment_sync_enabled: Annotated[bool, Field(title="Comment Sync Enabled")]
+    gene_curator_url: Annotated[str | None, Field(title="Gene Curator Url")] = None
+    oauth_enabled: Annotated[bool, Field(title="Oauth Enabled")]
+    provisioning_enabled: Annotated[bool, Field(title="Provisioning Enabled")]
 
 
 class BackgroundGenes(RootModel[list[int]]):
@@ -731,6 +915,72 @@ class HPOEnrichmentResponse(BaseModel):
     ]
 
 
+class InviteReviewerRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    affiliation: Annotated[Affiliation | None, Field(title="Affiliation")] = None
+    clinical_groups: Annotated[
+        list[
+            Literal[
+                "complement",
+                "cakut",
+                "glomerulopathy",
+                "cyst_cilio",
+                "tubulopathy",
+                "nephrolithiasis",
+                "neoplasia",
+            ]
+        ],
+        Field(min_length=1, title="Clinical Groups"),
+    ]
+    email: Annotated[EmailStr, Field(title="Email")]
+    full_name: Annotated[str, Field(max_length=255, min_length=1, title="Full Name")]
+    gene_curator_role: Annotated[
+        Literal["reviewer", "curator", "viewer"] | None,
+        Field(title="Gene Curator Role"),
+    ] = "reviewer"
+    orcid: Annotated[Orcid | None, Field(title="Orcid")] = None
+    provision_gene_curator: Annotated[
+        bool | None, Field(title="Provision Gene Curator")
+    ] = False
+
+
+class InviteReviewerResponse(BaseModel):
+    affiliation: Annotated[str | None, Field(title="Affiliation")]
+    clinical_groups: Annotated[list[str], Field(title="Clinical Groups")]
+    created: Annotated[bool, Field(title="Created")]
+    email: Annotated[str, Field(title="Email")]
+    full_name: Annotated[str | None, Field(title="Full Name")]
+    gene_curator_detail: Annotated[str | None, Field(title="Gene Curator Detail")] = (
+        None
+    )
+    gene_curator_setup_url: Annotated[
+        str | None, Field(title="Gene Curator Setup Url")
+    ] = None
+    gene_curator_status: Annotated[str | None, Field(title="Gene Curator Status")] = (
+        None
+    )
+    gene_curator_user_id: Annotated[str | None, Field(title="Gene Curator User Id")] = (
+        None
+    )
+    invite_url: Annotated[str | None, Field(title="Invite Url")] = None
+    orcid: Annotated[str | None, Field(title="Orcid")]
+    role: Annotated[str, Field(title="Role")]
+    user_id: Annotated[int, Field(title="User Id")]
+    username: Annotated[str, Field(title="Username")]
+
+
+class LinkedIdentityResponse(BaseModel):
+    email: Annotated[str | None, Field(title="Email")] = None
+    external_metadata: Annotated[
+        dict[str, Any] | None, Field(title="External Metadata")
+    ] = None
+    linked_at: Annotated[AwareDatetime, Field(title="Linked At")]
+    provider: Annotated[str, Field(title="Provider")]
+    subject: Annotated[str, Field(title="Subject")]
+
+
 class NamespaceStatsResponse(BaseModel):
     active_entries: Annotated[
         int, Field(description="Non-expired entries", ge=0, title="Active Entries")
@@ -748,6 +998,32 @@ class NamespaceStatsResponse(BaseModel):
     total_accesses: Annotated[int, Field(ge=0, title="Total Accesses")]
     total_entries: Annotated[int, Field(ge=0, title="Total Entries")]
     total_size_bytes: Annotated[int, Field(ge=0, title="Total Size Bytes")]
+
+
+class NeedsAttentionItem(BaseModel):
+    approval_kind: Annotated[
+        Literal["human", "ai"] | None, Field(title="Approval Kind")
+    ] = None
+    approval_model: Annotated[str | None, Field(title="Approval Model")] = None
+    association_id: Annotated[int, Field(title="Association Id")]
+    comment: Annotated[str | None, Field(title="Comment")] = None
+    disease_id: Annotated[str, Field(title="Disease Id")]
+    disease_name: Annotated[str, Field(title="Disease Name")]
+    external_url: Annotated[str | None, Field(title="External Url")] = None
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    human_reviewed_at: Annotated[
+        AwareDatetime | None, Field(title="Human Reviewed At")
+    ] = None
+    human_reviewer_name: Annotated[str | None, Field(title="Human Reviewer Name")] = (
+        None
+    )
+    review_state: Annotated[
+        Literal["in_review", "changes_requested", "under_discussion"],
+        Field(title="Review State"),
+    ]
+    reviewed_at: Annotated[AwareDatetime | None, Field(title="Reviewed At")] = None
+    reviewer_name: Annotated[str | None, Field(title="Reviewer Name")] = None
+    score: Annotated[int | None, Field(title="Score")] = None
 
 
 class NetworkBuildRequest(BaseModel):
@@ -932,7 +1208,7 @@ class MondoId(RootModel[str]):
     root: Annotated[str, Field(pattern="^MONDO:\\d{7}$", title="Mondo Id")]
 
 
-class Note(RootModel[str]):
+class Note1(RootModel[str]):
     root: Annotated[str, Field(max_length=2000, min_length=0, title="Note")]
 
 
@@ -950,7 +1226,7 @@ class NonKidneyEntity(BaseModel):
         ModeOfInheritance | None, Field(title="Mode Of Inheritance")
     ] = None
     mondo_id: Annotated[MondoId | None, Field(title="Mondo Id")] = None
-    note: Annotated[Note | None, Field(title="Note")] = None
+    note: Annotated[Note1 | None, Field(title="Note")] = None
 
 
 class NormalizationStatsResponse(BaseModel):
@@ -958,6 +1234,57 @@ class NormalizationStatsResponse(BaseModel):
     success_rate: Annotated[float, Field(title="Success Rate")]
     successful_attempts: Annotated[int, Field(title="Successful Attempts")]
     total_attempts: Annotated[int, Field(title="Total Attempts")]
+
+
+class NotificationPref(BaseModel):
+    enabled: Annotated[bool, Field(title="Enabled")]
+    event: Annotated[str, Field(title="Event")]
+    label: Annotated[str, Field(title="Label")]
+
+
+class OAuthExchangeRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: Annotated[str, Field(max_length=2048, min_length=16, title="Code")]
+
+
+class OAuthLinkRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    next: Annotated[str | None, Field(max_length=500, title="Next")] = "/profile"
+
+
+class OAuthLinkResponse(BaseModel):
+    authorization_url: Annotated[str, Field(title="Authorization Url")]
+
+
+class OAuthProviderInfo(BaseModel):
+    authorize_url: Annotated[str, Field(title="Authorize Url")]
+    id: Annotated[str, Field(title="Id")]
+    name: Annotated[str, Field(title="Name")]
+
+
+class OAuthProvidersResponse(BaseModel):
+    providers: Annotated[list[OAuthProviderInfo], Field(title="Providers")]
+
+
+class OpenAssignmentItem(BaseModel):
+    assigned_at: Annotated[AwareDatetime, Field(title="Assigned At")]
+    assignment_id: Annotated[int, Field(title="Assignment Id")]
+    batch_number: Annotated[int, Field(title="Batch Number")]
+    clinical_group: Annotated[str, Field(title="Clinical Group")]
+    due_at: Annotated[AwareDatetime, Field(title="Due At")]
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    overdue: Annotated[bool, Field(title="Overdue")]
+    reviewer_eligible: Annotated[bool, Field(title="Reviewer Eligible")]
+    reviewer_id: Annotated[int, Field(title="Reviewer Id")]
+    reviewer_name: Annotated[str, Field(title="Reviewer Name")]
+
+
+class OpenCountResponse(BaseModel):
+    open_genes: Annotated[int, Field(title="Open Genes")]
 
 
 class PaginationMeta(BaseModel):
@@ -984,6 +1311,82 @@ class PasswordResetConfirm(BaseModel):
 class PendingStagingPage(BaseModel):
     items: Annotated[list[GeneNormalizationStagingResponse], Field(title="Items")]
     pagination: PaginationMeta
+
+
+class ProvisionGeneCuratorRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    auto_accept: Annotated[bool | None, Field(title="Auto Accept")] = True
+    role: Annotated[
+        Literal["reviewer", "curator", "viewer"] | None, Field(title="Role")
+    ] = "reviewer"
+
+
+class ProvisionGeneCuratorResponse(BaseModel):
+    created: Annotated[bool | None, Field(title="Created")] = False
+    detail: Annotated[str | None, Field(title="Detail")] = None
+    gc_user_id: Annotated[str | None, Field(title="Gc User Id")] = None
+    setup_url: Annotated[str | None, Field(title="Setup Url")] = None
+    status: Annotated[str, Field(title="Status")]
+    user_id: Annotated[int, Field(title="User Id")]
+
+
+class PullBatchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    clinical_group: Annotated[
+        Literal[
+            "complement",
+            "cakut",
+            "glomerulopathy",
+            "cyst_cilio",
+            "tubulopathy",
+            "nephrolithiasis",
+            "neoplasia",
+        ]
+        | None,
+        Field(title="Clinical Group"),
+    ] = None
+
+
+class QueueAssociationItem(BaseModel):
+    approval_kind: Annotated[
+        Literal["human", "ai"] | None, Field(title="Approval Kind")
+    ] = None
+    approval_model: Annotated[str | None, Field(title="Approval Model")] = None
+    association_id: Annotated[int, Field(title="Association Id")]
+    disease_id: Annotated[str, Field(title="Disease Id")]
+    disease_name: Annotated[str, Field(title="Disease Name")]
+    evidence_strength: Annotated[str, Field(title="Evidence Strength")]
+    human_reviewed_at: Annotated[
+        AwareDatetime | None, Field(title="Human Reviewed At")
+    ] = None
+    human_reviewer_name: Annotated[str | None, Field(title="Human Reviewer Name")] = (
+        None
+    )
+    review_state: Annotated[
+        Literal["in_review", "changes_requested", "under_discussion"] | None,
+        Field(title="Review State"),
+    ] = None
+    your_decision: Annotated[
+        Literal["release", "release_minor_edits", "do_not_release", "outside_expertise"]
+        | None,
+        Field(title="Your Decision"),
+    ] = None
+    your_score: Annotated[int | None, Field(title="Your Score")] = None
+
+
+class QueueGeneRow(BaseModel):
+    assigned_at: Annotated[AwareDatetime, Field(title="Assigned At")]
+    assignment_id: Annotated[int, Field(title="Assignment Id")]
+    associations: Annotated[list[QueueAssociationItem], Field(title="Associations")]
+    completed_at: Annotated[AwareDatetime | None, Field(title="Completed At")] = None
+    due_at: Annotated[AwareDatetime, Field(title="Due At")]
+    gene_id: Annotated[int, Field(title="Gene Id")]
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    state: Annotated[Literal["assigned", "completed", "declined"], Field(title="State")]
 
 
 class Ensembl(RootModel[str]):
@@ -1027,6 +1430,35 @@ class RecommendedTranscript(BaseModel):
     verified_via: Annotated[VerifiedVia | None, Field(title="Verified Via")] = None
 
 
+class ReassignTo(RootModel[int]):
+    root: Annotated[
+        int,
+        Field(
+            description="Reviewer who takes the gene over", ge=1, title="Reassign To"
+        ),
+    ]
+
+
+class ReleaseAssignmentRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    due_days: Annotated[int | None, Field(ge=1, le=90, title="Due Days")] = 21
+    reassign_to: Annotated[
+        ReassignTo | None,
+        Field(description="Reviewer who takes the gene over", title="Reassign To"),
+    ] = None
+
+
+class ReleaseAssignmentResponse(BaseModel):
+    assignment_id: Annotated[int, Field(title="Assignment Id")]
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    new_batch: BatchAssignResponse | None = None
+    previous_reviewer_id: Annotated[int, Field(title="Previous Reviewer Id")]
+    previous_reviewer_name: Annotated[str, Field(title="Previous Reviewer Name")]
+    released_associations: Annotated[int, Field(title="Released Associations")]
+
+
 class ReleaseResponse(BaseModel):
     association_count: Annotated[int | None, Field(title="Association Count")] = None
     citation_text: Annotated[str | None, Field(title="Citation Text")] = None
@@ -1064,6 +1496,60 @@ class ReleaseUpdate(BaseModel):
     ] = None
 
 
+class ReporterEmail(RootModel[EmailStr]):
+    root: Annotated[EmailStr, Field(max_length=320, title="Reporter Email")]
+
+
+class ReporterName(RootModel[str]):
+    root: Annotated[str, Field(max_length=200, title="Reporter Name")]
+
+
+class ReportCreate(BaseModel):
+    association_id: Annotated[int | None, Field(title="Association Id")] = None
+    gene_symbol: Annotated[
+        str, Field(max_length=100, min_length=1, title="Gene Symbol")
+    ]
+    kind: Annotated[Literal["problem", "suggestion"], Field(title="Kind")]
+    message: Annotated[str, Field(max_length=4000, min_length=1, title="Message")]
+    reporter_email: Annotated[ReporterEmail | None, Field(title="Reporter Email")] = (
+        None
+    )
+    reporter_name: Annotated[ReporterName | None, Field(title="Reporter Name")] = None
+    website: Annotated[
+        str | None,
+        Field(
+            description="Honeypot; real users leave it empty",
+            max_length=500,
+            title="Website",
+        ),
+    ] = ""
+
+
+class ReportMeta(BaseModel):
+    limit: Annotated[int, Field(title="Limit")]
+    offset: Annotated[int, Field(title="Offset")]
+    open_count: Annotated[int, Field(title="Open Count")]
+    total: Annotated[int, Field(title="Total")]
+
+
+class ReportResponse(BaseModel):
+    association_id: Annotated[int | None, Field(title="Association Id")]
+    created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    gene_symbol: Annotated[str, Field(title="Gene Symbol")]
+    handled_at: Annotated[AwareDatetime | None, Field(title="Handled At")]
+    handled_by: Annotated[int | None, Field(title="Handled By")]
+    id: Annotated[int, Field(title="Id")]
+    kind: Annotated[str, Field(title="Kind")]
+    message: Annotated[str, Field(title="Message")]
+    reporter_email: Annotated[str | None, Field(title="Reporter Email")]
+    reporter_name: Annotated[str | None, Field(title="Reporter Name")]
+    status: Annotated[str, Field(title="Status")]
+
+
+class ReportUpdate(BaseModel):
+    status: Annotated[Literal["open", "resolved", "dismissed"], Field(title="Status")]
+
+
 class Audience(RootModel[str]):
     root: Annotated[str, Field(max_length=50, min_length=1)]
 
@@ -1095,11 +1581,70 @@ class RestoreBackupRequest(BaseModel):
         ),
     ] = True
     drop_existing: Annotated[
-        bool | None, Field(description="Drop existing database", title="Drop Existing")
+        bool | None,
+        Field(
+            description="Must be true: a restore replaces the whole database",
+            title="Drop Existing",
+        ),
     ] = True
     run_analyze: Annotated[
         bool | None, Field(description="Run ANALYZE after restore", title="Run Analyze")
     ] = True
+
+
+class ReviewChecks(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    classification: Annotated[bool | None, Field(title="Classification")] = False
+    entity: Annotated[bool | None, Field(title="Entity")] = False
+    evidence: Annotated[bool | None, Field(title="Evidence")] = False
+    kidney_phenotype: Annotated[bool | None, Field(title="Kidney Phenotype")] = False
+    lumping_splitting: Annotated[bool | None, Field(title="Lumping Splitting")] = False
+    summary: Annotated[bool | None, Field(title="Summary")] = False
+
+
+class AnchorPath(RootModel[str]):
+    root: Annotated[str, Field(max_length=200, title="Anchor Path")]
+
+
+class ReviewCommentCreateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    anchor_path: Annotated[AnchorPath | None, Field(title="Anchor Path")] = None
+    body: Annotated[str, Field(max_length=5000, min_length=1, title="Body")]
+    parent_id: Annotated[int | None, Field(title="Parent Id")] = None
+
+
+class ReviewCommentResponse(BaseModel):
+    anchor_path: Annotated[str | None, Field(title="Anchor Path")] = None
+    association_id: Annotated[int, Field(title="Association Id")]
+    author_id: Annotated[int, Field(title="Author Id")]
+    author_name: Annotated[str, Field(title="Author Name")]
+    author_role: Annotated[str, Field(title="Author Role")]
+    body: Annotated[str, Field(title="Body")]
+    can_edit: Annotated[bool | None, Field(title="Can Edit")] = False
+    created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    external_comment_id: Annotated[str | None, Field(title="External Comment Id")] = (
+        None
+    )
+    id: Annotated[int, Field(title="Id")]
+    parent_id: Annotated[int | None, Field(title="Parent Id")] = None
+    status: Annotated[Literal["open", "resolved"], Field(title="Status")]
+    updated_at: Annotated[AwareDatetime, Field(title="Updated At")]
+
+
+class Body(RootModel[str]):
+    root: Annotated[str, Field(max_length=5000, min_length=1, title="Body")]
+
+
+class ReviewCommentUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    body: Annotated[Body | None, Field(title="Body")] = None
+    status: Annotated[Literal["open", "resolved"] | None, Field(title="Status")] = None
 
 
 class ReviewDecision(BaseModel):
@@ -1265,6 +1810,63 @@ class SubgraphRequest(BaseModel):
     ]
 
 
+class Comment(RootModel[str]):
+    root: Annotated[str, Field(max_length=5000, title="Comment")]
+
+
+class Score(RootModel[int]):
+    root: Annotated[int, Field(ge=0, le=10, title="Score")]
+
+
+class TimeSpentSeconds(RootModel[int]):
+    root: Annotated[int, Field(ge=0, le=86400, title="Time Spent Seconds")]
+
+
+class SubmitReviewRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    checks: ReviewChecks
+    comment: Annotated[Comment | None, Field(title="Comment")] = None
+    decision: Annotated[
+        Literal[
+            "release", "release_minor_edits", "do_not_release", "outside_expertise"
+        ],
+        Field(title="Decision"),
+    ]
+    expected_updated_at: Annotated[AwareDatetime, Field(title="Expected Updated At")]
+    score: Annotated[Score | None, Field(title="Score")] = None
+    time_spent_seconds: Annotated[
+        TimeSpentSeconds | None, Field(title="Time Spent Seconds")
+    ] = None
+
+
+class SubmittedReviewResponse(BaseModel):
+    assignment_id: Annotated[int | None, Field(title="Assignment Id")]
+    assignment_state: Annotated[str, Field(title="Assignment State")]
+    association_id: Annotated[int, Field(title="Association Id")]
+    association_updated_at: Annotated[
+        AwareDatetime, Field(title="Association Updated At")
+    ]
+    checks: ReviewChecks
+    comment: Annotated[str | None, Field(title="Comment")]
+    created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    decision: Annotated[
+        Literal[
+            "release", "release_minor_edits", "do_not_release", "outside_expertise"
+        ],
+        Field(title="Decision"),
+    ]
+    human_reviewed_at: Annotated[AwareDatetime | None, Field(title="Human Reviewed At")]
+    id: Annotated[int, Field(title="Id")]
+    review_state: Annotated[
+        Literal["in_review", "changes_requested", "under_discussion"] | None,
+        Field(title="Review State"),
+    ]
+    score: Annotated[int | None, Field(title="Score")]
+    time_spent_seconds: Annotated[int | None, Field(title="Time Spent Seconds")]
+
+
 class Token(BaseModel):
     access_token: Annotated[str, Field(title="Access Token")]
     expires_in: Annotated[
@@ -1282,6 +1884,15 @@ class UpdateSettingRequest(BaseModel):
     value: Annotated[Any, Field(description="New value for the setting", title="Value")]
 
 
+class UserProfileUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    affiliation: Annotated[Affiliation | None, Field(title="Affiliation")] = None
+    display_consent: Annotated[bool | None, Field(title="Display Consent")] = None
+    orcid: Annotated[Orcid | None, Field(title="Orcid")] = None
+
+
 class FullName(RootModel[str]):
     root: Annotated[str, Field(max_length=255, title="Full Name")]
 
@@ -1291,7 +1902,7 @@ class UserRegister(BaseModel):
     full_name: Annotated[FullName | None, Field(title="Full Name")] = None
     password: Annotated[str, Field(min_length=8, title="Password")]
     role: Annotated[
-        str | None, Field(pattern="^(admin|curator|viewer)$", title="Role")
+        str | None, Field(pattern="^(admin|curator|reviewer|viewer)$", title="Role")
     ] = "viewer"
     username: Annotated[
         str,
@@ -1302,13 +1913,17 @@ class UserRegister(BaseModel):
 
 
 class UserResponse(BaseModel):
+    affiliation: Annotated[str | None, Field(title="Affiliation")] = None
+    clinical_groups: Annotated[list[str] | None, Field(title="Clinical Groups")] = None
     created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    display_consent: Annotated[bool | None, Field(title="Display Consent")] = False
     email: Annotated[str, Field(title="Email")]
     full_name: Annotated[str | None, Field(title="Full Name")] = None
     id: Annotated[int, Field(title="Id")]
     is_active: Annotated[bool, Field(title="Is Active")]
     is_verified: Annotated[bool, Field(title="Is Verified")]
     last_login: Annotated[AwareDatetime | None, Field(title="Last Login")] = None
+    orcid: Annotated[str | None, Field(title="Orcid")] = None
     permissions: Annotated[list[str], Field(title="Permissions")]
     role: Annotated[str, Field(title="Role")]
     updated_at: Annotated[AwareDatetime, Field(title="Updated At")]
@@ -1316,14 +1931,34 @@ class UserResponse(BaseModel):
 
 
 class Role(RootModel[str]):
-    root: Annotated[str, Field(pattern="^(admin|curator|viewer)$", title="Role")]
+    root: Annotated[
+        str, Field(pattern="^(admin|curator|reviewer|viewer)$", title="Role")
+    ]
 
 
 class UserUpdate(BaseModel):
+    affiliation: Annotated[Affiliation | None, Field(title="Affiliation")] = None
+    clinical_groups: Annotated[
+        list[
+            Literal[
+                "complement",
+                "cakut",
+                "glomerulopathy",
+                "cyst_cilio",
+                "tubulopathy",
+                "nephrolithiasis",
+                "neoplasia",
+            ]
+        ]
+        | None,
+        Field(title="Clinical Groups"),
+    ] = None
+    display_consent: Annotated[bool | None, Field(title="Display Consent")] = None
     email: Annotated[EmailStr | None, Field(title="Email")] = None
     full_name: Annotated[FullName | None, Field(title="Full Name")] = None
     is_active: Annotated[bool | None, Field(title="Is Active")] = None
     is_verified: Annotated[bool | None, Field(title="Is Verified")] = None
+    orcid: Annotated[Orcid | None, Field(title="Orcid")] = None
     role: Annotated[Role | None, Field(title="Role")] = None
 
 
@@ -1343,6 +1978,17 @@ class Verified(BaseModel):
     method: Annotated[
         Literal["fetched", "api", "captcha_title_only"], Field(title="Method")
     ]
+
+
+class AdminReviewOverviewResponse(BaseModel):
+    groups: Annotated[list[AdminGroupRow], Field(title="Groups")]
+    needs_attention: Annotated[list[NeedsAttentionItem], Field(title="Needs Attention")]
+    stats: AdminReviewStats
+
+
+class ApplicationList(BaseModel):
+    data: Annotated[list[ApplicationResponse], Field(title="Data")]
+    meta: ApplicationMeta
 
 
 class Detectability(BaseModel):
@@ -1373,8 +2019,51 @@ class Detectability(BaseModel):
     ] = []
 
 
+class ExistingReviewSummary(BaseModel):
+    association_id: Annotated[int, Field(title="Association Id")]
+    checks: ReviewChecks
+    comment: Annotated[str | None, Field(title="Comment")]
+    created_at: Annotated[AwareDatetime, Field(title="Created At")]
+    decision: Annotated[
+        Literal[
+            "release", "release_minor_edits", "do_not_release", "outside_expertise"
+        ],
+        Field(title="Decision"),
+    ]
+    id: Annotated[int, Field(title="Id")]
+    score: Annotated[int | None, Field(title="Score")]
+
+
+class GeneReviewContextResponse(BaseModel):
+    assigned: Annotated[bool, Field(title="Assigned")]
+    assignment_id: Annotated[int | None, Field(title="Assignment Id")] = None
+    assignment_state: Annotated[str | None, Field(title="Assignment State")] = None
+    batch_number: Annotated[int | None, Field(title="Batch Number")] = None
+    batch_position: Annotated[int | None, Field(title="Batch Position")] = None
+    batch_total: Annotated[int | None, Field(title="Batch Total")] = None
+    clinical_group: Annotated[str | None, Field(title="Clinical Group")] = None
+    next_gene_symbol: Annotated[str | None, Field(title="Next Gene Symbol")] = None
+    reviews_by_association: Annotated[
+        dict[str, ExistingReviewSummary] | None,
+        Field(title="Reviews By Association", validate_default=True),
+    ] = {}
+
+
 class HTTPValidationError(BaseModel):
     detail: Annotated[list[ValidationError] | None, Field(title="Detail")] = None
+
+
+class MyQueueResponse(BaseModel):
+    available_groups: Annotated[list[str] | None, Field(title="Available Groups")] = []
+    batch_number: Annotated[int | None, Field(title="Batch Number")] = None
+    can_pull_next: Annotated[bool | None, Field(title="Can Pull Next")] = False
+    clinical_group: Annotated[str | None, Field(title="Clinical Group")] = None
+    done_genes: Annotated[int | None, Field(title="Done Genes")] = 0
+    open_genes: Annotated[int | None, Field(title="Open Genes")] = 0
+    rows: Annotated[
+        list[QueueGeneRow] | None, Field(title="Rows", validate_default=True)
+    ] = []
+    total_genes: Annotated[int | None, Field(title="Total Genes")] = 0
 
 
 class NoAssociationResponse(BaseModel):
@@ -1405,6 +2094,11 @@ class NoAssociationResponse(BaseModel):
 class ReleaseList(BaseModel):
     data: Annotated[list[ReleaseResponse], Field(title="Data")]
     meta: Annotated[dict[str, int], Field(title="Meta")]
+
+
+class ReportList(BaseModel):
+    data: Annotated[list[ReportResponse], Field(title="Data")]
+    meta: ReportMeta
 
 
 class Resource(BaseModel):
@@ -1459,17 +2153,22 @@ class Diagnostics(BaseModel):
 
 
 class AssociationCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     adopted_clingen: AdoptedClinGen | None = None
     ai_agents: Annotated[AiAgents | None, Field(title="Ai Agents")] = None
     citations: Annotated[list[str], Field(max_length=100, title="Citations")]
     classification_rationale: Annotated[
         ClassificationRationale | None, Field(title="Classification Rationale")
     ] = None
+    clinical_group: ClinicalGroup | None = None
     diagnostics: Diagnostics | None = None
     disease_id: Annotated[str, Field(title="Disease Id")]
     disease_name: Annotated[
         str, Field(max_length=255, min_length=1, title="Disease Name")
     ]
+    evidence_data: Annotated[dict[str, Any] | None, Field(title="Evidence Data")] = None
     evidence_strength: Annotated[
         Literal[
             "Definitive",
@@ -1539,13 +2238,18 @@ class AssociationCreate(BaseModel):
 
 
 class AssociationUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     citations: Annotated[Citations | None, Field(title="Citations")] = None
     classification_rationale: Annotated[
         ClassificationRationale | None, Field(title="Classification Rationale")
     ] = None
+    clinical_group: ClinicalGroup | None = None
     diagnostics: Diagnostics | None = None
     disease_id: Annotated[str | None, Field(title="Disease Id")] = None
     disease_name: Annotated[DiseaseName | None, Field(title="Disease Name")] = None
+    evidence_data: Annotated[dict[str, Any] | None, Field(title="Evidence Data")] = None
     evidence_strength: Annotated[
         Literal[
             "Definitive",

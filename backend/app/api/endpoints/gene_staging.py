@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_curator
 from app.core.exceptions import ValidationError
 from app.crud.gene_staging import log_crud, staging_crud
@@ -27,7 +27,7 @@ router = APIRouter()
 
 
 @router.get("/staging/pending", response_model=PendingStagingPage)
-async def get_pending_reviews(
+def get_pending_reviews(
     *,
     db: Session = Depends(get_db),
     _: User = Depends(require_curator),  # raw gene texts and source context (#374)
@@ -66,6 +66,7 @@ async def get_pending_reviews(
         )
         for record in staging_records
     ]
+    release_connection(db)
     return PendingStagingPage(
         items=items,
         pagination=PaginationMeta(
@@ -75,7 +76,7 @@ async def get_pending_reviews(
 
 
 @router.post("/staging/{staging_id}/approve")
-async def approve_staging_record(
+def approve_staging_record(
     *,
     db: Session = Depends(get_db),
     staging_id: int,
@@ -95,6 +96,7 @@ async def approve_staging_record(
             reviewer=current_user.username,
             notes=approval_data.notes,
         )
+        release_connection(db)
 
         return {
             "success": True,
@@ -108,7 +110,7 @@ async def approve_staging_record(
 
 
 @router.post("/staging/{staging_id}/reject")
-async def reject_staging_record(
+def reject_staging_record(
     *,
     db: Session = Depends(get_db),
     staging_id: int,
@@ -125,6 +127,7 @@ async def reject_staging_record(
             reviewer=current_user.username,
             notes=rejection_data.notes,
         )
+        release_connection(db)
 
         return {
             "success": True,
@@ -137,7 +140,7 @@ async def reject_staging_record(
 
 
 @router.get("/staging/stats", response_model=StagingStatsResponse)
-async def get_staging_stats(
+def get_staging_stats(
     *,
     db: Session = Depends(get_db),
     _: User = Depends(require_curator),
@@ -147,6 +150,7 @@ async def get_staging_stats(
     """
     stats = staging_crud.get_staging_stats(db)
 
+    release_connection(db)
     return StagingStatsResponse(
         total_pending=stats["total_pending"],
         total_approved=stats["total_approved"],
@@ -156,7 +160,7 @@ async def get_staging_stats(
 
 
 @router.get("/normalization/stats", response_model=NormalizationStatsResponse)
-async def get_normalization_stats(
+def get_normalization_stats(
     *,
     db: Session = Depends(get_db),
     _: User = Depends(require_curator),
@@ -166,6 +170,7 @@ async def get_normalization_stats(
     """
     stats = log_crud.get_normalization_stats(db)
 
+    release_connection(db)
     return NormalizationStatsResponse(
         total_attempts=stats["total_attempts"],
         successful_attempts=stats["successful_attempts"],
@@ -175,7 +180,7 @@ async def get_normalization_stats(
 
 
 @router.get("/normalization/logs", response_model=list[GeneNormalizationLogResponse])
-async def get_normalization_logs(
+def get_normalization_logs(
     *,
     db: Session = Depends(get_db),
     _: User = Depends(require_curator),  # raw gene texts and source context (#374)
@@ -203,6 +208,7 @@ async def get_normalization_logs(
         query = query.filter(and_(*filters))
 
     logs = query.order_by(desc(GeneNormalizationLog.created_at)).limit(limit).all()
+    release_connection(db)
 
     return [
         GeneNormalizationLogResponse(

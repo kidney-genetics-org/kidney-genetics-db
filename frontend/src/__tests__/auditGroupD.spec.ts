@@ -152,7 +152,7 @@ describe('Group D: single-flight 401 refresh & Pinia auth sync', () => {
       })
     }
 
-    vi.spyOn(axios, 'post').mockRejectedValue(new Error('Refresh expired'))
+    vi.spyOn(axios, 'post').mockRejectedValue({ response: { status: 401 } })
 
     const logoutEvents = vi.fn()
     window.addEventListener('auth:logout', logoutEvents)

@@ -87,7 +87,7 @@ blob.
 For `PubTator`, `evidence_data.total_mentions` is the size of the retained
 mention sample, not a cumulative mention count; use `publication_count` instead.
 
-## Annotation Sources (10 descriptive sources)
+## Annotation Sources (11 descriptive sources)
 
 These are the **descriptive, non-scored** annotation sources. They enrich a gene
 with functional, constraint, expression, and cross-reference data but do not
@@ -106,13 +106,14 @@ contribute to the evidence score. `get_gene_annotations` returns these;
 | `string_ppi` | STRING protein–protein interaction partners (local data). |
 | `descartes` | Descartes / fetal single-cell expression atlas. |
 | `hpo` | HPO descriptive gene–phenotype annotations. |
+| `mondo` | Mondo disease identifiers for the gene's associated diseases. |
 
 `get_constraint_summary` is a fast convenience view returning gnomAD
 pLI / oe_lof plus NCBI / Ensembl / MANE identifiers without the full annotation
 payload. `get_interaction_partners` returns the ranked STRING-PPI partners
 from local data (no live external call, no heavy graph build).
 
-The combined 17 sources (7 evidence + 10 annotation) are enumerated with their
+The combined 18 sources (7 evidence + 11 annotation) are enumerated with their
 display name, version, URL, last-update, and record counts by `list_sources`
 — use it for provenance.
 

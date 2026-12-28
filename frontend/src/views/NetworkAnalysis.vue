@@ -551,7 +551,6 @@
             :loading="buildingNetwork || clustering"
             :error="networkError ?? undefined"
             :cluster-id-mapping="clusterIdMapping"
-            :cluster-colors-map="clusterColors"
             :cluster-labels="clusterLabels"
             :min-cluster-size="clusteredWith?.minClusterSize ?? 1"
             :hpo-classifications="hpoClassifications ?? undefined"

@@ -4,11 +4,18 @@ import {
   defineAsyncComponent,
   nextTick,
   onMounted,
+  onUnmounted,
   ref,
   watch,
   type ComponentPublicInstance
 } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  RouterLink,
+  useRoute,
+  useRouter
+} from 'vue-router'
 import { useDebounceFn } from '@vueuse/core'
 import {
   ArrowRight,
@@ -72,6 +79,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { useSeoMeta } from '@/composables/useSeoMeta'
 import { associationsCsv, today, useShareExport } from '@/composables/useShareExport'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import {
@@ -96,6 +104,13 @@ import {
 } from '@/components/ui/table'
 
 const breadcrumbs = getPublicBreadcrumbs('Curated Associations', '/curation/associations')
+
+useSeoMeta({
+  title: 'Curated Associations',
+  description:
+    'Expert-reviewed kidney gene–disease associations: classification, mode of inheritance, evidence points, MONDO/OMIM identifiers and PubMed citations.',
+  canonicalPath: '/curation/associations'
+})
 
 /** Workflow status -> shared status vocabulary and its label */
 const STATUS_KEYS: Record<string, string> = { in_review: 'pending' }
@@ -155,22 +170,64 @@ function routeQuery(): PageQuery {
   }
 }
 
-async function setPublished(query: Partial<PageQuery>) {
-  await store.loadPublished(query)
-  const { q, page, size, strengths, sortBy, sortOrder } = store.publishedQuery
+/** The same state as URL parameters; undefined keeps a default out of the address bar */
+function urlQuery({ q, page, size, strengths, sortBy, sortOrder }: PageQuery) {
   const sorted = sortBy !== DEFAULT.sortBy || sortOrder !== DEFAULT.sortOrder
-  router.replace({
-    query: {
-      ...route.query,
-      q: q.trim() || undefined,
-      strength: strengths.length ? strengths : undefined,
-      sort_by: sorted ? sortBy : undefined,
-      sort_order: sorted ? sortOrder : undefined,
-      page: page ? String(page + 1) : undefined,
-      size: size === DEFAULT.size ? undefined : String(size)
-    }
-  })
+  return {
+    q: q.trim() || undefined,
+    strength: strengths.length ? strengths : undefined,
+    sort_by: sorted ? sortBy : undefined,
+    sort_order: sorted ? sortOrder : undefined,
+    page: page ? String(page + 1) : undefined,
+    size: size === DEFAULT.size ? undefined : String(size)
+  }
 }
+const inUrl = (query: PageQuery) =>
+  JSON.stringify(urlQuery(query)) === JSON.stringify(urlQuery(routeQuery()))
+
+// A replace while the next page is loading would cancel that navigation, and one after it
+// would write this list's state onto the next page
+let leavingTo: string | null = null
+onBeforeRouteLeave(to => {
+  leavingTo = to.fullPath
+})
+// A link back to this list replaces a navigation that was still loading
+onBeforeRouteUpdate(() => {
+  leavingTo = null
+})
+const stay = (to: { fullPath: string }) => {
+  if (to.fullPath === leavingTo) leavingTo = null
+}
+const stopWatchingRouter = [
+  router.afterEach((to, _from, failure) => failure && stay(to)),
+  router.onError((_error, to) => stay(to))
+]
+let unmounted = false
+onUnmounted(() => {
+  unmounted = true
+  stopWatchingRouter.forEach(stop => stop())
+})
+const leaving = () => unmounted || leavingTo !== null
+
+const setPublished = (query: Partial<PageQuery>) => store.loadPublished(query)
+
+// The store sets its query before it fetches, so the URL never waits for the list
+watch(
+  () => store.publishedQuery,
+  query => {
+    if (leaving() || inUrl(query)) return
+    void router.replace({ query: { ...route.query, ...urlQuery(query) } })
+  }
+)
+// Back, forward or a link to this same page: the list follows the URL
+watch(
+  () => route.query,
+  () => {
+    if (leaving() || inUrl(store.publishedQuery)) return
+    search.value = routeQuery().q
+    void store.loadPublished(routeQuery())
+  }
+)
 
 /** The genes table's sort menu, as server sort key and order */
 const SORT_OPTIONS = [
@@ -230,7 +287,7 @@ function clearAllFilters() {
 const search = ref(routeQuery().q)
 const searched = computed(() => store.publishedQuery.q.trim())
 const searchPublished = () =>
-  search.value.trim() !== searched.value && setPublished({ q: search.value, page: 0 })
+  !leaving() && search.value.trim() !== searched.value && setPublished({ q: search.value, page: 0 })
 const searchPublishedSoon = useDebounceFn(searchPublished, 300)
 
 const wfSearch = ref('')
@@ -677,11 +734,13 @@ const fmtDate = (d: string | null) => (d ? d.slice(0, 10) : '—')
                     <TableRow v-else-if="!group.records.length">
                       <TableCell colspan="4" class="py-8 text-center text-muted-foreground">
                         {{
-                          searched
-                            ? `No published associations match “${searched}”.`
-                            : hasActiveFilters
-                              ? 'No published associations match these filters.'
-                              : 'No published associations yet.'
+                          store.publishedFailed
+                            ? 'The published associations could not be loaded.'
+                            : searched
+                              ? `No published associations match “${searched}”.`
+                              : hasActiveFilters
+                                ? 'No published associations match these filters.'
+                                : 'No published associations yet.'
                         }}
                       </TableCell>
                     </TableRow>

@@ -14,6 +14,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from base_scraper import BaseDiagnosticScraper
 from schemas import GeneEntry, ProviderData, SubPanel
+from utils import drop_footnote_marks
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class UChicagoGeneticsScraper(BaseDiagnosticScraper):
     def extract_genes_from_panel(self, content: str) -> List[str]:
         """Return gene symbols from the linked /gene/ entries of a panel page."""
         soup = BeautifulSoup(content, "html.parser")
+        drop_footnote_marks(soup)
         genes = [a.get_text(strip=True) for a in soup.select('a[href^="/gene/"]')]
         return self.filter_genes(list(dict.fromkeys(g for g in genes if g)))
 

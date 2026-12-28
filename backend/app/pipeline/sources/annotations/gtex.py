@@ -150,13 +150,10 @@ class GTExAnnotationSource(BulkDataSourceMixin, BaseAnnotationSource):
 
         Loads the GCT bulk file once, then does fast local lookups by
         gene symbol. Genes not found in the GCT file simply have no
-        GTEx expression data (the GCT covers all measured genes).
+        GTEx expression data (the GCT covers all measured genes); a failed
+        load raises, because there is no other source to fall back to.
         """
-        try:
-            await self.ensure_bulk_data_loaded()
-        except Exception as e:
-            logger.sync_warning(f"Failed to load GTEx bulk data: {e}")
-            return {}
+        await self.ensure_bulk_data_loaded()
 
         results: dict[int, dict[str, Any]] = {}
         misses = 0

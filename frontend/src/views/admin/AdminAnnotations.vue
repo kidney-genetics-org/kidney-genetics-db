@@ -619,6 +619,7 @@ import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import DataSourceProgress from '@/components/DataSourceProgress.vue'
 import * as annotationsApi from '@/api/admin/annotations'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -810,7 +811,9 @@ const loadStatistics = async () => {
     Object.assign(statistics, response.data)
   } catch (error) {
     window.logService.error('Failed to load statistics:', error)
-    toast.error('Failed to load annotation statistics', { duration: Infinity })
+    toast.error(`Failed to load annotation statistics: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     statsLoading.value = false
   }
@@ -823,7 +826,7 @@ const loadAnnotationSources = async () => {
     annotationSources.value = response.data
   } catch (error) {
     window.logService.error('Failed to load annotation sources:', error)
-    sourcesError.value = error.message || 'Request failed'
+    sourcesError.value = getApiErrorMessage(error)
   }
 }
 
@@ -833,7 +836,9 @@ const loadPipelineStatus = async () => {
     Object.assign(pipelineStatus, response.data)
   } catch (error) {
     window.logService.error('Failed to load pipeline status:', error)
-    toast.error('Failed to load pipeline status', { duration: Infinity })
+    toast.error(`Failed to load pipeline status: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   }
 }
 
@@ -846,7 +851,7 @@ const loadScheduledJobs = async () => {
     scheduledJobs.value = response.data.jobs || []
   } catch (error) {
     window.logService.error('Failed to load scheduled jobs:', error)
-    jobsError.value = error.message || 'Request failed'
+    jobsError.value = getApiErrorMessage(error)
   } finally {
     jobsLoading.value = false
   }
@@ -883,7 +888,9 @@ const triggerPipelineUpdate = async () => {
     await loadPipelineStatus()
   } catch (error) {
     window.logService.error('Failed to trigger pipeline update:', error)
-    toast.error('Failed to trigger pipeline update', { duration: Infinity })
+    toast.error(`Failed to trigger pipeline update: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     pipelineLoading.value = false
   }
@@ -897,7 +904,9 @@ const validateAnnotations = async () => {
     window.logService.info('Validation results:', response.data)
   } catch (error) {
     window.logService.error('Failed to validate annotations:', error)
-    toast.error('Failed to validate annotations', { duration: Infinity })
+    toast.error(`Failed to validate annotations: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     pipelineLoading.value = false
   }
@@ -910,7 +919,9 @@ const refreshMaterializedView = async () => {
     toast.success(response.data.message, { duration: 5000 })
   } catch (error) {
     window.logService.error('Failed to refresh materialized view:', error)
-    toast.error('Failed to refresh materialized view', { duration: Infinity })
+    toast.error(`Failed to refresh materialized view: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     pipelineLoading.value = false
   }
@@ -936,7 +947,9 @@ const lookupGeneAnnotations = async () => {
     if (error.response?.status === 404) {
       toast.error('Gene not found', { duration: Infinity })
     } else {
-      toast.error('Failed to lookup gene annotations', { duration: Infinity })
+      toast.error(`Failed to lookup gene annotations: ${getApiErrorMessage(error)}`, {
+        duration: Infinity
+      })
     }
   } finally {
     lookupLoading.value = false
@@ -954,7 +967,9 @@ const updateSource = async sourceName => {
     await loadStatistics()
   } catch (error) {
     window.logService.error(`Failed to update source ${sourceName}:`, error)
-    toast.error(`Failed to update source ${sourceName}`, { duration: Infinity })
+    toast.error(`Failed to update source ${sourceName}: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     sourceUpdateLoading[sourceName] = false
   }
@@ -968,7 +983,7 @@ const pauseUpdate = async () => {
     await loadPipelineStatus()
   } catch (error) {
     window.logService.error('Failed to pause pipeline:', error)
-    toast.error(`Error pausing pipeline: ${error.message}`, { duration: Infinity })
+    toast.error(`Error pausing pipeline: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     pauseLoading.value = false
   }
@@ -982,7 +997,7 @@ const resumeUpdate = async () => {
     await loadPipelineStatus()
   } catch (error) {
     window.logService.error('Failed to resume pipeline:', error)
-    toast.error(`Error resuming pipeline: ${error.message}`, { duration: Infinity })
+    toast.error(`Error resuming pipeline: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     resumeLoading.value = false
   }
@@ -996,7 +1011,7 @@ const updateFailed = async () => {
     await loadPipelineStatus()
   } catch (error) {
     window.logService.error('Failed to update failed genes:', error)
-    toast.error(`Error updating failed genes: ${error.message}`, { duration: Infinity })
+    toast.error(`Error updating failed genes: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     failedLoading.value = false
   }
@@ -1010,7 +1025,7 @@ const updateNew = async () => {
     await loadPipelineStatus()
   } catch (error) {
     window.logService.error('Failed to update new genes:', error)
-    toast.error(`Error updating new genes: ${error.message}`, { duration: Infinity })
+    toast.error(`Error updating new genes: ${getApiErrorMessage(error)}`, { duration: Infinity })
   } finally {
     newLoading.value = false
   }
@@ -1029,7 +1044,9 @@ const triggerJob = async jobId => {
     await loadScheduledJobs()
   } catch (error) {
     window.logService.error(`Failed to trigger job ${jobId}:`, error)
-    toast.error(`Failed to trigger job ${jobId}`, { duration: Infinity })
+    toast.error(`Failed to trigger job ${jobId}: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     jobTriggerLoading[jobId] = false
   }

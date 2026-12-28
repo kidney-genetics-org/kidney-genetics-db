@@ -1,10 +1,13 @@
 """Tests for pipeline session isolation during parallel source updates."""
 
+import asyncio
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy.orm import Session
 
+from app.core.threads import run_to_end
 from app.pipeline.annotation_pipeline import AnnotationPipeline
 
 
@@ -207,3 +210,40 @@ class TestHGNCPhaseIsolation:
 
         assert len(hgnc_session_ids) == 1
         assert hgnc_session_ids[0] != id(db_session), "HGNC must not use the orchestration session"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancels", [1, 3])
+async def test_cancelled_caller_waits_for_the_thread_that_uses_its_session(cancels):
+    started, release, order = threading.Event(), threading.Event(), []
+
+    def work() -> None:
+        started.set()
+        release.wait(5)
+        order.append("thread done")
+
+    async def caller() -> None:
+        try:
+            await run_to_end(work)
+        finally:
+            order.append("session closed")
+
+    task = asyncio.create_task(caller())
+    await asyncio.to_thread(started.wait, 5)
+    for _ in range(cancels):
+        task.cancel()
+        await asyncio.sleep(0.02)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert order == ["thread done", "session closed"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_run_to_end_passes_results_and_errors_on():
+    assert await run_to_end(divmod, 7, 2) == (3, 1)
+    with pytest.raises(ZeroDivisionError):
+        await run_to_end(divmod, 7, 0)

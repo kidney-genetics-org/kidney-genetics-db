@@ -8,6 +8,8 @@ export interface DataSource {
   last_run: string | null
   status: string
   gene_count: number
+  /** Evidence counts; null for a source without evidence */
+  stats?: { last_updated?: string | null } | null
   [key: string]: unknown
 }
 

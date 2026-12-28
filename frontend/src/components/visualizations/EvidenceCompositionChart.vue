@@ -98,6 +98,7 @@ import { DataState } from '@/components/shared'
 import ChartSkeleton from './ChartSkeleton.vue'
 import D3DonutChart from './D3DonutChart.vue'
 import D3BarChart from './D3BarChart.vue'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { TIER_CONFIG } from '@/utils/evidenceTiers'
 
 const views = [
@@ -177,7 +178,8 @@ const loadData = async () => {
     if (request !== loadSeq) return
     data.value = response.data
   } catch (err) {
-    error.value = err.message || 'Failed to load evidence composition data'
+    if (request !== loadSeq) return
+    error.value = getApiErrorMessage(err)
     window.logService.error('Error loading evidence composition:', err)
   } finally {
     if (request === loadSeq) loading.value = false

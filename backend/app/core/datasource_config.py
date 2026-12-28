@@ -7,12 +7,14 @@ REFACTORED: Using pydantic-settings with YAML sources for external configuration
 Maintains 100% backward compatibility with all existing APIs.
 """
 
-from collections.abc import Iterable
+import json
+import math
+from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, InitSettingsSource, SettingsConfigDict
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -21,18 +23,87 @@ from app.core.yaml_config_source import MultiYamlConfigSource
 logger = get_logger(__name__)
 
 
+def _finite_float(text: str) -> float:
+    """Reject the NaN and Infinity that json accepts, and overflow like 1e999."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(f"{text} is not a finite number")
+    return number
+
+
+def _parse_override(name: str, raw: str, current: Any) -> Any:
+    """Parse an override as the type of the YAML value it replaces."""
+    if isinstance(current, str):
+        return raw
+    try:
+        value = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
+    except ValueError:
+        value = raw
+    if type(current) is int and isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(current, bool) or isinstance(value, bool):
+        valid = isinstance(current, bool) and isinstance(value, bool)
+    elif isinstance(current, float):
+        valid = isinstance(value, (int, float))
+    else:
+        valid = current is None or isinstance(value, type(current))
+    if not valid:
+        raise ValueError(f"{name} must be a JSON value of type {type(current).__name__}")
+    return value
+
+
+def _env_overrides(env: Mapping[str, str | None], yaml_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Map KG_* variables onto the YAML keys they override.
+
+    Environment names have no reliable case, YAML keys do (PanelApp), so each part is matched
+    case-insensitively. A name that matches no YAML key is ignored with a warning; it must not
+    create a new source.
+    """
+    overrides: dict[str, Any] = {}
+    for env_name, raw in env.items():
+        name = env_name.upper()
+        if not name.startswith("KG_") or "__" not in name or raw is None:
+            continue
+        parts = name.removeprefix("KG_").lower().split("__")
+        if parts[0] not in DataSourceConfig.model_fields:
+            parts.insert(0, "datasources")
+
+        current: Any = yaml_data
+        keys: list[Any] = []
+        for part in parts:
+            candidates = current if isinstance(current, dict) else {}
+            key = next((k for k in candidates if str(k).lower() == part), None)
+            if key is None:
+                logger.sync_warning("Ignoring override of an unknown configuration key", name=name)
+                break
+            keys.append(key)
+            current = current[key]
+        else:
+            target = overrides
+            for key in keys[:-1]:
+                target = target.setdefault(key, {})
+            target[keys[-1]] = _parse_override(name, raw, current)
+    return overrides
+
+
 class DataSourceConfig(BaseSettings):
     """
     Main configuration class using pydantic-settings.
 
-    Loads configuration from YAML files with environment variable overrides.
-    Environment variables use the pattern: KG_<SOURCE>__<PARAM>
-    For example: KG_PANELAPP__UK_API_URL
+    Loads the YAML files in CONFIG_DIR. Environment variables, or lines in .env, override
+    single values that exist there:
+
+    - KG_<SOURCE>__<PARAM> for an evidence source, e.g. KG_PANELAPP__CACHE_TTL=7200
+    - KG_<SECTION>__<KEY>__<PARAM> for any other section,
+      e.g. KG_ANNOTATIONS__CLINVAR__REQUESTS_PER_SECOND=2
+
+    Case does not matter, further `__` reach nested keys, and anything but a string is JSON.
     """
 
     model_config = SettingsConfigDict(
-        env_prefix="KG_",
-        env_nested_delimiter="__",
+        env_file=".env",
+        env_file_encoding="utf-8",
         case_sensitive=False,
         validate_default=False,  # Don't validate defaults from YAML
     )
@@ -57,9 +128,9 @@ class DataSourceConfig(BaseSettings):
         file_secret_settings: Any,
     ) -> tuple[Any, ...]:
         """
-        Define source priority: environment variables override YAML files.
+        Define source priority: environment, then .env, then the YAML files.
 
-        The order matters - later sources override earlier ones.
+        pydantic-settings deep-merges the returned sources; earlier ones win.
         """
         config_dir = Path(settings.CONFIG_DIR)
 
@@ -75,13 +146,10 @@ class DataSourceConfig(BaseSettings):
             ],
         )
 
-        return (
-            init_settings,
-            yaml_source,  # YAML as base configuration
-            env_settings,  # Environment variables override YAML
-            dotenv_settings,
-            file_secret_settings,
+        overrides = _env_overrides(
+            {**dotenv_settings.env_vars, **env_settings.env_vars}, yaml_source()
         )
+        return (init_settings, InitSettingsSource(settings_cls, overrides), yaml_source)
 
 
 # Singleton instance with caching to ensure configuration is loaded only once

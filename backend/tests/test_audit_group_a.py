@@ -20,9 +20,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
-from slowapi.middleware import SlowAPIMiddleware
 from starlette.requests import Request as StarletteRequest
 
+from app.core.rate_limit import RateLimitMiddleware, ServiceTokenMiddleware
 from app.middleware.logging_middleware import LoggingMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 
@@ -223,13 +223,12 @@ class TestAuthHardeningFixes:
         source = inspect.getsource(auth.refresh_token)
         assert '"refresh_token": token' not in source
 
-    def test_auth_handlers_offload_bcrypt_to_thread(self) -> None:
+    def test_auth_handlers_run_bcrypt_in_a_worker_thread(self) -> None:
         from app.api.endpoints import auth
 
         for fn in (auth.login, auth.reset_password, auth.change_password, auth.register_user):
-            src = inspect.getsource(fn)
-            assert "asyncio.to_thread" in src, (
-                f"{fn.__name__} must offload bcrypt via asyncio.to_thread"
+            assert not inspect.iscoroutinefunction(fn), (
+                f"{fn.__name__} hashes passwords: FastAPI runs it in a thread only as a plain def"
             )
 
 
@@ -351,22 +350,6 @@ class TestCacheServiceAndHttpClientFixes:
         assert "9.81" in captured[1]["data"]
 
     @pytest.mark.asyncio
-    async def test_invalidate_gene_deletes_concrete_keys(self) -> None:
-        import app.core.cache_service as cache_mod
-
-        svc = cache_mod.CacheService(db_session=None)
-        with patch.object(cache_mod, "cache_service", svc):
-            await cache_mod.set_annotation(42, {"a": 1}, source=None)
-            await cache_mod.set_annotation(42, {"h": 2}, source="hgnc")
-            await cache_mod.set_summary(42, {"s": 3})
-
-            await cache_mod.invalidate_gene(42)
-
-            assert await cache_mod.get_annotation(42, source=None) is None
-            assert await cache_mod.get_annotation(42, source="hgnc") is None
-            assert await cache_mod.get_summary(42) is None
-
-    @pytest.mark.asyncio
     async def test_cached_http_client_download_file_bytes_l2_and_304(self) -> None:
         from app.core.cached_http_client import CachedHttpClient
 
@@ -464,13 +447,13 @@ class TestLoggingAndSystemLogsFixes:
             "amount": Decimal("4.50"),
         }
 
+        db_logger = DatabaseLogger()
         with patch("app.core.database.SessionLocal", factory):
-            await DatabaseLogger()._write_log_entry(
-                "INFO", "msg", "test", None, "req-1", extra, None, None, None
-            )
+            await db_logger.log("INFO", "msg", "test", request_id="req-1", extra_data=extra)
+            assert db_logger.flush(timeout=5)
 
         session.execute.assert_called_once()
-        params = session.execute.call_args.args[1]
+        (params,) = session.execute.call_args.args[1]
         assert "4.50" in params["context"]
 
     def test_client_log_context_size_capped_at_16kb(self) -> None:
@@ -535,15 +518,16 @@ class TestMiddlewareStackFixes:
 
         assert not hasattr(error_handling, "ErrorHandlingMiddleware")
 
-    def test_middleware_order_cors_security_logging_slowapi(self) -> None:
+    def test_middleware_order_cors_security_token_logging_rate_limit(self) -> None:
         from app.main import app
 
         classes = [m.cls for m in app.user_middleware]
         assert classes == [
             CORSMiddleware,
             SecurityHeadersMiddleware,
+            ServiceTokenMiddleware,
             LoggingMiddleware,
-            SlowAPIMiddleware,
+            RateLimitMiddleware,
         ]
 
 

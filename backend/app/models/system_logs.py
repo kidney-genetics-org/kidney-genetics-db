@@ -22,7 +22,7 @@ class SystemLog(Base):
         ),
     )
 
-    id = Column(BigInteger, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True)
     timestamp = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     level = Column(Text, nullable=False)
     logger = Column(Text, nullable=False)  # Changed from logger_name

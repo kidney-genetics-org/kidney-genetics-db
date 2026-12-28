@@ -59,19 +59,13 @@ _GENERATED_FILENAMES = (
 # carries admin/auth/pipeline/staging/network-write surfaces that are NEVER
 # exposed; we curate the path constants here rather than emitting all of them
 # so the generated module is itself a readable contract of what the MCP touches.
-#
-# NOTE: ``/api/genes/resolve`` is added by Wave 1b (backend resolver endpoint)
-# and is therefore NOT yet present in the snapshot. It is included here as a
-# constant anyway so Wave 2 tools can reference it; the contract-drift test
-# tolerates this until the backend endpoint lands.
+# ``scripts/check_live_contract.py`` compares exactly these with a live backend.
 # ---------------------------------------------------------------------------
-
-_RESOLVE_PATH = "/api/genes/resolve"  # Wave 1b — not yet in the OpenAPI snapshot
 
 _EXPOSED_PATHS: tuple[str, ...] = (
     # genes
     "/api/genes/",
-    _RESOLVE_PATH,
+    "/api/genes/resolve",
     "/api/genes/{gene_symbol}",
     "/api/genes/{gene_symbol}/evidence",
     # annotations
@@ -84,12 +78,14 @@ _EXPOSED_PATHS: tuple[str, ...] = (
     "/api/datasources/",
     # releases
     "/api/releases/",
+    # curation (published associations only)
+    "/api/curation/associations/",
     # API version (response-envelope _meta.data_version)
     "/version",
 )
 
 # ---------------------------------------------------------------------------
-# Source name vocabularies (spec §4 — the 17 KGDB sources).
+# Source name vocabularies (spec §4 — the 18 KGDB sources).
 #
 # These are NOT enumerated in the OpenAPI (they live in the AnnotationSource
 # registry / DB rows), so they are hard-coded from the design spec. Update here
@@ -202,10 +198,7 @@ def _render_paths(paths: tuple[str, ...]) -> str:
     for path in paths:
         const = _const_name(path)
         consts.append(const)
-        comment = ""
-        if path == _RESOLVE_PATH:
-            comment = "  # Wave 1b — not yet in OpenAPI snapshot"
-        lines.append(f'{const} = "{path}"{comment}')
+        lines.append(f'{const} = "{path}"')
     lines.append("")
     lines.append("ALL_PATHS: tuple[str, ...] = (")
     for const in consts:
@@ -365,7 +358,7 @@ def generate_contract(output_dir: Path) -> tuple[Path, Path, Path]:
         (
             "AnnotationSource",
             _ANNOTATION_SOURCES,
-            "10 descriptive annotation sources (get_gene_annotations)",
+            "11 descriptive annotation sources (get_gene_annotations)",
         ),
     ]
     enums_out.write_text(_render_enums(described, source_lists), encoding="utf-8")

@@ -55,11 +55,6 @@
               <span>{{ backup.compression_level }}</span>
             </template>
 
-            <template v-if="backup.parallel_jobs">
-              <span class="font-medium text-muted-foreground">Parallel Jobs</span>
-              <span>{{ backup.parallel_jobs }}</span>
-            </template>
-
             <span class="font-medium text-muted-foreground">Include Logs</span>
             <span>{{ backup.include_logs ? 'Yes' : 'No' }}</span>
 

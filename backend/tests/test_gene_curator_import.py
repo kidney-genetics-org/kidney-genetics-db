@@ -89,6 +89,7 @@ def test_fixture_matches_pinned_schema_and_extra_fields_pass() -> None:
         (_page(_row(MENDELIAN, relationship_type="risk")), "relationship_type: must be one of"),
         ({**PAGE, "export_version": "2"}, "export_version: must be '1'"),
         ({"items": "x"}, "items: expected array"),
+        (_page(_row(MENDELIAN, hgnc_id="HGNC:1\x00")), "hgnc_id: NUL is not allowed"),
     ],
 )
 def test_schema_mismatch_is_rejected(doc, error) -> None:

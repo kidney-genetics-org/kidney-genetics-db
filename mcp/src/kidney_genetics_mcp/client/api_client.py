@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -41,6 +44,62 @@ _FIELD_ALLOWED: dict[str, list[str]] = {
     "sort": sorted(GENE_SORT_FIELD_VALUES),
     "source": sorted(ANNOTATION_SOURCE_VALUES),
 }
+
+
+#: Header that identifies this server to the API's rate limiter.
+SERVICE_TOKEN_HEADER = "X-KGDB-Service-Token"
+
+#: Longest delay passed on from ``Retry-After`` (the API's longest window is 1 h).
+_MAX_RETRY_AFTER_SECONDS = 3600
+
+
+def _retry_after_seconds(value: str | None) -> int | None:
+    """Parse a ``Retry-After`` header (delta-seconds or HTTP date).
+
+    Args:
+        value: The raw header value, or ``None`` when absent.
+
+    Returns:
+        Whole seconds between 1 and one hour, or ``None`` when the header is
+        absent or malformed.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        seconds = int(value[:9])
+    else:
+        try:
+            when = parsedate_to_datetime(value)
+        except ValueError:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = math.ceil((when - datetime.now(UTC)).total_seconds())
+    return min(max(seconds, 1), _MAX_RETRY_AFTER_SECONDS)
+
+
+def _build_429_error(resp: httpx.Response) -> McpToolError:
+    """Translate an upstream 429 into ``rate_limited`` with the retry delay.
+
+    Args:
+        resp: The 429 :class:`httpx.Response` returned by the upstream API.
+
+    Returns:
+        A ``rate_limited`` error carrying ``retry_after_seconds`` when the API
+        said how long to wait.
+    """
+    seconds = _retry_after_seconds(resp.headers.get("Retry-After"))
+    return McpToolError(
+        "rate_limited",
+        "the data API request budget is exhausted",
+        retry_after_seconds=seconds,
+        hint=(
+            "wait retry_after_seconds, then repeat the same call"
+            if seconds is not None
+            else "wait a minute, then repeat the same call"
+        ),
+    )
 
 
 def _build_422_error(resp: httpx.Response) -> McpToolError:
@@ -104,6 +163,7 @@ class ApiClient:
         cache_ttl: int = 300,
         cache_max_entries: int = 1024,
         clock: Callable[[], float] = time.monotonic,
+        service_token: str | None = None,
     ) -> None:
         """Initialize the client with a base URL, request timeout, and cache TTL.
 
@@ -114,11 +174,21 @@ class ApiClient:
             cache_max_entries: Maximum number of cached responses retained;
                 the oldest entry is evicted first once the bound is reached.
             clock: Monotonic clock callable (injectable for deterministic tests).
+            service_token: Optional token sent to *base_url* so the API gives this
+                server its own rate-limit bucket.
         """
+        headers = {"Accept": "application/json"}
+        if service_token:
+            headers[SERVICE_TOKEN_HEADER] = service_token
         self._client = httpx.AsyncClient(
             base_url=base_url,
             timeout=timeout,
-            headers={"Accept": "application/json"},
+            headers=headers,
+            # httpx keeps custom headers across hosts: following a redirect would
+            # send the token to whatever host the response names.
+            follow_redirects=False,
+            # An HTTP(S)_PROXY sees the headers of plain-http requests.
+            trust_env=not (service_token and base_url.startswith("http://")),
         )
         self._cache_ttl = cache_ttl
         self._cache_max_entries = max(cache_max_entries, 1)
@@ -138,9 +208,10 @@ class ApiClient:
         Raises:
             PermissionError: If a ``GET`` on *path* is not on the allowlist.
             McpToolError: On 404 (``not_found``), 422/400/409
-                (``invalid_input``), 300 (``ambiguous_query``), or 5xx / other
-                4xx / network errors (``upstream_unavailable``). Messages are
-                domain-framed and never echo the internal route/host.
+                (``invalid_input``), 429 (``rate_limited``), 300
+                (``ambiguous_query``), or 5xx / other 4xx / network errors
+                (``upstream_unavailable``). Messages are domain-framed and never echo
+                the internal route/host.
         """
         assert_allowed("GET", path)
         key = path + "?" + json.dumps(params or {}, sort_keys=True)
@@ -178,6 +249,8 @@ class ApiClient:
             )
         if resp.status_code == 422:
             raise _build_422_error(resp)
+        if resp.status_code == 429:
+            raise _build_429_error(resp)
         if resp.status_code >= 500:
             raise McpToolError("upstream_unavailable", "upstream API unavailable")
         if 400 <= resp.status_code < 500:

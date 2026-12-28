@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.exceptions import log_exception
 from app.core.logging import get_logger
 from app.core.responses import ResponseBuilder
+from app.middleware.logging_middleware import redact_url
 
 logger = get_logger(__name__)
 
@@ -24,13 +25,15 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         """Handle HTTP exceptions with standardized format."""
-        return ResponseBuilder.build_error_response(
+        response = ResponseBuilder.build_error_response(
             status_code=exc.status_code,
             error_code="HTTP_ERROR",
             title="HTTP Error",
             detail=exc.detail,
             request=request,
         )
+        response.headers.update(exc.headers or {})  # Retry-After, WWW-Authenticate
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_exception_handler(
@@ -51,7 +54,7 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SQLAlchemyError)
     async def database_exception_handler(request: Request, exc: SQLAlchemyError) -> JSONResponse:
         """Handle database errors."""
-        error_id = log_exception(exc, {"request_path": str(request.url)})
+        error_id = log_exception(exc, {"request_path": redact_url(str(request.url))})
 
         return ResponseBuilder.build_error_response(
             status_code=503,
@@ -68,7 +71,7 @@ def register_error_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         """Handle response validation errors (500 - internal server error)."""
         error_id = log_exception(
-            exc, {"request_path": str(request.url), "validation_errors": exc.errors()}
+            exc, {"request_path": redact_url(str(request.url)), "validation_errors": exc.errors()}
         )
 
         logger.sync_error(

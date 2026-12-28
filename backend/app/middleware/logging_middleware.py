@@ -5,10 +5,13 @@ Replaces the existing error handling middleware with enhanced logging
 capabilities, request correlation, and automatic context binding.
 """
 
+import asyncio
+import re
 import time
 import traceback
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -18,6 +21,63 @@ from starlette.types import ASGIApp
 from app.core.logging import get_logger
 from app.core.logging.context import bind_context, clear_context, extract_context_from_request
 from app.core.rate_limit import get_client_ip
+
+REDACTED = "[REDACTED]"
+# OAuth code and state, and anything named like a token, secret, password or API key
+_SENSITIVE_NAME = re.compile(
+    r"(^|_)(code|code_verifier|state)$|(token|secret|password|api[_-]?key)$", re.I
+)
+_NESTED_NAME = re.compile(r"(?:^|[?&;#])([^=?&;#]+)=")
+
+
+def _is_sensitive_name(name: str) -> bool:
+    """True for token, access_token, api_key, token[] or user[password]."""
+    return any(_SENSITIVE_NAME.search(part) for part in re.split(r"[\[\]]", name))
+
+
+def _holds_sensitive_param(value: str) -> bool:
+    """True if a value is itself a URL or query string with a token, encoded or not."""
+    for _ in range(5):
+        if any(_is_sensitive_name(name) for name in _NESTED_NAME.findall(value)):
+            return True
+        decoded = unquote_plus(value)
+        if decoded == value:
+            return False
+        value = decoded
+    return True  # encoded so many times that it hides something
+
+
+def redact_params(params: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Replace the values of token-like query parameters."""
+    return [
+        (k, REDACTED if _is_sensitive_name(k) or _holds_sensitive_param(v) else v)
+        for k, v in params
+    ]
+
+
+def redact_url(url: str) -> str:
+    """Replace the values of token-like query parameters in a URL; other URLs stay unchanged."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # a client can send any Referer
+        return "[INVALID URL]"
+    if _holds_sensitive_param(parts.fragment):
+        parts = parts._replace(fragment=REDACTED)
+        url = urlunsplit(parts)
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    redacted = redact_params(params)
+    if redacted == params:
+        return url
+    return urlunsplit(parts._replace(query=urlencode(redacted, safe="[]/")))
+
+
+def _strip_nul(value: Any) -> Any:
+    """Drop NUL characters, which PostgreSQL stores neither in text nor in jsonb."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_strip_nul(k): _strip_nul(v) for k, v in value.items()}
+    return value
 
 
 class LoggingMiddleware(BaseHTTPMiddleware):
@@ -63,9 +123,15 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             "x-auth-token",
             "x-access-token",
             "authentication",
+            "x-kgdb-service-token",
         }
+        url_headers = {"referer", "location"}  # reset and OAuth links carry their token
         return {
-            key: "[REDACTED]" if key.lower() in sensitive_headers else value
+            key: REDACTED
+            if key.lower() in sensitive_headers
+            else redact_url(value)
+            if key.lower() in url_headers
+            else value
             for key, value in headers.items()
         }
 
@@ -93,8 +159,14 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         return {
             "ip_address": get_client_ip(request),
             "user_agent": request.headers.get("User-Agent", "unknown"),
-            "referer": request.headers.get("Referer", ""),
+            "referer": redact_url(request.headers.get("Referer", "")),
         }
+
+    def _bind_user(self, request: Request) -> None:
+        """Put the user that get_current_user found on this request's log row."""
+        user_id = getattr(request.state, "user_id", None)
+        if user_id is not None:
+            bind_context(user_id=user_id)
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         """Process request and response with comprehensive logging."""
@@ -105,50 +177,55 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         clear_context()
 
         # Extract and bind request context
-        context = extract_context_from_request(request)
+        context = _strip_nul(extract_context_from_request(request))
         bind_context(**context)
 
         # Record start time
         start_time = time.perf_counter()
 
-        # Extract request information
-        client_info = self._extract_client_info(request)
-        sanitized_headers = self._sanitize_headers(dict(request.headers))
-        request_body = await self._read_request_body(request)
-
-        # Log request start
-        await self.logger.info(
-            "Request started",
-            method=request.method,
-            url=str(request.url),
-            path=request.url.path,
-            query_params=dict(request.query_params),
-            headers=sanitized_headers,
-            client_info=client_info,
-            request_body=request_body,
+        # One row per request, written when it ends: "completed", "failed" or "cancelled"
+        request_info: dict[str, Any] = _strip_nul(
+            {
+                "url": redact_url(str(request.url)),
+                "query_params": dict(redact_params(request.query_params.multi_items())),
+                "headers": self._sanitize_headers(dict(request.headers)),
+                "client_info": self._extract_client_info(request),
+                "request_body": await self._read_request_body(request),
+            }
         )
+        request_line = _strip_nul(f"{request.method} {request.url.path}")
+
+        def elapsed_ms() -> float:
+            return (time.perf_counter() - start_time) * 1000
 
         # Process request
         response = None
         try:
             response = await call_next(request)
 
+        except asyncio.CancelledError:
+            # The logger must not await here: the task is being cancelled
+            self._bind_user(request)
+            self.logger.sync_warning(
+                f"Request cancelled: {request_line}",
+                processing_time_ms=int(elapsed_ms()),
+                **request_info,
+            )
+            raise
+
         except Exception as e:
-            # Calculate processing time for error case
-            processing_time = (time.perf_counter() - start_time) * 1000
+            self._bind_user(request)
 
             # Log the error with full context
             await self.logger.error(
                 "Request failed with unhandled exception",
                 error=e,
-                method=request.method,
-                path=request.url.path,
-                url=str(request.url),
-                processing_time_ms=int(processing_time),
+                status_code=500,
+                processing_time_ms=int(elapsed_ms()),
                 error_type=e.__class__.__name__,
-                error_message=str(e),
-                traceback=traceback.format_exc(),
-                client_info=client_info,
+                error_message=_strip_nul(str(e)),
+                traceback=_strip_nul(traceback.format_exc()),
+                **request_info,
             )
 
             # Return standardized error response
@@ -163,7 +240,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             )
 
         # Calculate processing time
-        processing_time = (time.perf_counter() - start_time) * 1000
+        processing_time = elapsed_ms()
+        self._bind_user(request)
 
         # Extract response information
         response_data: dict[str, Any] = {}
@@ -194,12 +272,13 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             log_level = "INFO"
 
         # Log request completion
-        log_message = f"Request completed: {request.method} {request.url.path}"
+        log_message = f"Request completed: {request_line}"
 
         # Build common kwargs for logging
         log_kwargs: dict[str, Any] = {
             "status_code": status_code,
             "processing_time_ms": int(processing_time),
+            **request_info,
             "response_headers": self._sanitize_headers(dict(response.headers)),
         }
         log_kwargs.update(response_data)

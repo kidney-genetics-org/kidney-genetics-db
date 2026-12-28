@@ -94,7 +94,7 @@ const consequencesTooltip = computed(() => {
   const d = props.clinvarData
   return [
     c.truncating &&
-      `Truncating ${fmt(c.truncating)} (${d.truncating_percentage}%; nonsense, frameshift, essential splice site)`,
+      `Truncating ${fmt(c.truncating)} (${d.truncating_percentage}%; nonsense, frameshift, start lost, essential splice site)`,
     c.missense && `missense ${fmt(c.missense)} (${d.missense_percentage}%)`,
     c.synonymous && `synonymous ${fmt(c.synonymous)} (${d.synonymous_percentage}%)`,
     c.inframe && `in-frame ${fmt(c.inframe)}`,

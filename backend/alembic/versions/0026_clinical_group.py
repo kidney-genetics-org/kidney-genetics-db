@@ -36,5 +36,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    blocking = (
+        op.get_bind()
+        .execute(sa.text(f"SELECT count(*) FROM {T} WHERE clinical_group IS NOT NULL"))
+        .scalar_one()
+    )
+    if blocking:
+        raise RuntimeError(f"cannot downgrade 0026: {blocking} records name a clinical group")
     op.drop_constraint("ck_gda_clinical_group", T, type_="check")
     op.drop_column(T, "clinical_group")

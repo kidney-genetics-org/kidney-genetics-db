@@ -56,8 +56,11 @@
           />
         </div>
 
+        <p v-if="loadError" role="alert" class="py-8 text-center text-sm text-danger">
+          Could not load the change history: {{ loadError }}
+        </p>
         <div
-          v-if="!loading && history.length === 0"
+          v-else-if="!loading && history.length === 0"
           class="py-8 text-center text-sm text-muted-foreground"
         >
           No change history available
@@ -75,6 +78,7 @@
 import { ref, watch } from 'vue'
 import { History } from 'lucide-vue-next'
 import { useSettingsApi } from '@/composables/useSettingsApi'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { formatDate } from '@/utils/formatters'
 import {
   Dialog,
@@ -98,20 +102,26 @@ defineEmits(['update:modelValue'])
 const { getSettingHistory } = useSettingsApi()
 const history = ref([])
 const loading = ref(false)
+const loadError = ref('')
+let request = 0
 
 watch(
   () => props.modelValue,
   async isOpen => {
-    if (isOpen && props.setting) {
-      loading.value = true
-      try {
-        const data = await getSettingHistory(props.setting.id, 50)
-        history.value = data.history || []
-      } catch (error) {
-        window.logService.error('Failed to load history:', error)
-      } finally {
-        loading.value = false
-      }
+    const current = ++request // an answer for the setting shown before is dropped
+    history.value = []
+    loadError.value = ''
+    if (!isOpen || !props.setting) return
+    loading.value = true
+    try {
+      const data = await getSettingHistory(props.setting.id, 50)
+      if (current === request) history.value = data.history || []
+    } catch (error) {
+      if (current !== request) return
+      window.logService.error('Failed to load history:', error)
+      loadError.value = getApiErrorMessage(error)
+    } finally {
+      if (current === request) loading.value = false
     }
   }
 )

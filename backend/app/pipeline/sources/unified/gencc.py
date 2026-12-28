@@ -23,6 +23,7 @@ from app.pipeline.sources.unified.kidney_assertions import (
     KidneyAssertionIndex,
     ciliopathy_match,
     load_kidney_assertion_index,
+    missing_index_warning,
 )
 
 if TYPE_CHECKING:
@@ -102,6 +103,9 @@ class GenCCUnifiedSource(UnifiedDataSource):
         )
 
         logger.sync_info("GenCCUnifiedSource initialized", cache_ttl=self.cache_ttl)
+
+    def _incomplete_reason(self) -> str | None:
+        return missing_index_warning(self.kidney_index)
 
     def _get_default_ttl(self) -> int:
         """Get default TTL for GenCC data."""

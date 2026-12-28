@@ -71,7 +71,7 @@ export const EFFECTS: Record<string, { label: string; color: string; description
   truncating: {
     label: 'Truncating',
     color: 'var(--source-6)',
-    description: 'Nonsense, frameshift or essential splice-site variants'
+    description: 'Nonsense, frameshift, start-lost or essential splice-site variants'
   },
   missense: { label: 'Missense', color: 'var(--source-1)', description: 'Amino-acid substitution' },
   inframe: {

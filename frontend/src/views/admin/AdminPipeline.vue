@@ -13,6 +13,7 @@ import { sourceDisplayName } from '@/utils/sources'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import * as pipelineApi from '@/api/admin/pipeline'
 import { toast } from 'vue-sonner'
+import { getApiErrorMessage } from '@/utils/apiError'
 import {
   AlertTriangle,
   CircleAlert,
@@ -106,20 +107,25 @@ const loadSources = async () => {
     now.value = Date.now()
   } catch (error) {
     window.logService.error('Failed to load sources:', error)
-    loadError.value = error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
   } finally {
     loading.value = false
   }
 }
 
+/** Start a source and tell the user; resolves to whether it started */
 const triggerSource = async sourceName => {
   triggering.value[sourceName] = true
   try {
     await pipelineApi.triggerUpdate(sourceName)
     toast.success(`Started ${sourceDisplayName(sourceName)}`, { duration: 5000 })
+    return true
   } catch (error) {
     window.logService.error(`Failed to trigger ${sourceName}:`, error)
-    toast.error(`Failed to start ${sourceDisplayName(sourceName)}`, { duration: Infinity })
+    toast.error(`Failed to start ${sourceDisplayName(sourceName)}: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
+    return false
   } finally {
     triggering.value[sourceName] = false
   }
@@ -132,7 +138,9 @@ const pauseSource = async sourceName => {
     toast.success(`Paused ${sourceDisplayName(sourceName)}`, { duration: 5000 })
   } catch (error) {
     window.logService.error(`Failed to pause ${sourceName}:`, error)
-    toast.error(`Failed to pause ${sourceDisplayName(sourceName)}`, { duration: Infinity })
+    toast.error(`Failed to pause ${sourceDisplayName(sourceName)}: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     pausing.value[sourceName] = false
   }
@@ -145,7 +153,9 @@ const resumeSource = async sourceName => {
     toast.success(`Resumed ${sourceDisplayName(sourceName)}`, { duration: 5000 })
   } catch (error) {
     window.logService.error(`Failed to resume ${sourceName}:`, error)
-    toast.error(`Failed to resume ${sourceDisplayName(sourceName)}`, { duration: Infinity })
+    toast.error(`Failed to resume ${sourceDisplayName(sourceName)}: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
   } finally {
     resuming.value[sourceName] = false
   }
@@ -159,15 +169,17 @@ const triggerableSources = computed(() =>
 
 const triggerAll = async () => {
   triggeringAll.value = true
-  try {
-    await Promise.all(triggerableSources.value.map(source => triggerSource(source.source_name)))
+  const results = await Promise.all(
+    triggerableSources.value.map(source => triggerSource(source.source_name))
+  )
+  triggeringAll.value = false
 
+  // Every failure already has its own message with the reason
+  const started = results.filter(Boolean).length
+  if (started === results.length) {
     toast.success('All data sources triggered', { duration: 5000 })
-  } catch (error) {
-    window.logService.error('Failed to trigger all:', error)
-    toast.error('Failed to trigger all data sources', { duration: Infinity })
-  } finally {
-    triggeringAll.value = false
+  } else if (started) {
+    toast.warning(`Started ${started} of ${results.length} data sources`, { duration: Infinity })
   }
 }
 

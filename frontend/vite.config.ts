@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import type {} from 'vite-ssg' // types ssgOptions below
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { compression } from 'vite-plugin-compression2'
@@ -13,9 +14,10 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     vue(),
-    // gzip + brotli by default. HTML is excluded: this runs before vite-ssg prerenders and
-    // the entrypoint injects env-config.js, so a .html.gz would be a stale SPA shell (#312).
-    compression({ exclude: [/\.html$/] })
+    // gzip only: the nginx image has no brotli module (gzip_static). HTML is excluded: this runs
+    // before vite-ssg prerenders and the entrypoint injects env-config.js, so a .html.gz would
+    // be a stale SPA shell (#312).
+    compression({ algorithms: ['gzip'], exclude: [/\.html$/] })
   ],
   resolve: {
     alias: {

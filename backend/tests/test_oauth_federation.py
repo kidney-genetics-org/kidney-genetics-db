@@ -202,5 +202,8 @@ async def test_admin_invite_and_existing_user_gene_curator_provisioning(
             json={"role": "curator", "auto_accept": True},
         )
     assert prov.status_code == 200, prov.text
-    assert prov.json()["status"] == "linked_existing"
+    # Gene Curator found that account by email or ORCID: its owner has to link it (no login yet)
+    assert prov.json()["status"] == "link_required"
+    assert "link it from their profile" in prov.json()["detail"]
     assert prov.json()["gc_user_id"] == "gc-uuid-existing-777"
+    assert not db_session.query(UserIdentity).filter_by(user_id=existing.id).count()

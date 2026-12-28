@@ -7,6 +7,7 @@ import { ref } from 'vue'
 import type { Ref } from 'vue'
 import type { AxiosRequestConfig } from 'axios'
 import apiClient from '@/api/client'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 /** Load settings filter params */
 interface SettingsListParams {
@@ -44,8 +45,7 @@ export function useSettingsApi(): SettingsApiReturn {
       const response = await apiClient.request({ url, ...options })
       return response.data
     } catch (err: unknown) {
-      const detail = (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
-      const msg = detail ?? (err instanceof Error ? err.message : String(err))
+      const msg = getApiErrorMessage(err)
       error.value = msg
       throw new Error(msg, { cause: err })
     }

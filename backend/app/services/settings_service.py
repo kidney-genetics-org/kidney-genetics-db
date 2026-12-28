@@ -11,6 +11,7 @@ Implements:
 """
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -18,6 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.cache_service import get_cache_service
+from app.core.config import settings as app_settings
 from app.core.database import get_thread_pool_executor
 from app.core.logging import get_logger
 from app.models.system_setting import (
@@ -28,6 +30,64 @@ from app.models.system_setting import (
 )
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class RuntimeSetting:
+    """A stored setting the running application reads."""
+
+    minimum: int
+    maximum: int
+    env_var: str | None  # applies until an admin changes the stored value
+
+
+# The only settings with a consumer; every other row is shown but cannot be edited.
+RUNTIME_SETTINGS: dict[str, RuntimeSetting] = {
+    "security.max_login_attempts": RuntimeSetting(1, 100, "MAX_LOGIN_ATTEMPTS"),
+    "security.account_lockout_minutes": RuntimeSetting(1, 1440, "ACCOUNT_LOCKOUT_MINUTES"),
+    "security.jwt_expire_minutes": RuntimeSetting(1, 1440, "ACCESS_TOKEN_EXPIRE_MINUTES"),
+    "logging.log_retention_days": RuntimeSetting(1, 3650, None),  # core/logging/maintenance.py
+}
+
+# Settings the application takes from its environment at startup, whatever the row says.
+# Keys in neither table (HGNC client options, cache cleanup interval) have no effect at all.
+ENV_SETTINGS: dict[str, str] = {
+    "backup.compression_level": "BACKUP_COMPRESSION_LEVEL",
+    "backup.retention_days": "BACKUP_RETENTION_DAYS",
+    "cache.default_ttl": "CACHE_DEFAULT_TTL",
+    "cache.max_memory_size": "CACHE_MAX_MEMORY_SIZE",
+    "features.auto_update_enabled": "AUTO_UPDATE_ENABLED",
+    "security.jwt_secret_key": "JWT_SECRET_KEY",
+}
+
+
+def _effective_value(key: str, stored: Any, changed_by_admin: bool) -> Any:
+    """The value the application uses: the stored one only if it is read, changed and valid."""
+    spec = RUNTIME_SETTINGS.get(key)
+    if spec is None:
+        env_var = ENV_SETTINGS.get(key)
+        return getattr(app_settings, env_var, None) if env_var else None
+    if spec.env_var is None:
+        return stored
+    if (
+        changed_by_admin
+        and isinstance(stored, int)
+        and not isinstance(stored, bool)
+        and spec.minimum <= stored <= spec.maximum
+    ):
+        return stored
+    return getattr(app_settings, spec.env_var)
+
+
+def runtime_int(db: Session, key: str) -> int:
+    """Read an integer setting: the value an admin saved, else the environment's."""
+    row = (
+        db.query(SystemSetting.value, SystemSetting.updated_by_id)
+        .filter(SystemSetting.key == key)
+        .first()
+    )
+    stored, updated_by_id = row if row else (None, None)
+    return int(_effective_value(key, stored, updated_by_id is not None))
 
 
 class SettingsService:
@@ -74,7 +134,18 @@ class SettingsService:
                 "default_value": "***MASKED***" if s.is_sensitive else s.default_value,
                 "requires_restart": s.requires_restart,
                 "is_sensitive": s.is_sensitive,
-                "is_readonly": s.is_readonly,
+                "is_readonly": s.is_readonly or s.key not in RUNTIME_SETTINGS,
+                "is_applied": s.key in RUNTIME_SETTINGS,
+                "effective_value": (
+                    "***MASKED***"
+                    if s.is_sensitive or s.key == "security.jwt_secret_key"
+                    else _effective_value(s.key, s.value, s.updated_by_id is not None)
+                ),
+                "env_var": (
+                    RUNTIME_SETTINGS[s.key].env_var
+                    if s.key in RUNTIME_SETTINGS
+                    else ENV_SETTINGS.get(s.key)
+                ),
                 "updated_at": s.updated_at.isoformat() if s.updated_at else None,
                 "updated_by_id": s.updated_by_id,
             }
@@ -186,8 +257,27 @@ class SettingsService:
         if setting.is_readonly:
             raise ValueError(f"Setting '{setting.key}' is read-only")
 
+        spec = RUNTIME_SETTINGS.get(setting.key)
+        if spec is None:
+            env_var = ENV_SETTINGS.get(setting.key)
+            raise ValueError(
+                f"Setting '{setting.key}' is read-only: "
+                + (
+                    f"the server takes it from the {env_var} environment variable"
+                    if env_var
+                    else "nothing in the application reads it"
+                )
+            )
+
         # Validate type
         validated_value = self._validate_and_convert_value(new_value, setting.value_type)
+
+        if not isinstance(validated_value, int) or not (
+            spec.minimum <= validated_value <= spec.maximum
+        ):
+            raise ValueError(
+                f"'{setting.key}' must be a whole number from {spec.minimum} to {spec.maximum}"
+            )
 
         # ✅ SECURITY FIX: Mask sensitive data in audit log
         audit_old_value = "***MASKED***" if setting.is_sensitive else setting.value

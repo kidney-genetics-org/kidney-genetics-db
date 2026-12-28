@@ -16,17 +16,22 @@ class ReplaceableObject:
         sqltext: The SQL definition of the object
         dependencies: List of object names this object depends on
         object_type: Type of object (VIEW, FUNCTION, etc.)
+        indexes: CREATE INDEX statements that belong to a materialized view. Without its unique
+            index, REFRESH ... CONCURRENTLY fails, so every (re)creation includes them.
     """
 
     name: str
     sqltext: str
     dependencies: list[str] = field(default_factory=list)
     object_type: str = "VIEW"
+    indexes: list[str] = field(default_factory=list)
 
     def create_statement(self) -> str:
         """Generate CREATE statement for this object."""
         if self.object_type == "MATERIALIZED VIEW":
-            return f"CREATE MATERIALIZED VIEW {self.name} AS {self.sqltext}"
+            return ";\n".join(
+                [f"CREATE MATERIALIZED VIEW {self.name} AS {self.sqltext}", *self.indexes]
+            )
         elif self.object_type == "VIEW":
             return f"CREATE VIEW {self.name} AS {self.sqltext}"
         elif self.object_type == "FUNCTION":
@@ -48,10 +53,7 @@ class ReplaceableObject:
     def replace_statement(self) -> str:
         """Generate CREATE OR REPLACE statement for this object."""
         if self.object_type == "MATERIALIZED VIEW":
-            return (
-                f"DROP MATERIALIZED VIEW IF EXISTS {self.name} CASCADE;\n"
-                f"CREATE MATERIALIZED VIEW {self.name} AS {self.sqltext}"
-            )
+            return f"{self.drop_statement()};\n{self.create_statement()}"
         elif self.object_type == "VIEW":
             return f"CREATE OR REPLACE VIEW {self.name} AS {self.sqltext}"
         elif self.object_type == "FUNCTION":

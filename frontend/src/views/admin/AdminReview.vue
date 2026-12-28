@@ -182,6 +182,8 @@
           “Assign next batch” goes to the reviewer in that group with the fewest open genes;
           reviewers can also pull their own next batch.
         </p>
+
+        <ReviewAssignments ref="openAssignments" class="mt-6" @changed="load" />
       </template>
     </DataState>
 
@@ -232,44 +234,13 @@
             </p>
           </div>
 
-          <div
+          <GeneCuratorProvisionResult
             v-if="invitedResult.gene_curator_status"
-            role="status"
             data-testid="gc-provision-status"
-            class="space-y-3 rounded-lg border border-border bg-muted/40 p-4"
-          >
-            <p
-              class="text-sm font-medium"
-              :class="
-                isGeneCuratorIssue(invitedResult.gene_curator_status)
-                  ? 'text-danger'
-                  : 'text-foreground'
-              "
-            >
-              {{ geneCuratorStatusMessage(invitedResult) }}
-            </p>
-            <div v-if="invitedResult.gene_curator_setup_url" class="space-y-2">
-              <p class="text-sm text-muted-foreground">Gene Curator set-password link:</p>
-              <div class="flex gap-2">
-                <Input
-                  :model-value="invitedResult.gene_curator_setup_url"
-                  readonly
-                  aria-label="Gene Curator set-password link"
-                  class="font-mono text-xs"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  class="min-h-11 shrink-0"
-                  @click="copyGcSetupUrl"
-                >
-                  <Check v-if="copiedGcSetupUrl" class="size-4" aria-hidden="true" />
-                  <Copy v-else class="size-4" aria-hidden="true" />
-                  {{ copiedGcSetupUrl ? 'Copied' : 'Copy' }}
-                </Button>
-              </div>
-            </div>
-          </div>
+            :status="invitedResult.gene_curator_status"
+            :detail="invitedResult.gene_curator_detail"
+            :setup-url="invitedResult.gene_curator_setup_url"
+          />
 
           <DialogFooter>
             <Button type="button" class="min-h-11" @click="inviteOpen = false">Done</Button>
@@ -420,10 +391,10 @@ import {
   UserPlus
 } from 'lucide-vue-next'
 import { isPublicUrl } from '@/api/curation'
+import { getApiErrorMessage } from '@/utils/apiError'
 import {
   CLINICAL_GROUP_KEYS,
   CLINICAL_GROUP_LABELS,
-  extractReviewApiError,
   reviewsApi,
   type AdminReviewOverview,
   type FederationStatus,
@@ -432,6 +403,8 @@ import {
 } from '@/api/reviews'
 import AdminHeader from '@/components/admin/AdminHeader.vue'
 import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
+import GeneCuratorProvisionResult from '@/components/admin/GeneCuratorProvisionResult.vue'
+import ReviewAssignments from '@/components/admin/ReviewAssignments.vue'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
 import { DataState, OntologyTerm, PAGE_CONTAINER } from '@/components/shared'
 import { Button } from '@/components/ui/button'
@@ -465,6 +438,7 @@ const federationStatus = ref<FederationStatus>({
 const loading = ref(true)
 const error = ref('')
 
+const openAssignments = ref<InstanceType<typeof ReviewAssignments> | null>(null)
 const assigningGroup = ref<string | null>(null)
 const assignError = ref('')
 
@@ -473,7 +447,6 @@ const inviting = ref(false)
 const inviteError = ref('')
 const invitedResult = ref<InviteReviewerResponse | null>(null)
 const copiedInviteUrl = ref(false)
-const copiedGcSetupUrl = ref(false)
 
 const inviteForm = reactive({
   fullName: '',
@@ -507,7 +480,7 @@ async function load() {
     }
   } catch (err) {
     if (!overview.value) {
-      error.value = extractReviewApiError(err, 'Could not load expert review overview.')
+      error.value = getApiErrorMessage(err, 'Could not load expert review overview.')
     }
   } finally {
     loading.value = false
@@ -523,9 +496,9 @@ async function assignBatch(clinicalGroup: string) {
     toast.success(
       `Assigned batch ${res.batch_number} (${res.assigned_count} ${unit}) to ${res.reviewer_name}.`
     )
-    await load()
+    await Promise.all([load(), openAssignments.value?.load()])
   } catch (err) {
-    assignError.value = extractReviewApiError(err, 'Could not assign the next batch.')
+    assignError.value = getApiErrorMessage(err, 'Could not assign the next batch.')
   } finally {
     assigningGroup.value = null
   }
@@ -555,31 +528,7 @@ function openInviteDialog() {
   inviteError.value = ''
   invitedResult.value = null
   copiedInviteUrl.value = false
-  copiedGcSetupUrl.value = false
   inviteOpen.value = true
-}
-
-function geneCuratorStatusMessage(res: InviteReviewerResponse): string {
-  switch (res.gene_curator_status) {
-    case 'provisioned':
-      return 'Gene Curator account created & linked'
-    case 'linked_existing':
-      return 'Linked to existing Gene Curator account'
-    case 'already_member':
-      return 'Already a member in Gene Curator'
-    case 'not_configured':
-      return (
-        res.gene_curator_detail || 'Gene Curator provisioning is not configured on this server.'
-      )
-    case 'error':
-      return res.gene_curator_detail || 'Could not provision Gene Curator account.'
-    default:
-      return res.gene_curator_detail || res.gene_curator_status || ''
-  }
-}
-
-function isGeneCuratorIssue(status: string | null | undefined): boolean {
-  return status === 'not_configured' || status === 'error'
 }
 
 async function submitInvite() {
@@ -621,13 +570,16 @@ async function submitInvite() {
     if (res.invite_url || res.gene_curator_status || res.gene_curator_setup_url) {
       invitedResult.value = res
       copiedInviteUrl.value = false
-      copiedGcSetupUrl.value = false
     } else {
       inviteOpen.value = false
-      toast.success(`Invitation sent to ${res.email}.`)
+      toast.success(
+        res.created
+          ? `Invitation sent to ${res.email}.`
+          : `${res.email} already has an account and can review with it now.`
+      )
     }
   } catch (err) {
-    inviteError.value = extractReviewApiError(err, 'Could not send the invitation.')
+    inviteError.value = getApiErrorMessage(err, 'Could not send the invitation.')
   } finally {
     inviting.value = false
   }
@@ -637,12 +589,6 @@ async function copyInviteUrl() {
   if (!invitedResult.value?.invite_url) return
   await navigator.clipboard?.writeText(invitedResult.value.invite_url)
   copiedInviteUrl.value = true
-}
-
-async function copyGcSetupUrl() {
-  if (!invitedResult.value?.gene_curator_setup_url) return
-  await navigator.clipboard?.writeText(invitedResult.value.gene_curator_setup_url)
-  copiedGcSetupUrl.value = true
 }
 
 onMounted(load)

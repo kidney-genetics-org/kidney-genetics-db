@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.logging import configure_logging, get_logger
 from app.core.progress_tracker import ProgressTracker
+from app.db.safe_sql import refresh_score_views
 from app.models.gene import PipelineRun
 from app.pipeline.aggregate import update_all_curations
 from app.pipeline.sources.unified.clingen import ClinGenUnifiedSource
@@ -105,6 +106,7 @@ async def update(source: str) -> None:
         # Update curations after source updates
         if all_stats:
             await logger.info("Updating gene curations and scores")
+            refresh_score_views(db)  # curations mirror the scores of these views
             curation_stats = update_all_curations(db)
             all_stats.append(curation_stats)
 
@@ -118,6 +120,7 @@ async def update(source: str) -> None:
         await logger.info("Pipeline update completed successfully", sources_updated=len(all_stats))
 
     except Exception as e:
+        db.rollback()  # the failed statement may have broken the transaction
         await logger.error("Pipeline error", error=e)
         run.status = "failed"
         run.completed_at = datetime.now(timezone.utc)

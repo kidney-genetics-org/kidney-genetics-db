@@ -3,6 +3,7 @@ Security utilities for JWT tokens, password hashing, and authentication.
 """
 
 import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -48,11 +49,27 @@ def get_password_hash(password: str) -> str:
     return bcrypt.hashpw(encoded, bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 
+def password_key(hashed_password: str) -> str:
+    """Ties a token to the password it was issued under, so that a new password ends it."""
+    secret = settings.JWT_SECRET_KEY.get_secret_value().encode()
+    return hmac.new(secret, hashed_password.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def is_current_password_key(payload: dict[str, Any], hashed_password: str) -> bool:
+    """False for a token payload from before the last password change.
+
+    Tokens issued before this claim existed pass; they expire within a day.
+    """
+    key = payload.get("pwd")
+    return key is None or hmac.compare_digest(str(key), password_key(hashed_password))
+
+
 def create_access_token(
     subject: str | Any,
     expires_delta: timedelta | None = None,
     role: str | None = None,
     permissions: list[str] | None = None,
+    hashed_password: str | None = None,
 ) -> str:
     """
     Create a JWT access token.
@@ -62,6 +79,7 @@ def create_access_token(
         expires_delta: Optional custom expiration time
         role: User role to include in token
         permissions: List of permissions to include in token
+        hashed_password: The user's password hash; changing the password then ends the token
 
     Returns:
         Encoded JWT token
@@ -81,6 +99,8 @@ def create_access_token(
         "role": role or "viewer",
         "permissions": permissions or [],
     }
+    if hashed_password is not None:
+        to_encode["pwd"] = password_key(hashed_password)
 
     encoded_jwt: str = jwt.encode(
         to_encode, settings.JWT_SECRET_KEY.get_secret_value(), algorithm=settings.JWT_ALGORITHM
@@ -172,18 +192,6 @@ def generate_email_verification_token() -> str:
 def hash_token(token: str) -> str:
     """SHA-256 hash a token for storage."""
     return hashlib.sha256(token.encode()).hexdigest()
-
-
-def create_opaque_refresh_token() -> tuple[str, str]:
-    """Create an opaque refresh token.
-
-    Returns:
-        Tuple of (raw_token, sha256_hash).
-        The raw_token is sent to the client; the hash is stored in the DB.
-    """
-    raw_token = secrets.token_urlsafe(48)
-    token_hash = hash_token(raw_token)
-    return raw_token, token_hash
 
 
 def validate_password_strength(password: str) -> tuple[bool, list[str]]:

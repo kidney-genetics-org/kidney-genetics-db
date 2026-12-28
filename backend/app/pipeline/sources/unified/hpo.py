@@ -110,7 +110,9 @@ class HPOUnifiedSource(UnifiedDataSource):
         pipeline = HPOPipeline(self.cache_service, self.http_client)
 
         # Process kidney phenotypes and get gene associations
-        gene_evidence_map = await pipeline.process_kidney_phenotypes(None)
+        gene_evidence_map = await pipeline.process_kidney_phenotypes(
+            check_paused=lambda: self._raise_if_paused(tracker)
+        )
 
         return {
             "gene_evidence": gene_evidence_map,

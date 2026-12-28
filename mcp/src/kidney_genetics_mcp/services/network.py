@@ -4,7 +4,7 @@ Backs ``get_interaction_partners``. STRING physical-interaction partners
 for a gene are stored as a single ``string_ppi`` annotation record whose ``data``
 blob carries the per-partner list and degree/percentile summary. This service
 reads that local record (no live external STRING call, no graph build), filters
-by STRING combined score, ranks by score, samples to a bounded set, and tags
+by STRING combined score, ranks by score, returns a window of the ranking, and tags
 each partner with a ``resolve_with`` directive so the model can chase a partner
 back into the gene tools without losing the resolution chain.
 """
@@ -14,12 +14,9 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import get_settings
 from ..contract._generated_paths import ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS
 from .errors import McpToolError
-from .shaping import apply_budget, sample_with_signal
-
-_HARD_CAP = 80_000
+from .shaping import apply_window
 
 #: Default STRING combined-score floor (matches the backend ingestion default).
 _DEFAULT_MIN_STRING_SCORE = 400
@@ -48,6 +45,7 @@ async def get_interaction_partners(
     gene_id: int,
     min_string_score: int = _DEFAULT_MIN_STRING_SCORE,
     limit: int = _DEFAULT_LIMIT,
+    offset: int = 0,
     response_mode: str = "compact",
 ) -> dict[str, Any]:
     """Return ranked STRING-PPI partners for a gene by its numeric id.
@@ -60,6 +58,8 @@ async def get_interaction_partners(
             meet to be included. Defaults to ``400``.
         limit: Maximum number of partners to return after filtering/ranking.
             Defaults to ``25``.
+        offset: Number of ranked partners to skip (the ``next.offset`` of the
+            previous call). Defaults to ``0``.
         response_mode: One of ``minimal``, ``compact``, ``standard``, ``full``;
             controls the char budget used to trim the partner list.
 
@@ -70,9 +70,9 @@ async def get_interaction_partners(
         ``resolve_with``), and ``uri``.
 
     Raises:
-        McpToolError: ``invalid_input`` when *min_string_score* or *limit* is out
-            of range; ``not_found`` (propagated from the client) when the gene id
-            is absent.
+        McpToolError: ``invalid_input`` when *min_string_score*, *limit* or
+            *offset* is out of range; ``not_found`` (propagated from the client)
+            when the gene id is absent.
     """
     if not 0 <= min_string_score <= 1000:
         raise McpToolError(
@@ -85,6 +85,12 @@ async def get_interaction_partners(
             "invalid_input",
             "limit must be a positive integer",
             field="limit",
+        )
+    if offset < 0:
+        raise McpToolError(
+            "invalid_input",
+            "offset must be 0 or greater",
+            field="offset",
         )
 
     payload: dict[str, Any] = await client.get(
@@ -116,13 +122,8 @@ async def get_interaction_partners(
     ]
     filtered.sort(key=lambda i: i["string_score"], reverse=True)
 
-    # sample_with_signal both caps to ``limit`` and emits a truncation signal
-    # when more partners matched than were returned, so the model learns to widen
-    # ``limit`` rather than assuming it saw the complete partner set.
-    sampled, signal = sample_with_signal(filtered, "partners", size=limit)
-
     partners: list[dict[str, Any]] = []
-    for partner in sampled:
+    for partner in filtered[offset : offset + limit]:
         entry = dict(partner)
         symbol = entry.get("partner_symbol")
         if symbol:
@@ -152,13 +153,15 @@ async def get_interaction_partners(
         "partners": partners,
         "uri": f"kidney-genetics://gene/{gene.get('symbol')}",
     }
-    if signal:
-        result["_meta"] = signal
-
-    settings = get_settings()
-    max_chars = min(settings.mode_char_budgets.get(response_mode, 12000), _HARD_CAP)
-    result, dropped = apply_budget(result, max_chars, keep_min=1)
-    if dropped is not None:
-        result["_dropped"] = dropped
-
-    return result
+    return apply_window(
+        result,
+        "partners",
+        total=len(filtered),
+        mode=response_mode,
+        arguments={
+            "gene_id": gene_id,
+            "min_string_score": min_string_score,
+            "limit": limit,
+            "offset": offset,
+        },
+    )

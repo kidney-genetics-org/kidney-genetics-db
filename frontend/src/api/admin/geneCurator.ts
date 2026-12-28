@@ -17,6 +17,16 @@ export interface ImportRow {
   existing_source?: string
   existing_status?: string
   fields?: string[]
+  /** What Gene Curator changed since the earlier import (replaced, metadata_updated) */
+  changed_fields?: string[]
+}
+
+/** A replaced record that lost a human approval */
+export interface SignOffReset extends ImportRow {
+  sign_off: 'human_review' | 'publication'
+  /** User id */
+  signed_off_by: number | null
+  signed_off_at: string | null
 }
 
 export interface ImportReport {
@@ -24,6 +34,10 @@ export interface ImportReport {
   created: ImportRow[]
   already_imported: ImportRow[]
   replaced: ImportRow[]
+  /** Only credit or links changed: the review state is kept */
+  metadata_updated?: ImportRow[]
+  /** Also listed in `replaced` */
+  sign_offs_reset?: SignOffReset[]
   conflicts: ImportRow[]
   rejected: ImportRow[]
   genes_not_in_kgdb: ImportRow[]
@@ -34,7 +48,7 @@ export interface ImportReport {
   no_association_archived: ImportRow[]
 }
 
-/** Upload an export page (or a JSON list of pages); every new curation becomes a draft */
+/** Upload an export page (or a JSON list of pages); new curations are created, changed ones updated */
 export const importGeneCuratorExport = (file: File): Promise<AxiosResponse<ImportReport>> => {
   const formData = new FormData()
   formData.append('file', file)

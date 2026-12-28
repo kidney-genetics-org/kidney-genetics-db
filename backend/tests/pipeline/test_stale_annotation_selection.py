@@ -44,7 +44,7 @@ def _not_due(db_session, *names: str, is_active: bool = True) -> None:
 
 
 async def _stale_hpo_count(pipeline) -> int:
-    status = {s["source"]: s for s in await pipeline.check_source_status()}
+    status = {s["source"]: s for s in pipeline.check_source_status()}
     return status["hpo"]["stale_annotation_count"]
 
 
@@ -88,7 +88,7 @@ async def test_default_run_includes_source_with_stale_annotations_even_when_not_
     _annotated_gene(db_session, STALE_METHOD)
 
     assert await pipeline._get_sources_to_update(None, False) == ["hpo"]
-    status = {s["source"]: s for s in await pipeline.check_source_status()}
+    status = {s["source"]: s for s in pipeline.check_source_status()}
     assert status["hpo"]["stale_annotation_count"] == before + 1
     assert status["hpo"]["update_due"] is True
     assert status["gtex"]["stale_annotation_count"] == 0  # no hook: never stale
@@ -122,7 +122,7 @@ async def test_status_lists_sources_without_a_row_without_creating_it(db_session
     pipeline = AnnotationPipeline(db_session)
     _not_due(db_session, *(s for s in pipeline.sources if s != "mondo"))
 
-    status = {s["source"]: s for s in await pipeline.check_source_status()}
+    status = {s["source"]: s for s in pipeline.check_source_status()}
     assert status["mondo"]["is_active"] is True
     assert status["mondo"]["update_due"] is True
     assert status["mondo"]["annotation_count"] == 0

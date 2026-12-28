@@ -19,10 +19,18 @@
 
         <div v-if="setting" class="space-y-2">
           <Label :for="'setting-' + setting.key">{{ setting.key }}</Label>
-          <Input
+          <Switch
+            v-if="setting.value_type === 'boolean'"
             :id="'setting-' + setting.key"
             v-model="editValue"
-            :type="getInputType(setting.value_type)"
+            class="flex"
+            :disabled="setting.is_readonly"
+          />
+          <Input
+            v-else
+            :id="'setting-' + setting.key"
+            v-model="editValue"
+            :type="setting.value_type === 'number' ? 'number' : 'text'"
             :disabled="setting.is_readonly"
           />
           <p v-if="setting.description" class="text-xs text-muted-foreground">
@@ -77,6 +85,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 
 const props = defineProps({
@@ -91,13 +100,15 @@ const editValue = ref(null)
 const changeReason = ref('')
 const originalValue = ref(null)
 
+// Start afresh whenever the dialog opens; a failed save keeps the input for a second try
 watch(
-  () => props.setting,
-  newSetting => {
-    if (newSetting) {
-      editValue.value = newSetting.value
-      originalValue.value = newSetting.value
-    }
+  () => props.modelValue && props.setting,
+  setting => {
+    if (!setting) return
+    // The value in use can differ from the stored one until an admin changes it here
+    originalValue.value = setting.effective_value ?? setting.value
+    editValue.value = originalValue.value
+    changeReason.value = ''
   },
   { immediate: true }
 )
@@ -106,17 +117,10 @@ const hasChanges = computed(() => {
   return editValue.value !== originalValue.value
 })
 
-const getInputType = valueType => {
-  if (valueType === 'number') return 'number'
-  if (valueType === 'boolean') return 'checkbox'
-  return 'text'
-}
-
 const handleSave = () => {
   emit('save', {
     value: editValue.value,
     reason: changeReason.value
   })
-  changeReason.value = ''
 }
 </script>

@@ -56,6 +56,16 @@ describe('WebSocketService', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    delete window._env_
+  })
+
+  it.each([
+    ['/ws', `ws://${window.location.host}/ws/progress/ws`],
+    ['wss://api.example.org/ws', 'wss://api.example.org/ws/progress/ws']
+  ])('connects to the configured WS_URL %s', (wsUrl, expected) => {
+    window._env_ = { WS_URL: wsUrl }
+    new WebSocketService().connect()
+    expect(createdSockets[0]!.url).toBe(expected)
   })
 
   it('sends the access token as the first message on open', () => {

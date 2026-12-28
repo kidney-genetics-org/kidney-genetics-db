@@ -1,3 +1,4 @@
+/* global AbortController -- browser global; the shared ESLint globals list predates it */
 /**
  * Authentication Store
  * Manages user authentication state and operations
@@ -9,17 +10,43 @@ import { ref, computed, watch } from 'vue'
 import type { User, UserRole } from '@/types/auth'
 import * as authApi from '@/api/auth'
 import { setClientAccessToken } from '@/api/client'
+import { getApiErrorMessage } from '@/utils/apiError'
+import { tokenSubject } from '@/utils/accessToken'
+import { isSessionRejected } from '@/utils/sessionErrors'
 
-/** Extract detail message from API error responses (supports JSON:API wrapper format) */
-type ApiError = { response?: { data?: { detail?: string; error?: { detail?: string } } } }
-function extractErrorDetail(err: unknown, fallback: string): string {
-  const apiErr = err as ApiError
-  return apiErr.response?.data?.error?.detail ?? apiErr.response?.data?.detail ?? fallback
+// Page-load refresh when the API is temporarily unreachable (restart, 429, offline): the first
+// waits hold back the auth guards, the later ones run in the background and then give up.
+const INITIAL_RETRY_DELAYS_MS = [1_000, 3_000]
+const BACKGROUND_RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000]
+
+// Roles that can be assigned expert reviews (backend: REVIEWER_ROLES in app/models/user.py)
+export const REVIEWER_ROLES: readonly UserRole[] = ['reviewer', 'curator', 'admin']
+
+/** Remove a browser storage entry; blocked storage has nothing to remove */
+function forget(storage: 'localStorage' | 'sessionStorage', key: string): void {
+  try {
+    window[storage].removeItem(key)
+  } catch {
+    // Storage unavailable
+  }
+}
+
+/**
+ * Tell the app that the user signed out on purpose. Unsent review drafts are confidential and
+ * go now, in every tab (stores/reviewDrafts.ts); an expired session keeps them.
+ */
+function announceSignOut(): void {
+  forget('sessionStorage', 'kgdb-review-drafts')
+  try {
+    localStorage.setItem('kgdb-signed-out', String(Date.now()))
+  } catch {
+    // Storage unavailable: other tabs keep their drafts until they are closed
+  }
+  window.dispatchEvent(new CustomEvent('auth:signed-out'))
 }
 
 // Module-level references to deduplicate window listeners across Pinia instances / HMR
-let _activeLogoutHandler: (() => void) | null = null
-let _activeRefreshHandler: ((_e: Event) => void) | null = null
+let _windowListeners: AbortController | null = null
 
 export const useAuthStore = defineStore('auth', () => {
   // State - using refs for reactivity
@@ -27,7 +54,6 @@ export const useAuthStore = defineStore('auth', () => {
   // Refresh token is now in HttpOnly cookie — not accessible from JS
   const user = ref<User | null>(null)
   const accessToken = ref<string | null>(null)
-  const refreshToken = ref<string | null>(null)
   const isLoading = ref(false)
   const isInitializing = ref(false)
   const error = ref<string | null>(null)
@@ -54,10 +80,10 @@ export const useAuthStore = defineStore('auth', () => {
   const displayIsReviewer = computed<boolean>(
     () => hasDisplaySession.value && user.value?.role === 'reviewer'
   )
-  const displayCanReview = computed<boolean>(
-    () =>
-      hasDisplaySession.value && (user.value?.role === 'reviewer' || user.value?.role === 'admin')
+  const hasReviewerRole = computed<boolean>(
+    () => !!user.value && REVIEWER_ROLES.includes(user.value.role)
   )
+  const displayCanReview = computed<boolean>(() => hasDisplaySession.value && hasReviewerRole.value)
   const isAdmin = computed<boolean>(() => isAuthenticated.value && user.value?.role === 'admin')
   const isCurator = computed<boolean>(
     () => isAuthenticated.value && (user.value?.role === 'curator' || user.value?.role === 'admin')
@@ -65,31 +91,42 @@ export const useAuthStore = defineStore('auth', () => {
   const isReviewer = computed<boolean>(
     () => isAuthenticated.value && user.value?.role === 'reviewer'
   )
-  const canReview = computed<boolean>(
-    () => isAuthenticated.value && (user.value?.role === 'reviewer' || user.value?.role === 'admin')
-  )
+  const canReview = computed<boolean>(() => isAuthenticated.value && hasReviewerRole.value)
   const userRole = computed<UserRole | 'anonymous'>(() => user.value?.role ?? 'anonymous')
-  const userPermissions = computed<string[]>(() => [])
-
-  // Check if user has specific permission
-  // eslint-disable-next-line no-unused-vars
-  const hasPermission = computed<(permission: string) => boolean>(() => (permission: string) => {
-    return userPermissions.value.includes(permission)
-  })
-
-  // Check if user has any of the required roles
-  // eslint-disable-next-line no-unused-vars
-  const hasRole = computed<(role: UserRole | UserRole[]) => boolean>(
-    () => (role: UserRole | UserRole[]) => {
-      if (!user.value) return false
-      if (Array.isArray(role)) {
-        return role.includes(user.value.role)
-      }
-      return user.value.role === role
-    }
-  )
 
   // Actions
+
+  /**
+   * Start the session of whoever `token` belongs to; nothing of a previous user may remain.
+   * False if the user could not be loaded: a token alone is neither signed in nor signed out.
+   */
+  async function startSession(token: string): Promise<boolean> {
+    user.value = null
+    forget('localStorage', 'user')
+    // Access token in memory only (refresh token is in HttpOnly cookie)
+    accessToken.value = token
+    await fetchCurrentUser()
+    if (user.value) return true
+    // Also a token that a refresh has replaced meanwhile
+    if (accessToken.value && tokenSubject(accessToken.value) === tokenSubject(token)) {
+      accessToken.value = null
+      dropSession()
+    }
+    error.value = 'Your profile could not be loaded. Please sign in again.'
+    return false
+  }
+
+  /**
+   * End the session in this tab only: another tab signed out or signed in someone else, so the
+   * refresh cookie and the stored user are no longer ours to clear.
+   */
+  function leaveSession(): void {
+    user.value = null
+    accessToken.value = null
+    forget('sessionStorage', 'kgdb-reviews-cache')
+    setSessionHtmlClass(false)
+    window.location.href = '/'
+  }
 
   /**
    * Login user with credentials
@@ -103,18 +140,11 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       const response = await authApi.login(username, password)
-
-      // Store access token in memory only (refresh token is in HttpOnly cookie)
-      accessToken.value = response.access_token
-
-      // Fetch user info
-      await fetchCurrentUser()
-
-      return true
+      return await startSession(response.access_token)
     } catch (err: unknown) {
       // No response at all means the request never reached the API
-      error.value = (err as ApiError).response
-        ? extractErrorDetail(err, 'Login failed')
+      error.value = (err as { response?: unknown }).response
+        ? getApiErrorMessage(err, 'Login failed')
         : 'Could not reach the sign-in service. Check your connection and try again.'
       window.logService.error('Login error:', err)
       return false
@@ -128,8 +158,15 @@ export const useAuthStore = defineStore('auth', () => {
   /**
    * Logout current user
    * @param redirectTo - Page to load after local state is cleared
+   * @param expired - The session ended by itself; the user did not ask to sign out
    */
-  async function logout(redirectTo = '/'): Promise<void> {
+  async function logout(redirectTo = '/', expired = false): Promise<void> {
+    if (!expired) {
+      // Also when an expired session is just being ended. The stored user goes first: other
+      // tabs reload on the announcement and must not restore the session from it.
+      forget('localStorage', 'user')
+      announceSignOut()
+    }
     if (_loggingOut) return
     _loggingOut = true
     try {
@@ -144,14 +181,9 @@ export const useAuthStore = defineStore('auth', () => {
       // Clear local state (refresh token cookie is cleared by server)
       user.value = null
       accessToken.value = null
-      refreshToken.value = null
       isInitializing.value = false
-      localStorage.removeItem('user')
-      try {
-        window.sessionStorage.removeItem('kgdb-reviews-cache')
-      } catch {
-        // Ignore storage errors
-      }
+      forget('localStorage', 'user')
+      forget('sessionStorage', 'kgdb-reviews-cache')
       setSessionHtmlClass(false)
       _loggingOut = false
 
@@ -164,9 +196,13 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function fetchCurrentUser(): Promise<void> {
     if (!accessToken.value) return
+    const subject = tokenSubject(accessToken.value)
+    // Another tab or a new sign-in may end this session while the request is in flight
+    const isCurrent = () => !!accessToken.value && tokenSubject(accessToken.value) === subject
 
     try {
       const userData = await authApi.getCurrentUser()
+      if (!isCurrent()) return
       user.value = userData
       localStorage.setItem('user', JSON.stringify(userData))
       setSessionHtmlClass(true)
@@ -174,9 +210,76 @@ export const useAuthStore = defineStore('auth', () => {
       window.logService.error('Failed to fetch user:', err)
       // If fetch fails, token might be invalid
       const apiErr = err as { response?: { status?: number } }
-      if (apiErr.response?.status === 401) {
-        await logout()
+      if (apiErr.response?.status === 401 && isCurrent()) {
+        await logout('/', true)
       }
+    }
+  }
+
+  /** User of the last session in this browser; unreadable data counts as none */
+  function readStoredUser(json?: string): User | null {
+    try {
+      return JSON.parse(json ?? localStorage.getItem('user') ?? 'null') as User | null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Silent refresh: get an access token for the stored user from the HttpOnly cookie.
+   * Only a definite rejection forgets the user; 'unavailable' means try again later.
+   */
+  async function restoreSession(): Promise<'restored' | 'rejected' | 'unavailable'> {
+    const userBefore = readStoredUser()
+    try {
+      const response = await authApi.refreshToken()
+      // The user signed in while this was in flight: their action wins
+      if (accessToken.value) return 'restored'
+      const storedUser = readStoredUser()
+      if (!storedUser) return dropSession() // signed out in another tab
+      // Another tab is signing someone in: cookie and stored user agree on the next try
+      const subject = tokenSubject(response.access_token)
+      if (subject && subject !== storedUser.username) return 'unavailable'
+      user.value = storedUser
+      accessToken.value = response.access_token
+      setSessionHtmlClass(true)
+      // Refresh profile metadata in parallel instead of blocking route data on /auth/me
+      void fetchCurrentUser()
+      return 'restored'
+    } catch (err: unknown) {
+      if (accessToken.value) return 'restored'
+      const storedUser = readStoredUser()
+      const replaced = !!storedUser && storedUser.id !== userBefore?.id
+      return isSessionRejected(err) && !replaced ? dropSession() : 'unavailable'
+    }
+  }
+
+  function dropSession(): 'rejected' {
+    user.value = null
+    forget('localStorage', 'user')
+    forget('sessionStorage', 'kgdb-reviews-cache')
+    setSessionHtmlClass(false)
+    return 'rejected'
+  }
+
+  let _endRetryWait = () => {}
+
+  /** Wait before the next try; a sign-in ends the wait, because nothing is left to restore */
+  function waitForRetry(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms)
+      _endRetryWait = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+  }
+
+  async function restoreSessionInBackground(): Promise<void> {
+    for (const delay of BACKGROUND_RETRY_DELAYS_MS) {
+      await waitForRetry(delay)
+      if (accessToken.value || !localStorage.getItem('user')) return
+      if ((await restoreSession()) !== 'unavailable') return
     }
   }
 
@@ -189,7 +292,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function initialize(): Promise<void> {
     try {
-      const storedUser = localStorage.getItem('user')
+      const storedUser = readStoredUser()
       if (!storedUser) {
         setSessionHtmlClass(false)
         // Never logged in — skip the network request entirely
@@ -197,34 +300,23 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       // Restore cached user as optimistic display state while we verify the session
-      try {
-        user.value = JSON.parse(storedUser) as User
-      } catch {
-        localStorage.removeItem('user')
-        setSessionHtmlClass(false)
-        return
-      }
-
+      user.value = storedUser
       isInitializing.value = true
       setSessionHtmlClass(true)
 
-      // Attempt silent refresh to get a fresh access token from the HttpOnly cookie
-      try {
-        const response = await authApi.refreshToken()
-        accessToken.value = response.access_token
-        // Refresh profile metadata in parallel instead of blocking route data on /auth/me
-        void fetchCurrentUser()
-      } catch {
-        // Cookie expired or was cleared — clean up stale local state
-        accessToken.value = null
+      let outcome = await restoreSession()
+      for (const delay of INITIAL_RETRY_DELAYS_MS) {
+        if (outcome !== 'unavailable') break
+        await waitForRetry(delay)
+        if (accessToken.value) break
+        outcome = await restoreSession()
+      }
+      if (outcome === 'unavailable' && !accessToken.value) {
+        // The cookie may still be valid: keep the stored user for the next try, but show
+        // the signed-out UI meanwhile
         user.value = null
-        localStorage.removeItem('user')
-        try {
-          window.sessionStorage.removeItem('kgdb-reviews-cache')
-        } catch {
-          // Ignore storage errors
-        }
         setSessionHtmlClass(false)
+        void restoreSessionInBackground()
       }
     } finally {
       isInitializing.value = false
@@ -245,7 +337,7 @@ export const useAuthStore = defineStore('auth', () => {
       await authApi.requestPasswordReset(email)
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to send reset email')
+      error.value = getApiErrorMessage(err, 'Failed to send reset email')
       return false
     } finally {
       isLoading.value = false
@@ -265,7 +357,7 @@ export const useAuthStore = defineStore('auth', () => {
       await authApi.resetPassword(token, newPassword)
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to reset password')
+      error.value = getApiErrorMessage(err, 'Failed to reset password')
       return false
     } finally {
       isLoading.value = false
@@ -283,11 +375,12 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       await authApi.changePassword(currentPassword, newPassword)
-      // The server revokes the refresh token on password change: sign in again now
+      // The new password ended this session on the server: no logout request, sign in again now
+      accessToken.value = null
       await logout('/login?reason=password_changed')
       return true
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to change password')
+      error.value = getApiErrorMessage(err, 'Failed to change password')
       return false
     } finally {
       isLoading.value = false
@@ -312,7 +405,7 @@ export const useAuthStore = defineStore('auth', () => {
       const newUser = await authApi.registerUser(userData)
       return newUser
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Failed to register user')
+      error.value = getApiErrorMessage(err, 'Failed to register user')
       throw err
     } finally {
       isLoading.value = false
@@ -367,30 +460,43 @@ export const useAuthStore = defineStore('auth', () => {
     accessToken,
     newToken => {
       setClientAccessToken(newToken)
+      if (newToken) _endRetryWait()
     },
     { flush: 'sync' }
   )
 
   // Listen for token-refresh and logout events from API client (deduplicated per window)
   if (typeof window !== 'undefined') {
-    if (_activeLogoutHandler) {
-      window.removeEventListener('auth:logout', _activeLogoutHandler)
-    }
-    if (_activeRefreshHandler) {
-      window.removeEventListener('auth:token-refreshed', _activeRefreshHandler)
-    }
-    _activeLogoutHandler = () => {
-      accessToken.value = null
-      void logout()
-    }
-    _activeRefreshHandler = (event: Event) => {
-      const token = (event as CustomEvent<string>).detail
-      if (typeof token === 'string') {
-        accessToken.value = token
-      }
-    }
-    window.addEventListener('auth:logout', _activeLogoutHandler)
-    window.addEventListener('auth:token-refreshed', _activeRefreshHandler)
+    _windowListeners?.abort()
+    _windowListeners = new AbortController()
+    const { signal } = _windowListeners
+    window.addEventListener(
+      'auth:logout',
+      () => {
+        accessToken.value = null
+        void logout('/', true)
+      },
+      { signal }
+    )
+    window.addEventListener(
+      'auth:token-refreshed',
+      event => {
+        const token = (event as CustomEvent<string>).detail
+        if (typeof token === 'string') accessToken.value = token
+      },
+      { signal }
+    )
+    window.addEventListener('auth:user-changed', leaveSession, { signal })
+    // Another tab signed out, or signed in a different user
+    window.addEventListener(
+      'storage',
+      ({ key, newValue }) => {
+        if (!user.value || !newValue) return
+        const switched = key === 'user' && readStoredUser(newValue)?.id !== user.value.id
+        if (key === 'kgdb-signed-out' || switched) leaveSession()
+      },
+      { signal }
+    )
   }
 
   async function completeOAuthLogin(code: string): Promise<boolean> {
@@ -398,11 +504,9 @@ export const useAuthStore = defineStore('auth', () => {
     error.value = null
     try {
       const response = await authApi.exchangeOAuthCode(code)
-      accessToken.value = response.access_token
-      await fetchCurrentUser()
-      return true
+      return await startSession(response.access_token)
     } catch (err: unknown) {
-      error.value = extractErrorDetail(err, 'Federated sign-in failed')
+      error.value = getApiErrorMessage(err, 'Federated sign-in failed')
       window.logService.error('OAuth login exchange error:', err)
       return false
     } finally {
@@ -425,7 +529,6 @@ export const useAuthStore = defineStore('auth', () => {
     // State
     user,
     accessToken,
-    refreshToken,
     isLoading,
     isInitializing,
     error,
@@ -440,9 +543,6 @@ export const useAuthStore = defineStore('auth', () => {
     isReviewer,
     canReview,
     userRole,
-    userPermissions,
-    hasPermission,
-    hasRole,
 
     // Actions
     login,

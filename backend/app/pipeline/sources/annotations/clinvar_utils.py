@@ -13,8 +13,21 @@ from typing import Any
 # Pre-compiled regexes
 _PROTEIN_CHANGE_RE = re.compile(r"\((p\..*?)\)")
 _PROTEIN_POSITION_RE = re.compile(r"[A-Za-z]{3}(\d+)")
-_SPLICE_CANONICAL_RE = re.compile(r"c\.\d+[+-][12][^\d]|c\.\d+[+-][12]$")
-_SPLICE_INTRONIC_RE = re.compile(r"c\.\d+[+-]\d+")
+# Stop in the *resulting* protein: after the position, and not itself a position (Ter100Gln)
+_STOP_GAIN_RE = re.compile(r"\d.*(?:Ter|\*)(?!\d)")
+_STOP_LOST_RE = re.compile(r"^p\.\(?(?:[A-Z][a-z]{2}\d+_)?(?:Ter|\*)\d+(?!\d|ins)")
+# Met1 replaced, deleted or unknown; p.Met1ext-5 (N-terminal extension) is not a loss
+_START_LOST_RE = re.compile(r"^p\.\(?Met1(?:\?|_\S*del|del|(?!Met)[A-Z][a-z]{2}(?!ext))")
+# Exact c. positions, e.g. c.-15+1G>A, c.318_320+2del, c.*123del. Uncertain breakpoints
+# (c.(12+1_13-1)_(45+1_46-1)del, c.13-?_45+?del) and g./n./chr names do not match.
+_CDNA_POSITION = r"([*-]?)(\d+)(?:([+-])(\d+))?"
+_CDNA_RE = re.compile(
+    rf"c\.{_CDNA_POSITION}(?:_{_CDNA_POSITION})?"
+    r"(del[ACGT]*ins|del|dup|ins|inv|[ACGT]+>|[ACGT]*=|[ACGT]+\[)"
+)
+# The whole inserted sequence, e.g. ACG or A[3]. Anything longer or vaguer (AluY, CTNNNN,
+# G[NC_...], AAAAA(20)) has no known length.
+_INSERTED_RE = re.compile(r"([ACGT]+)(?:\[(\d+)\])?(?=\s|$|\(p\.)")
 
 # Three-letter amino acid codes (for missense detection)
 _AMINO_ACIDS_3 = {
@@ -97,18 +110,108 @@ def parse_protein_position(protein_change: str) -> int | None:
     return None
 
 
+def _adjacent(first: tuple[str, ...], second: tuple[str, ...]) -> bool:
+    """Whether two exonic (UTR prefix, base) positions are neighbours, so one intron apart."""
+    if "*" in (first[0], second[0]) and first[0] != second[0]:
+        return False  # c.50 and c.*1: the name does not say where the coding sequence ends
+    a, b = (-int(base) if prefix == "-" else int(base) for prefix, base in (first, second))
+    return b - a == 1 or (a, b) == (-1, 1)  # there is no c.0
+
+
+def _splice_site(start: tuple[str, ...], end: tuple[str, ...]) -> str | None:
+    """The canonical splice site (+1/+2 donor, -1/-2 acceptor) a c. range touches, if any.
+
+    Positions are (UTR prefix, base, intron sign, intron offset); sign is "" inside an exon.
+    """
+    start_anchor, sign, offset = start[:2], start[2], start[3]
+    end_anchor, end_sign, end_offset = end[:2], end[2], end[3]
+    if not sign:
+        return "donor" if end_sign else None  # leaves the exon through its donor site
+    if sign == "+" and int(offset) <= 2:
+        return "donor"
+    same_intron = (start_anchor, sign) == (end_anchor, end_sign) or (
+        (sign, end_sign) == ("+", "-") and _adjacent(start_anchor, end_anchor)
+    )
+    if not same_intron or (end_sign == "-" and int(end_offset) <= 2):
+        return "acceptor"
+    return None
+
+
+def _consequence_from_cdna(name: str, has_protein: bool) -> tuple[str, str]:
+    """(effect category, consequence label) from the exact c. notation, else other."""
+    match = _CDNA_RE.search(name)
+    if not match:
+        return "other", "other"
+    groups = [g or "" for g in match.groups()]
+    start = tuple(groups[0:4])
+    end = tuple(groups[4:8]) if groups[5] else start
+    edit = groups[8]
+
+    site = _splice_site(start, end)
+    if site:
+        return "splice_region", f"splice {site} variant"
+    if start[2]:
+        return "intronic", "intron variant"
+
+    if start[0] != end[0]:  # spans the start codon (c.-5_10) or the stop codon (c.1200_*5)
+        if not edit.startswith("del"):
+            return "other", "other"
+        return ("truncating", "start lost") if start[0] == "-" else ("other", "stop lost")
+    if start[0]:
+        prime = "5" if start[0] == "-" else "3"
+        return "other", f"{prime} prime UTR variant"
+
+    # Coding, without a protein change: the length decides the reading frame
+    length = int(end[1]) - int(start[1]) + 1
+    if has_protein or not edit.startswith(("del", "dup", "ins")):
+        return "other", "other"
+    if edit.endswith("ins"):
+        inserted = _INSERTED_RE.match(name, match.end())
+        if not inserted:
+            return "other", "other"
+        inserted_length = len(inserted.group(1)) * int(inserted.group(2) or 1)
+        length = inserted_length - (length if edit.startswith("del") else 0)
+    if length % 3:
+        return "truncating", "frameshift variant"
+    return "inframe", "inframe_indel"
+
+
+def _classify(name: str) -> tuple[str, str]:
+    """(effect category, consequence label) for a ClinVar Name."""
+    protein = parse_protein_change(name)
+    if protein:
+        if "fs" in protein:  # before nonsense: a frameshift names its new stop (fsTer38)
+            return "truncating", "frameshift variant"
+        if "ext" not in protein and _STOP_GAIN_RE.search(protein):
+            return "truncating", "nonsense"
+        if _START_LOST_RE.search(protein):
+            return "truncating", "start lost"
+        if protein.endswith("="):  # includes p.Ter969=, a retained stop
+            return "synonymous", "synonymous variant"
+        if _STOP_LOST_RE.search(protein):
+            return "other", "stop lost"
+        m = _MISSENSE_RE.search(protein)
+        if m and m.group(1) != m.group(3):
+            return "missense", "missense variant"
+        if "del" in protein or "dup" in protein or "ins" in protein:
+            return "inframe", "inframe_indel"
+    return _consequence_from_cdna(name, has_protein=protein not in ("", "p.?"))
+
+
 def infer_effect_category(name: str) -> str:
     """Infer variant effect category from HGVS Name notation.
 
     Rules (in priority order):
-    - p.*Ter* (not ext) → truncating (nonsense)
-    - p.*fs* → truncating (frameshift)
-    - p.Xxx###Yyy (Xxx≠Yyy, Yyy≠Ter) → missense
-    - del/dup/ins without fs → inframe
-    - p.*= → synonymous
-    - c.NNN+1/+2/-1/-2 → splice_region (canonical)
-    - c.NNN+N/-N (N>2) → intronic
-    - anything else → other
+    - p.*fs*, p.Xxx###Ter, start codon lost (p.Met1?, p.Met1Val) -> truncating
+    - p.*= -> synonymous (also p.Ter###=)
+    - stop codon lost (p.Ter###Xxx, extensions) -> other: the scheme has no category for it
+    - p.Xxx###Yyy -> missense
+    - p.*del/dup/ins -> inframe
+    - exact c. range touching +1/+2/-1/-2 -> splice_region; otherwise inside an intron -> intronic
+    - c.-N / c.*N (UTR) -> other: no category of its own; the consequence label names it
+    - coding del/dup/ins without protein change -> inframe or truncating by length
+    - anything else, including genomic and uncertain-breakpoint (whole-exon) deletions, whose
+      effect the name does not state -> other
 
     Args:
         name: Full HGVS notation string.
@@ -116,96 +219,34 @@ def infer_effect_category(name: str) -> str:
     Returns:
         Effect category string.
     """
-    if not name:
-        return "other"
+    return _classify(name or "")[0]
 
-    protein = parse_protein_change(name)
 
-    # Check protein-level changes first
-    if protein:
-        # Frameshift (check before nonsense since fs can include Ter)
-        if "fs" in protein:
-            return "truncating"
-
-        # Nonsense: contains Ter but not ext (readthrough/extension)
-        if "Ter" in protein and "ext" not in protein:
-            # p.Xxx###Ter or p.Ter###Xxx (stop gain)
-            # But not p.Ter###XxxextTer### (extension)
-            return "truncating"
-
-        # Stop notation with *
-        if "*" in protein and "ext" not in protein and "fs" not in protein:
-            return "truncating"
-
-        # Synonymous: p.Xxx###= (silent mutation)
-        if protein.endswith("="):
-            return "synonymous"
-
-        # Missense: p.Xxx###Yyy where both are amino acids and different
-        m = _MISSENSE_RE.search(protein)
-        if m:
-            aa_from, _, aa_to = m.group(1), m.group(2), m.group(3)
-            if aa_from != aa_to and aa_to != "Ter":
-                return "missense"
-
-    # Check for inframe indels (del/dup/ins without fs in protein)
-    if protein and ("del" in protein or "dup" in protein or "ins" in protein):
-        if "fs" not in protein:
-            return "inframe"
-
-    # Splice site detection from cDNA notation
-    if _SPLICE_CANONICAL_RE.search(name):
-        return "splice_region"
-
-    if _SPLICE_INTRONIC_RE.search(name):
-        return "intronic"
-
-    # Check for genomic-level del/dup/ins (no protein change available)
-    if not protein:
-        for pattern in ("del", "dup", "ins"):
-            if pattern in name.lower():
-                return "inframe"
-
-    return "other"
+# Consequence label for a category when the name does not state a more specific one
+_DEFAULT_CONSEQUENCES = {
+    "truncating": "nonsense",
+    "missense": "missense variant",
+    "inframe": "inframe_indel",
+    "synonymous": "synonymous variant",
+    "splice_region": "splice donor variant",
+    "intronic": "intron variant",
+}
 
 
 def infer_molecular_consequences(name: str, effect_category: str) -> list[str]:
     """Map effect_category to Sequence Ontology term labels.
 
     Args:
-        name: HGVS notation (used for splice sub-typing).
+        name: HGVS notation (used for sub-typing within the category).
         effect_category: Result from infer_effect_category().
 
     Returns:
         List of SO term label strings.
     """
-    if effect_category == "truncating":
-        protein = parse_protein_change(name)
-        if protein and "fs" in protein:
-            return ["frameshift variant"]
-        return ["nonsense"]
-
-    if effect_category == "missense":
-        return ["missense variant"]
-
-    if effect_category == "inframe":
-        return ["inframe_indel"]
-
-    if effect_category == "synonymous":
-        return ["synonymous variant"]
-
-    if effect_category == "splice_region":
-        # Distinguish donor vs acceptor
-        if re.search(r"c\.\d+\+[12]([^\d]|$)", name):
-            return ["splice donor variant"]
-        if re.search(r"c\.\d+-[12]([^\d]|$)", name):
-            return ["splice acceptor variant"]
-        return ["splice donor variant"]
-
-    if effect_category == "intronic":
-        return ["intron variant"]
-
-    return ["other"]
+    category, consequence = _classify(name or "")
+    if category == effect_category:
+        return [consequence]
+    return [_DEFAULT_CONSEQUENCES.get(effect_category, "other")]
 
 
 def map_classification(clinical_significance: str) -> str:
@@ -284,14 +325,13 @@ def format_accession(variation_id: str) -> str:
         return f"VCV{variation_id}"
 
 
-def _safe_int(val: str) -> int | None:
-    """Convert string to int, returning None for non-numeric values."""
-    if not val or val == "-" or val == "na":
-        return None
+def _parse_coordinate(val: str) -> int | None:
+    """A 1-based genomic coordinate; ClinVar's -1/0 and text placeholders for "none" give None."""
     try:
-        return int(val)
-    except ValueError:
+        position = int(val)
+    except (TypeError, ValueError):
         return None
+    return position if position > 0 else None
 
 
 class GeneAccumulator:
@@ -664,8 +704,8 @@ def parse_variant_row(row: dict[str, str], confidence_levels: dict[str, int]) ->
                 traits.append({"name": pheno, "omim_id": None, "medgen_id": None})
 
     # Parse genomic coordinates
-    genomic_start = _safe_int(row.get("Start", ""))
-    genomic_end = _safe_int(row.get("Stop", ""))
+    genomic_start = _parse_coordinate(row.get("Start", ""))
+    genomic_end = _parse_coordinate(row.get("Stop", ""))
 
     return {
         "variant_id": variation_id,

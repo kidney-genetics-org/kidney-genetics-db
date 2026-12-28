@@ -102,11 +102,14 @@ async def sitemap(db: Session = Depends(get_db)) -> Response:
             headers={"Cache-Control": _CACHE_CONTROL_HEADER},
         )
 
-    gene_data = await run_in_threadpool(lambda: _query_gene_data(db))
-    xml_bytes = _build_sitemap_xml(gene_data)
+    def _generate() -> tuple[bytes, int]:
+        gene_data = _query_gene_data(db)
+        return _build_sitemap_xml(gene_data), len(gene_data)
+
+    xml_bytes, gene_count = await run_in_threadpool(_generate)
     _sitemap_cache = (xml_bytes, time.time())
 
-    await logger.info("Sitemap generated", gene_count=len(gene_data))
+    await logger.info("Sitemap generated", gene_count=gene_count)
 
     return Response(
         content=xml_bytes,

@@ -10,6 +10,8 @@ import axios from 'axios'
 
 import type { AxiosInstance, InternalAxiosRequestConfig, AxiosError } from 'axios'
 import { config } from '@/config'
+import { tokenSubject } from '@/utils/accessToken'
+import { isSessionRejected } from '@/utils/sessionErrors'
 
 /** Extended request config with retry flag */
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
@@ -42,6 +44,9 @@ export function getClientAccessToken(): string | null {
 
 function refreshAccessTokenOnce(): Promise<string> {
   if (!_refreshPromise) {
+    const subject = tokenSubject(_accessToken)
+    // The session may end while the refresh is in flight (signed out here or in another tab)
+    const isCurrent = () => !!_accessToken && tokenSubject(_accessToken) === subject
     _refreshPromise = axios
       .post<TokenRefreshResponse>(
         `${API_BASE_URL}/api/auth/refresh`,
@@ -53,6 +58,13 @@ function refreshAccessTokenOnce(): Promise<string> {
       )
       .then(response => {
         const { access_token } = response.data
+        if (!isCurrent()) throw new Error('The session ended')
+        if (tokenSubject(access_token) !== subject) {
+          // Another user signed in in this browser and the cookie is theirs now
+          _accessToken = null
+          window.dispatchEvent(new CustomEvent('auth:user-changed'))
+          throw new Error('Another user signed in in this browser')
+        }
         _accessToken = access_token
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('auth:token-refreshed', { detail: access_token }))
@@ -60,11 +72,14 @@ function refreshAccessTokenOnce(): Promise<string> {
         return access_token
       })
       .catch(err => {
-        // Refresh failed — clear token and dispatch logout ONCE for all waiters
-        _accessToken = null
-        localStorage.removeItem('user')
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('auth:logout'))
+        // Session over: clear the token and dispatch logout ONCE for all waiters.
+        // Anything else is temporary: keep the session, the next 401 refreshes again.
+        if (isSessionRejected(err) && isCurrent()) {
+          _accessToken = null
+          localStorage.removeItem('user')
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('auth:logout'))
+          }
         }
         throw err
       })
@@ -110,7 +125,8 @@ apiClient.interceptors.response.use(
       error.response?.status === 401 &&
       originalRequest &&
       !originalRequest._retry &&
-      hadAuthHeader
+      hadAuthHeader &&
+      _accessToken
     ) {
       originalRequest._retry = true
 
@@ -121,8 +137,10 @@ apiClient.interceptors.response.use(
         // Retry original request with new token
         originalRequest.headers.Authorization = `Bearer ${access_token}`
         return apiClient(originalRequest)
-      } catch {
-        // Logout already dispatched once inside refreshAccessTokenOnce
+      } catch (refreshError) {
+        // Report the temporary failure, not the 401: callers treat a 401 as "signed out".
+        // For a rejected session, logout was already dispatched inside refreshAccessTokenOnce.
+        if (!isSessionRejected(refreshError)) return Promise.reject(refreshError)
       }
     }
 

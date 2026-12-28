@@ -18,6 +18,15 @@ export interface CacheNamespaceDetail {
   expired_entries?: number
 }
 
+/** Response of the clear endpoints */
+export interface CacheClearResult {
+  success: boolean
+  entries_cleared: number
+  namespace: string | null
+  /** What was cleared, e.g. "Cleared all namespaces: 12 database and 3 memory entries" */
+  message: string
+}
+
 /** Response from getCacheNamespaces (processed, not raw AxiosResponse) */
 export interface CacheNamespacesResult {
   data: CacheNamespaceDetail[]
@@ -58,20 +67,7 @@ export const getCacheNamespaces = async (): Promise<CacheNamespacesResult> => {
   const namespaceDetails = await Promise.all(
     namespaces.map(async (namespace: string): Promise<CacheNamespaceDetail> => {
       try {
-        const statsResponse = await apiClient.get<NamespaceStatsData>(
-          `/api/admin/cache/stats/${namespace}`
-        )
-        const stats = statsResponse.data
-        return {
-          namespace,
-          entry_count: stats.total_entries || 0,
-          size_bytes: stats.total_size_bytes || 0,
-          size_mb: (stats.total_size_bytes || 0) / (1024 * 1024),
-          oldest_entry: stats.oldest_entry,
-          newest_entry: stats.newest_entry,
-          active_entries: stats.active_entries || 0,
-          expired_entries: stats.expired_entries || 0
-        }
+        return (await getNamespaceDetails(namespace)).data
       } catch {
         // If individual namespace fails, return basic info
         return {
@@ -90,28 +86,39 @@ export const getCacheNamespaces = async (): Promise<CacheNamespacesResult> => {
 }
 
 /**
- * Get namespace details
+ * Get namespace details (processed like the items of getCacheNamespaces)
  */
-export const getNamespaceDetails = (namespace: string): Promise<AxiosResponse<unknown>> =>
-  apiClient.get(`/api/admin/cache/stats/${namespace}`)
+export const getNamespaceDetails = async (
+  namespace: string
+): Promise<{ data: CacheNamespaceDetail }> => {
+  const { data: stats } = await apiClient.get<NamespaceStatsData>(
+    `/api/admin/cache/stats/${encodeURIComponent(namespace)}`
+  )
+  return {
+    data: {
+      namespace,
+      entry_count: stats.total_entries || 0,
+      size_bytes: stats.total_size_bytes || 0,
+      size_mb: (stats.total_size_bytes || 0) / (1024 * 1024),
+      oldest_entry: stats.oldest_entry,
+      newest_entry: stats.newest_entry,
+      active_entries: stats.active_entries || 0,
+      expired_entries: stats.expired_entries || 0
+    }
+  }
+}
 
 /**
- * Clear all cache
+ * Clear every namespace, in memory and in the database
  */
-export const clearAllCache = (): Promise<AxiosResponse<unknown>> =>
+export const clearAllCache = (): Promise<AxiosResponse<CacheClearResult>> =>
   apiClient.delete('/api/admin/cache')
 
 /**
  * Clear specific namespace
  */
-export const clearNamespace = (namespace: string): Promise<AxiosResponse<unknown>> =>
-  apiClient.delete(`/api/admin/cache/${namespace}`)
-
-/**
- * Warm cache
- */
-export const warmCache = (params: Record<string, unknown> = {}): Promise<AxiosResponse<unknown>> =>
-  apiClient.post('/api/admin/cache/warm', params)
+export const clearNamespace = (namespace: string): Promise<AxiosResponse<CacheClearResult>> =>
+  apiClient.delete(`/api/admin/cache/${encodeURIComponent(namespace)}`)
 
 /**
  * Get cache health
@@ -125,6 +132,5 @@ export default {
   getNamespaceDetails,
   clearAllCache,
   clearNamespace,
-  warmCache,
   getCacheHealth
 }

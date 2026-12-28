@@ -8,6 +8,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { h } from 'vue'
+import type { SetupContext } from 'vue'
 import AdminGeneStaging from '@/views/admin/AdminGeneStaging.vue'
 import { Select } from '@/components/ui/select'
 
@@ -49,9 +50,25 @@ afterEach(() => {
 const buttonByText = (text: string) =>
   [...document.querySelectorAll('button')].find(b => b.textContent?.includes(text))!
 
+// Three tooltips per row are most of the cost of a 25-row page and no test here looks at one:
+// keep their triggers (the buttons and links), drop the popper machinery around them
+const Trigger = {
+  inheritAttrs: false,
+  setup:
+    (_: unknown, { slots }: SetupContext) =>
+    () =>
+      slots.default?.()
+}
+const stubs = {
+  AdminHeader: true,
+  Tooltip: Trigger,
+  TooltipTrigger: Trigger,
+  TooltipContent: { render: () => null }
+}
+
 async function mountView() {
   wrapper = mount(() => h(TooltipProvider, () => h(AdminGeneStaging)), {
-    global: { stubs: { AdminHeader: true } },
+    global: { stubs },
     attachTo: document.body
   })
   await flushPromises()
@@ -79,6 +96,28 @@ describe('AdminGeneStaging review dialogs', () => {
       notes: null
     })
   })
+
+  it('keeps the reason for a rejection that the server did not take', async () => {
+    vi.mocked(stagingApi.rejectStaging).mockRejectedValueOnce(new Error('offline'))
+    await mountView()
+    ;(document.querySelector('button[aria-label="Reject PKD1"]') as HTMLElement).click()
+    await flushPromises()
+    const notes = document.querySelector('[role="alertdialog"] textarea') as HTMLElement & {
+      value: string
+    }
+    notes.value = 'Not a gene'
+    notes.dispatchEvent(new Event('input'))
+    await flushPromises()
+    buttonByText('Reject as Invalid').click()
+    await flushPromises()
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(notes.value).toBe('Not a gene')
+    buttonByText('Reject as Invalid').click()
+    await flushPromises()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(stagingApi.rejectStaging).toHaveBeenLastCalledWith(7, { notes: 'Not a gene' })
+  })
+
   it('offers no row selection or bulk actions the API cannot perform (#318)', async () => {
     await mountView()
     expect(document.querySelectorAll('table [role="checkbox"]')).toHaveLength(0)
@@ -135,7 +174,7 @@ describe('AdminGeneStaging server paging (#422)', () => {
 
   it('sends the expert and search filters to the server from the first page', async () => {
     for (let i = 0; i < 4; i++) {
-      vi.mocked(stagingApi.getPendingStaging).mockResolvedValueOnce(page(0, 25, 402) as never)
+      vi.mocked(stagingApi.getPendingStaging).mockResolvedValueOnce(page(0, 1, 402) as never)
     }
     await mountView()
     await nextPage()
@@ -149,9 +188,15 @@ describe('AdminGeneStaging server paging (#422)', () => {
       value: string
     }
     search.value = ' gene29 '
-    search.dispatchEvent(new Event('input'))
-    await new Promise(resolve => setTimeout(resolve, 350)) // search is debounced
-    await flushPromises()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) // search is debounced
+    try {
+      search.dispatchEvent(new Event('input'))
+      await flushPromises()
+      vi.advanceTimersByTime(350)
+      await flushPromises()
+    } finally {
+      vi.useRealTimers()
+    }
     expect(lastCall()).toEqual({
       limit: 25,
       offset: 0,

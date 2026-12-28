@@ -71,10 +71,6 @@ async def test_string_ppi_results_match_golden():
     with (
         patch("pandas.read_csv", side_effect=lambda *a, **k: next(source._reads)),
         patch.object(Path, "exists", return_value=True),
-        patch(
-            "app.core.percentile_service.PercentileService.get_cached_percentiles_only",
-            AsyncMock(return_value={0: 0.9, 1: 0.5, 2: 0.1}),
-        ),
     ):
         results = await source.fetch_batch(genes)
 

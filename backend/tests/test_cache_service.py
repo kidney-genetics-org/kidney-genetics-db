@@ -14,12 +14,7 @@ from sqlalchemy import text
 
 from app.core.cache_service import (
     CacheService,
-    get_annotation,
     get_cache_service,
-    get_summary,
-    invalidate_gene,
-    set_annotation,
-    set_summary,
 )
 
 
@@ -259,56 +254,6 @@ class TestCacheStatistics:
         assert "hits" in stats
         assert "memory_entries" in stats
         assert "db_entries" in stats
-
-
-class TestAnnotationCompatibility:
-    """Test annotation-specific compatibility methods (module-level functions)."""
-
-    @pytest.mark.asyncio
-    async def test_get_annotation(self, cache_service, db_session):
-        """Test get_annotation compatibility method."""
-        # Set an annotation using the module-level function
-        await set_annotation(1, {"gene": "data"}, "hgnc", ttl=3600, db_session=db_session)
-
-        # Get using compatibility method
-        result = await get_annotation(1, "hgnc", db_session=db_session)
-        assert result == {"gene": "data"}
-
-    @pytest.mark.asyncio
-    async def test_set_annotation(self, cache_service, db_session):
-        """Test set_annotation compatibility method."""
-        # Set using compatibility method
-        success = await set_annotation(1, {"gene": "data"}, "hgnc", ttl=3600, db_session=db_session)
-        assert success is True
-
-        # Verify it's cached using get_annotation
-        result = await get_annotation(1, "hgnc", db_session=db_session)
-        assert result == {"gene": "data"}
-
-    @pytest.mark.asyncio
-    async def test_invalidate_gene(self, cache_service, db_session):
-        """Test invalidating all cache for a gene."""
-        # Set data for a gene using the set method
-        await cache_service.set("1:all", {"all": "data"}, "annotations")
-        await cache_service.set("1:hgnc", {"hgnc": "data"}, "hgnc")
-        await cache_service.set("summary:1", {"summary": "data"}, "annotations")
-
-        # Invalidate gene using the module-level function
-        count = await invalidate_gene(1, db_session=db_session)
-        # Note: invalidate_gene uses pattern matching which may not match
-        # the exact keys we set above, so count might be 0 or more
-        assert count >= 0
-
-    @pytest.mark.asyncio
-    async def test_get_set_summary(self, cache_service, db_session):
-        """Test summary cache methods."""
-        # Set summary using the module-level function
-        success = await set_summary(1, {"summary": "data"}, ttl=7200, db_session=db_session)
-        assert success is True
-
-        # Get summary using the module-level function
-        result = await get_summary(1, db_session=db_session)
-        assert result == {"summary": "data"}
 
 
 class TestConcurrency:

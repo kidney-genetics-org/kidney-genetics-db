@@ -1,4 +1,9 @@
 # Supporting services for hybrid development
+
+# Own project name: volumes, networks and containers must never be shared with
+# docker-compose.prod.yml, whose project name is the checkout directory (docs/development.md).
+name: kidney-genetics-db-dev
+
 services:
   postgres:
     build: ./postgres

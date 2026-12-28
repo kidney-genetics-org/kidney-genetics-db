@@ -76,7 +76,7 @@ EVIDENCE_SOURCE_VALUES: tuple[str, ...] = (
     "Literature",
 )
 
-# 10 descriptive annotation sources (get_gene_annotations)
+# 11 descriptive annotation sources (get_gene_annotations)
 AnnotationSource = Literal[
     "hgnc",
     "gnomad",

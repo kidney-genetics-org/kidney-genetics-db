@@ -83,4 +83,22 @@ describe('UpSetChart selection (#315)', () => {
       'each gene is counted once, under exactly the selected sources it is found in'
     )
   })
+
+  it('clears the selection on a second click and when the data is reloaded', async () => {
+    const wrapper = mount(UpSetChart)
+    await flushPromises()
+    const [first] = rendered.combinations as unknown[]
+    rendered.onClick?.(first)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Selected Intersection')
+    rendered.onClick?.(first)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Selected Intersection')
+
+    rendered.onClick?.(first)
+    await flushPromises()
+    await wrapper.setProps({ selectedTiers: ['comprehensive_support'] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Selected Intersection')
+  })
 })

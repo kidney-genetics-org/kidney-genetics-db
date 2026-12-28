@@ -103,6 +103,33 @@
       <RouterLink to="/about#curation" :class="LINK">How expert classifications work</RouterLink>
     </p>
 
+    <section
+      v-for="item in withdrawn"
+      :key="item.id"
+      ref="withdrawnRef"
+      tabindex="-1"
+      :aria-label="`${item.disease_name} was withdrawn`"
+      data-testid="withdrawn-notice"
+      class="mb-4 space-y-2 rounded-md border border-warning/40 bg-warning-subtle px-3 py-2 text-sm text-warning outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <p>
+        {{ item.disease_name }} ({{ item.disease_id }}) was withdrawn and can no longer be reviewed.
+        <template v-if="unsentTexts(item.id).length">
+          Your unsent text is below. Copy what you want to keep.
+        </template>
+      </p>
+      <p
+        v-for="(text, index) in unsentTexts(item.id)"
+        :key="index"
+        class="whitespace-pre-line text-foreground [overflow-wrap:anywhere]"
+      >
+        {{ text }}
+      </p>
+      <Button type="button" variant="outline" size="sm" @click="dismissWithdrawn(item.id)">
+        {{ unsentTexts(item.id).length ? 'Discard text' : 'Dismiss' }}
+      </Button>
+    </section>
+
     <DataState
       :loading="pageLoading"
       :error="error"
@@ -226,6 +253,7 @@
               :association-id="activeAssociation.id"
               :association-label="commentsAssociationLabel"
               :selected-anchor="selectedAnchor"
+              :reload-key="commentsReloadKey"
               @clear-anchor="selectedAnchor = null"
             />
           </div>
@@ -242,7 +270,7 @@
           :next-gene-symbol="reviewContext?.next_gene_symbol ?? null"
           @select-association="selectAssociation"
           @submitted="onReviewSubmitted"
-          @reload="load"
+          @reload="reloadRecord"
         />
       </div>
       <div v-else class="space-y-6">
@@ -263,6 +291,7 @@
             :association-id="activeAssociation.id"
             :association-label="commentsAssociationLabel"
             :selected-anchor="selectedAnchor"
+            :reload-key="commentsReloadKey"
             @clear-anchor="selectedAnchor = null"
           />
         </div>
@@ -293,6 +322,7 @@ import {
 } from '@/api/curation'
 import { geneApi } from '@/api/genes'
 import { reviewsApi, type GeneReviewContext, type SubmittedReviewResponse } from '@/api/reviews'
+import type { Gene } from '@/types/gene'
 import ReportCurationDialog from '@/components/curation/ReportCurationDialog.vue'
 import ReviewCommentsCard from '@/components/curation/ReviewCommentsCard.vue'
 import ReviewPanel from '@/components/curation/ReviewPanel.vue'
@@ -317,6 +347,7 @@ import {
 import { associationsCsv, today, useShareExport } from '@/composables/useShareExport'
 import { useSeoMeta } from '@/composables/useSeoMeta'
 import { useAuthStore } from '@/stores/auth'
+import { useReviewDraftsStore } from '@/stores/reviewDrafts'
 import { useReviewsStore } from '@/stores/reviews'
 import { getPublicBreadcrumbsWithParents } from '@/utils/publicBreadcrumbs'
 
@@ -324,6 +355,7 @@ const props = defineProps<{ symbol: string }>()
 
 const authStore = useAuthStore()
 const reviewsStore = useReviewsStore()
+const draftsStore = useReviewDraftsStore()
 const { copied, copy, download, printPdf } = useShareExport()
 const shareUrl = computed(() => `${window.location.origin}/curation/associations/${props.symbol}`)
 const exportAs = (kind: 'json' | 'csv') => {
@@ -337,19 +369,22 @@ const LINK = 'text-primary underline-offset-4 hover:underline'
 const records = ref<Association[]>([])
 const noAssociation = ref<NoAssociationAssessment | null>(null)
 // For the score line only; a failed gene lookup just hides it
-const gene = ref<{ evidence_score?: number | null; evidence_tier?: string | null } | null>(null)
+type GeneScore = { evidence_score?: number | null; evidence_tier?: string | null }
+const gene = ref<GeneScore | null>(null)
 const reviewContext = ref<GeneReviewContext | null>(null)
 const selectedAssociationId = ref<number | null>(null)
 const selectedAnchor = ref<string | null>(null)
+const commentsReloadKey = ref(0)
 const commentsCardRef = ref<{
   scrollIntoView?: (_opts?: { behavior?: 'smooth' | 'auto'; block?: 'nearest' }) => void
 } | null>(null)
 const loading = ref(true)
+/** The gene whose records are shown; a later load of the same gene refreshes them in place */
+const loadedSymbol = ref<string | null>(null)
 const error = ref<Error | null>(null)
 
-const canComment = computed(() =>
-  ['reviewer', 'curator', 'admin'].includes(authStore.user?.role ?? '')
-)
+// Not the stored role alone: without a session the comments cannot load
+const canComment = computed(() => authStore.canReview)
 
 const typeOf = (r: Association) => r.relationship_type ?? 'mendelian'
 
@@ -453,7 +488,9 @@ const pageDescription = computed(() => {
       ? 'completed'
       : state === 'declined'
         ? 'returned to pool'
-        : `${pendingCount.value} ${pendingCount.value === 1 ? 'association' : 'associations'} to review`
+        : state === 'withdrawn'
+          ? 'no longer assigned to you'
+          : `${pendingCount.value} ${pendingCount.value === 1 ? 'association' : 'associations'} to review`
   return pos != null && total != null
     ? `Gene ${pos} of ${total} in your batch · ${statusText}`
     : statusText
@@ -489,34 +526,83 @@ const DECISION_TOASTS: Record<SubmittedReviewResponse['decision'], string> = {
   outside_expertise: 'Marked as outside your expertise.'
 }
 
+/** Associations a refresh no longer returned, while the reviewer was working on them */
+const withdrawn = ref<Association[]>([])
+const withdrawnRef = ref<Array<{ focus: () => void }>>([])
+let reloadingId: number | null = null
+
+/** Review comment and discussion note that were not sent */
+const unsentTexts = (id: number): string[] =>
+  [draftsStore.reviewDraft(id)?.comment, draftsStore.commentDraft(`association:${id}`).body].filter(
+    (text): text is string => Boolean(text?.trim())
+  )
+function dismissWithdrawn(id: number): void {
+  draftsStore.saveReviewDraft(id, null)
+  draftsStore.saveCommentDraft(`association:${id}`, null)
+  withdrawn.value = withdrawn.value.filter(r => r.id !== id)
+}
+function noteWithdrawn(before: Association[], after: Association[]): void {
+  const gone = before.filter(r => r.id === reloadingId || unsentTexts(r.id).length > 0)
+  withdrawn.value = [...withdrawn.value, ...gone].filter(r => !after.some(a => a.id === r.id))
+  // The Reload button went with the record
+  if (withdrawn.value.some(r => r.id === reloadingId))
+    void nextTick(() => withdrawnRef.value.at(-1)?.focus())
+}
+
+// Only the latest request may write: a slow answer for the previous gene is dropped
+let publicSeq = 0
+/** Skeleton on the first load of a gene; a refresh keeps the page, and any input, in place */
 const loadPublic = async () => {
-  loading.value = true
-  error.value = null
+  const symbol = props.symbol
+  const seq = ++publicSeq
+  const refreshing = loadedSymbol.value === symbol
+  if (!refreshing) {
+    loading.value = true
+    error.value = null
+  }
   try {
     const [list, g] = await Promise.all([
-      curationApi.listPublished({ gene_symbol: props.symbol }),
-      geneApi.getGene(props.symbol).catch(() => null)
+      curationApi.listPublished({ gene_symbol: symbol }),
+      // The gene endpoint also returns the score and tier, which Gene does not declare
+      (geneApi.getGene(symbol) as Promise<Gene & GeneScore>).catch(() => null)
     ])
+    if (seq !== publicSeq) return
+    if (refreshing) noteWithdrawn(records.value, list.data)
     records.value = list.data
     noAssociation.value = list.no_association ?? null
-    gene.value = g
+    if (g || !refreshing) gene.value = g
+    loadedSymbol.value = symbol
   } catch (e) {
-    error.value = e instanceof Error ? e : new Error(String(e))
+    if (seq !== publicSeq) return
+    if (refreshing) toast.error('Could not refresh the record. Please try again.')
+    else error.value = e instanceof Error ? e : new Error(String(e))
   } finally {
-    loading.value = false
+    if (seq === publicSeq) loading.value = false
   }
 }
 
+let contextSeq = 0
 const loadReviewContext = async () => {
+  const seq = ++contextSeq
   if (!authStore.canReview) {
     reviewContext.value = null
+    reviewContextLoading.value = false
     return
   }
   reviewContextLoading.value = true
   try {
-    reviewContext.value = await reviewsApi.getGeneContext(props.symbol).catch(() => null)
+    const context = await reviewsApi.getGeneContext(props.symbol)
+    if (seq !== contextSeq) return
+    const held = reviewContext.value
+    // The gene was taken back while the reviewer had it open: say so, and keep unsent text in view
+    reviewContext.value =
+      held?.assignment_id != null && context.assignment_id == null
+        ? { ...held, assigned: false, assignment_state: 'withdrawn' }
+        : context
+  } catch {
+    // First load: the public view. Refresh: keep the context, or the review panel would close
   } finally {
-    reviewContextLoading.value = false
+    if (seq === contextSeq) reviewContextLoading.value = false
   }
 }
 
@@ -524,8 +610,31 @@ const load = async () => {
   await Promise.all([loadPublic(), loadReviewContext()])
 }
 
+/** After a 409: stay on this association even if the change took it off the open ones */
+const reloadRecord = async () => {
+  commentsReloadKey.value++
+  reloadingId = selectedAssociationId.value = activeAssociation.value?.id ?? null
+  await load()
+  reloadingId = null
+}
+
 const onReviewSubmitted = async (res: SubmittedReviewResponse) => {
   toast.success(DECISION_TOASTS[res.decision] ?? 'Review submitted.')
+  // Show the decision at once; the refresh below brings the rest (e.g. the public credit)
+  const { association_updated_at: updated_at, review_state, human_reviewed_at } = res
+  records.value = records.value.map(r =>
+    r.id === res.association_id ? { ...r, updated_at, review_state, human_reviewed_at } : r
+  )
+  if (reviewContext.value) {
+    reviewContext.value = {
+      ...reviewContext.value,
+      assignment_state: res.assignment_state,
+      reviews_by_association: {
+        ...reviewContext.value.reviews_by_association,
+        [res.association_id]: res
+      }
+    }
+  }
   await Promise.all([load(), reviewsStore.refreshOpenCount()])
 }
 
@@ -533,15 +642,21 @@ watch(
   () => props.symbol,
   (symbol, prev) => {
     if (prev && symbol !== prev) {
+      // Never show the previous gene's data under the new symbol
       selectedAssociationId.value = null
       selectedAnchor.value = null
       reviewContext.value = null
+      loadedSymbol.value = null
+      records.value = []
+      withdrawn.value = []
+      noAssociation.value = null
+      gene.value = null
     }
     if (authStore.user?.id && authStore.displayCanReview) {
       reviewsStore.hydrateFromCache(authStore.user.id)
     }
     void loadPublic()
-    if (authStore.canReview) void loadReviewContext()
+    void loadReviewContext()
   },
   { immediate: true }
 )
@@ -549,11 +664,7 @@ watch(
 watch(
   () => authStore.canReview,
   canRev => {
-    if (canRev) {
-      void loadReviewContext()
-    } else if (!authStore.isInitializing) {
-      reviewContext.value = null
-    }
+    if (canRev || !authStore.isInitializing) void loadReviewContext()
   }
 )
 </script>

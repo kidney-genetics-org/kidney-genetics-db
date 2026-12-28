@@ -485,26 +485,28 @@ describe('AppHeader reviewer badge', () => {
     expect(curatedLink.attributes('aria-current')).toBe('page')
   })
 
-  it('renders My reviews with open count for role === admin when openCount > 0 and hides when 0', async () => {
-    const { wrapper: withTasks } = await mountView(AppHeader, {
-      path: '/curation/associations',
-      user: makeUser('admin')
-    })
-    const reviewsLink = withTasks.find('a[href="/reviews"]')
-    expect(reviewsLink.exists()).toBe(true)
-    expect(reviewsLink.text()).toContain('My reviews')
-    expect(reviewsLink.text()).toContain('7')
+  it.each(['admin', 'curator'] as const)(
+    'renders My reviews with open count for role === %s when openCount > 0 and hides when 0',
+    async role => {
+      const { wrapper: withTasks } = await mountView(AppHeader, {
+        path: '/curation/associations',
+        user: makeUser(role)
+      })
+      const reviewsLink = withTasks.find('a[href="/reviews"]')
+      expect(reviewsLink.exists()).toBe(true)
+      expect(reviewsLink.text()).toContain('My reviews')
+      expect(reviewsLink.text()).toContain('7')
 
-    mockedReviewsApi.getOpenCount.mockResolvedValueOnce(0)
-    const { wrapper: emptyAdmin } = await mountView(AppHeader, {
-      path: '/',
-      user: makeUser('admin')
-    })
-    expect(emptyAdmin.find('a[href="/reviews"]').exists()).toBe(false)
-  })
+      mockedReviewsApi.getOpenCount.mockResolvedValueOnce(0)
+      const { wrapper: noTasks } = await mountView(AppHeader, {
+        path: '/',
+        user: makeUser(role)
+      })
+      expect(noTasks.find('a[href="/reviews"]').exists()).toBe(false)
+    }
+  )
 
   it.each<[string, User | null]>([
-    ['curator', makeUser('curator')],
     ['viewer', makeUser('viewer')],
     ['anonymous', null]
   ])('hides My reviews for %s', async (_label, user) => {

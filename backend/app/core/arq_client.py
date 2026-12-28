@@ -1,25 +1,36 @@
 """
-ARQ client for enqueueing background pipeline jobs.
+ARQ client for enqueueing background pipeline jobs and following them from the web process.
 
 This module provides functions to enqueue pipeline tasks to the ARQ worker,
 allowing long-running pipelines to run independently of the web server.
 """
 
 import asyncio
-from typing import Any
+from typing import NamedTuple
 
 from arq import ArqRedis, create_pool
 from arq.connections import RedisSettings
-from arq.jobs import Job
+from arq.constants import health_check_key_suffix
+from arq.jobs import Job, JobResult, JobStatus
+from redis.exceptions import RedisError
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.task_decorator import is_paused
 
 logger = get_logger(__name__)
 
 # Global pool instance (lazy initialized)
 _arq_pool: ArqRedis | None = None
 _arq_pool_lock = asyncio.Lock()
+
+
+class JobOutcome(NamedTuple):
+    """How a finished job ended."""
+
+    success: bool
+    error: str | None = None
+    paused: bool = False
 
 
 async def get_arq_pool() -> ArqRedis:
@@ -32,8 +43,15 @@ async def get_arq_pool() -> ArqRedis:
     if _arq_pool is None:
         async with _arq_pool_lock:
             if _arq_pool is None:
-                logger.sync_info("Creating ARQ Redis connection pool", redis_url=settings.REDIS_URL)
-                _arq_pool = await create_pool(RedisSettings.from_dsn(settings.REDIS_URL))
+                redis = RedisSettings.from_dsn(settings.REDIS_URL)
+                # Never log REDIS_URL itself: it can carry the password
+                logger.sync_info(
+                    "Creating ARQ Redis connection pool",
+                    host=redis.host,
+                    port=redis.port,
+                    database=redis.database,
+                )
+                _arq_pool = await create_pool(redis)
     return _arq_pool
 
 
@@ -41,8 +59,8 @@ async def close_arq_pool() -> None:
     """Close the ARQ connection pool."""
     global _arq_pool
     if _arq_pool is not None:
-        await _arq_pool.close()
-        _arq_pool = None
+        pool, _arq_pool = _arq_pool, None
+        await pool.aclose()
         logger.sync_info("ARQ Redis connection pool closed")
 
 
@@ -55,7 +73,7 @@ async def enqueue_pipeline_job(
     Enqueue a pipeline job to run in the ARQ worker.
 
     Args:
-        source_name: Name of the data source (e.g., "PubTator", "PanelApp")
+        source_name: Name of the data source (e.g., "PubTator") or "annotation_pipeline"
         mode: Update mode - "smart" (incremental) or "full" (complete refresh)
         resume: Whether to resume from previous checkpoint
 
@@ -65,7 +83,10 @@ async def enqueue_pipeline_job(
     pool = await get_arq_pool()
 
     job = await pool.enqueue_job(
-        "run_pipeline_task",
+        # Same task, longer timeout
+        "run_annotation_pipeline_task"
+        if source_name == "annotation_pipeline"
+        else "run_pipeline_task",
         source_name=source_name,
         mode=mode,
         resume=resume,
@@ -75,146 +96,87 @@ async def enqueue_pipeline_job(
     if job is None:
         raise RuntimeError(f"Failed to enqueue job for {source_name}")
 
-    job_id: str = str(job.job_id)
-
     logger.sync_info(
         "Enqueued pipeline job",
         source_name=source_name,
         mode=mode,
         resume=resume,
-        job_id=job_id,
+        job_id=job.job_id,
     )
 
-    return job_id
+    return str(job.job_id)
 
 
-async def enqueue_annotation_pipeline_job(
-    sources: list[str] | None = None,
-    mode: str = "smart",
-    resume: bool = False,
-) -> str:
+async def get_active_jobs(pool: ArqRedis | None = None) -> dict[str, str]:
     """
-    Enqueue the full annotation pipeline job.
-
-    Args:
-        sources: Optional list of specific sources to run
-        mode: Update mode - "smart" (incremental) or "full" (complete refresh)
-        resume: Whether to resume from previous checkpoint
+    Get the queued, deferred and running jobs.
 
     Returns:
-        Job ID
+        Job ID per source name
     """
-    pool = await get_arq_pool()
-
-    job = await pool.enqueue_job(
-        "run_annotation_pipeline_task",
-        sources=sources,
-        mode=mode,
-        resume=resume,
-        _queue_name=settings.ARQ_QUEUE_NAME,
-    )
-
-    if job is None:
-        raise RuntimeError("Failed to enqueue annotation pipeline job")
-
-    job_id: str = str(job.job_id)
-
-    logger.sync_info(
-        "Enqueued annotation pipeline job",
-        sources=sources,
-        mode=mode,
-        resume=resume,
-        job_id=job_id,
-    )
-
-    return job_id
+    pool = pool or await get_arq_pool()
+    active: dict[str, str] = {}
+    # ARQ keeps a job in the queue until it has finished. Not pool.queued_jobs(): it raises
+    # when a job finishes or expires between its two reads.
+    for raw_id in await pool.zrange(settings.ARQ_QUEUE_NAME, 0, -1):
+        job_id = raw_id.decode()
+        info = await Job(job_id, pool, _queue_name=settings.ARQ_QUEUE_NAME).info()
+        if info and "source_name" in info.kwargs and not isinstance(info, JobResult):
+            active[info.kwargs["source_name"]] = job_id
+    return active
 
 
-async def get_job_status(job_id: str) -> dict[str, Any]:
+async def get_job_outcome(job_id: str) -> JobOutcome | None:
     """
-    Get the status of a queued or running job.
+    Get how a job ended.
 
     Args:
-        job_id: The job ID returned from enqueue functions
+        job_id: The job ID returned from enqueue_pipeline_job
 
     Returns:
-        Dictionary with job status information
+        The outcome, or None while the job is still queued, waiting for a retry or running
     """
-    pool = await get_arq_pool()
-    job = Job(job_id, pool)
+    job = Job(job_id, await get_arq_pool(), _queue_name=settings.ARQ_QUEUE_NAME)
 
-    status = await job.status()
-    info = await job.info()
+    def outcome(result: JobResult) -> JobOutcome:
+        if not result.success:
+            return JobOutcome(False, str(result.result))
+        return JobOutcome(True, paused=is_paused(result.result))
 
-    result: dict[str, Any] = {
-        "job_id": job_id,
-        "status": status.value if status else "unknown",
-    }
-
-    if info:
-        result.update(
-            {
-                "function": info.function,
-                "args": info.args,
-                "kwargs": info.kwargs,
-                "enqueue_time": info.enqueue_time.isoformat() if info.enqueue_time else None,
-                "start_time": info.start_time.isoformat() if info.start_time else None,
-                "finish_time": info.finish_time.isoformat() if info.finish_time else None,
-                "success": info.success,
-                "result": info.result if info.success else None,
-            }
-        )
-
-    return result
+    if result := await job.result_info():
+        return outcome(result)
+    if await job.status() != JobStatus.not_found:
+        return None
+    if result := await job.result_info():  # finished between the two reads
+        return outcome(result)
+    return JobOutcome(False, "The job disappeared from the queue")
 
 
-async def cancel_job(job_id: str) -> bool:
+async def check_arq_connection() -> dict[str, str]:
     """
-    Cancel a queued job (cannot cancel already running jobs).
-
-    Args:
-        job_id: The job ID to cancel
+    Check at startup that ARQ mode can work; uses its own connection, not the shared pool.
 
     Returns:
-        True if job was cancelled, False otherwise
+        The active jobs, see get_active_jobs
+
+    Raises:
+        RuntimeError: If Redis cannot be reached
     """
-    pool = await get_arq_pool()
-    job = Job(job_id, pool)
-
-    # Note: ARQ doesn't support cancelling running jobs
-    # This only removes jobs from the queue
-    status = await job.status()
-    if status and status.value == "queued":
-        await job.abort()
-        logger.sync_info("Job cancelled", job_id=job_id)
-        return True
-
-    logger.sync_warning(
-        "Cannot cancel job - not in queue",
-        job_id=job_id,
-        status=status.value if status else "unknown",
-    )
-    return False
-
-
-async def is_job_running(source_name: str) -> bool:
-    """
-    Check if a job for the given source is currently running or queued.
-
-    Args:
-        source_name: Name of the data source
-
-    Returns:
-        True if a job is running or queued for this source
-    """
-    pool = await get_arq_pool()
-
-    # Get all jobs in the queue
-    queued = await pool.queued_jobs(queue_name=settings.ARQ_QUEUE_NAME)
-
-    for job_info in queued:
-        kwargs = job_info.kwargs or {}
-        if kwargs.get("source_name") == source_name:
-            return True
-
-    return False
+    redis = RedisSettings.from_dsn(settings.REDIS_URL)
+    try:
+        pool = await create_pool(redis)
+    except (RedisError, OSError, asyncio.TimeoutError) as e:
+        raise RuntimeError(
+            f"USE_ARQ_WORKER=true needs Redis, but {redis.host}:{redis.port} (REDIS_URL) cannot be "
+            f"used: {type(e).__name__}. Start Redis or set USE_ARQ_WORKER=false."
+        ) from None  # the cause's message may quote connection details
+    try:
+        if not await pool.exists(settings.ARQ_QUEUE_NAME + health_check_key_suffix):
+            logger.sync_warning(
+                "USE_ARQ_WORKER=true but no ARQ worker is running; "
+                "updates wait in the queue until one starts",
+                queue_name=settings.ARQ_QUEUE_NAME,
+            )
+        return await get_active_jobs(pool)
+    finally:
+        await pool.aclose()

@@ -38,27 +38,6 @@
           <p class="text-xs text-muted-foreground">Higher = better compression but slower</p>
         </div>
 
-        <div class="space-y-2">
-          <Label for="parallel-jobs">Parallel Jobs</Label>
-          <Select v-model="form.parallelJobs">
-            <SelectTrigger id="parallel-jobs">
-              <SelectValue placeholder="Select parallel jobs" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem
-                v-for="option in parallelJobOptions"
-                :key="option.value"
-                :value="option.value"
-              >
-                {{ option.title }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          <p class="text-xs text-muted-foreground">
-            More jobs = faster backup on multi-core systems
-          </p>
-        </div>
-
         <div class="flex items-center justify-between">
           <Label for="include-logs" class="cursor-pointer">Include system logs</Label>
           <Switch
@@ -132,8 +111,7 @@ const form = ref({
   description: '',
   includeLogs: false,
   includeCache: false,
-  compressionLevel: 6,
-  parallelJobs: 2
+  compressionLevel: 6
 })
 
 // Options
@@ -143,13 +121,6 @@ const compressionLevels = [
   { title: '3 - Light compression', value: 3 },
   { title: '6 - Balanced (default)', value: 6 },
   { title: '9 - Maximum compression (slowest)', value: 9 }
-]
-
-const parallelJobOptions = [
-  { title: '1 - Single thread', value: 1 },
-  { title: '2 - Two threads (default)', value: 2 },
-  { title: '4 - Four threads', value: 4 },
-  { title: '8 - Eight threads', value: 8 }
 ]
 
 // Methods
@@ -170,8 +141,7 @@ watch(
         description: '',
         includeLogs: false,
         includeCache: false,
-        compressionLevel: 6,
-        parallelJobs: 2
+        compressionLevel: 6
       }
     }
   }

@@ -4,11 +4,11 @@ Cache management API endpoints.
 Provides administrative endpoints for:
 - Cache statistics and monitoring
 - Cache clearing and management
-- Cache warming and preloading
+- Cache preloading
 - Health checks and diagnostics
 """
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -19,13 +19,14 @@ from app.api.deps import get_db
 from app.core.cache_service import get_cache_service
 from app.core.cached_http_client import get_cached_http_client
 from app.core.config import settings
-from app.core.database import get_pool_status
+from app.core.database import engine, get_pool_status
 from app.core.datasource_config import get_source_cache_ttl
 from app.core.dependencies import require_admin
 from app.core.exceptions import CacheError
 from app.core.logging import get_logger
 from app.core.monitoring import get_monitoring_service
 from app.models.user import User
+from app.services.network_analysis_service import network_service
 
 logger = get_logger(__name__)
 
@@ -93,24 +94,6 @@ class CacheClearResponse(BaseModel):
     success: bool
     entries_cleared: int = Field(ge=0)
     namespace: str | None = None
-    message: str
-
-
-class CacheWarmRequest(BaseModel):
-    """Cache warming request model."""
-
-    sources: list[str] = Field(description="Data sources to warm up")
-    force_refresh: bool = Field(default=False, description="Force refresh of existing cache")
-    priority: str = Field(default="normal", pattern="^(low|normal|high)$")
-
-
-class CacheWarmResponse(BaseModel):
-    """Cache warming response."""
-
-    success: bool
-    sources_warmed: list[str]
-    entries_created: int = Field(ge=0)
-    time_taken_seconds: float = Field(ge=0.0)
     message: str
 
 
@@ -213,31 +196,34 @@ async def get_cache_health(db: AsyncSession = Depends(get_db)) -> CacheHealthRes
         cache_service = get_cache_service(db)
         http_client = get_cached_http_client()
 
-        issues = []
+        issues: list[str] = []
 
         # Check if cache is enabled
         if not settings.CACHE_ENABLED:
             issues.append("Cache system is disabled in configuration")
 
-        # Test database connectivity
+        # Statistics count the database entries, so they also test its connection
         database_connected = True
         try:
-            await cache_service._get_db_entry_count()
+            stats = await cache_service.get_stats()
         except Exception as e:
             database_connected = False
             issues.append(f"Database connection error: {e!s}")
-
-        # Get cache statistics
-        stats = await cache_service.get_stats()
+            stats = cache_service.stats.to_dict() | {
+                "memory_entries": len(cache_service.memory_cache)
+            }
         http_stats = await http_client.get_cache_stats()
 
         # Check for potential issues
-        hit_rate = stats.get("hit_rate", 0.0)
-        if hit_rate < 0.5:  # Less than 50% hit rate
+        hit_rate = stats["hit_rate"]
+        if stats["hits"] + stats["misses"] > 0 and hit_rate < 0.5:  # Less than 50% hit rate
             issues.append(f"Low cache hit rate: {hit_rate:.1%}")
 
-        memory_entries = stats.get("memory_entries", 0)
-        if memory_entries >= settings.CACHE_MAX_MEMORY_SIZE * 0.9:  # 90% full
+        memory_entries = stats["memory_entries"]
+        if (
+            memory_entries >= settings.CACHE_MAX_MEMORY_SIZE * 0.9  # 90% full
+            or stats.get("memory_size", 0) >= settings.CACHE_MAX_MEMORY_MB * 1024 * 1024 * 0.9
+        ):
             issues.append("Memory cache near capacity")
 
         # Determine overall status
@@ -248,21 +234,7 @@ async def get_cache_health(db: AsyncSession = Depends(get_db)) -> CacheHealthRes
         else:
             status = "healthy"
 
-        # Get namespace list dynamically from database
         namespaces = await cache_service.get_distinct_namespaces()
-        if not namespaces:
-            # Fallback to known namespaces if database query fails
-            await logger.warning("Using fallback namespace list", namespaces_count=len(namespaces))
-            namespaces = [
-                "hgnc",
-                "pubtator",
-                "gencc",
-                "panelapp",
-                "hpo",
-                "clingen",
-                "http",
-                "files",
-            ]
 
         return CacheHealthResponse(
             status=status,
@@ -272,7 +244,7 @@ async def get_cache_health(db: AsyncSession = Depends(get_db)) -> CacheHealthRes
             http_cache_size_mb=http_stats.get("http_cache", {}).get("total_size_mb", 0.0),
             namespaces=namespaces,
             issues=issues,
-            last_cleanup=None,  # Would track last cleanup time
+            last_cleanup=cache_service.last_cleanup,
         )
 
     except Exception as e:
@@ -312,6 +284,40 @@ async def list_cache_keys(
         raise CacheError("list_keys", detail=str(e)) from e
 
 
+@router.delete("", response_model=CacheClearResponse)
+async def clear_cache(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+) -> CacheClearResponse:
+    """
+    Clear every namespace in memory and database.
+    """
+    try:
+        network_service.clear_cache()
+        cleared = await get_cache_service(db).clear()
+        return _clear_response(cleared, None, "all namespaces")
+
+    except Exception as e:
+        await logger.error("Error clearing cache", error=e)
+        raise CacheError("clear_all", detail=str(e)) from e
+
+
+def _clear_response(
+    cleared: dict[str, int], namespace: str | None, what: str
+) -> CacheClearResponse:
+    # Nearly every memory entry is a copy of a database entry, so the sum would count twice
+    count = max(cleared.values())
+    return CacheClearResponse(
+        success=True,
+        entries_cleared=count,
+        namespace=namespace,
+        message=(
+            f"Cleared {what}: {cleared['db_entries']} database and "
+            f"{cleared['memory_entries']} memory entries"
+        ),
+    )
+
+
 @router.delete("/{namespace}", response_model=CacheClearResponse)
 async def clear_namespace(
     namespace: str,
@@ -322,15 +328,11 @@ async def clear_namespace(
     Clear all cache entries in a specific namespace.
     """
     try:
-        cache_service = get_cache_service(db)
-        entries_cleared = await cache_service.clear_namespace(namespace)
-
-        return CacheClearResponse(
-            success=True,
-            entries_cleared=entries_cleared,
-            namespace=namespace,
-            message=f"Successfully cleared {entries_cleared} entries from namespace '{namespace}'",
-        )
+        if namespace == "network_analysis":
+            # Or the responses would be built from the same in-process graphs again
+            network_service.clear_cache()
+        cleared = await get_cache_service(db).clear(namespace)
+        return _clear_response(cleared, namespace, f"namespace '{namespace}'")
 
     except Exception as e:
         await logger.error("Error clearing namespace", error=e, namespace=namespace)
@@ -349,7 +351,7 @@ async def delete_cache_key(
     """
     try:
         cache_service = get_cache_service(db)
-        success = await cache_service.delete(key, namespace)
+        success = await cache_service.remove(key, namespace)
 
         return CacheClearResponse(
             success=success,
@@ -373,7 +375,7 @@ async def cleanup_expired_entries(
     """
     try:
         cache_service = get_cache_service(db)
-        entries_cleared = await cache_service.cleanup_expired()
+        entries_cleared = await cache_service.remove_expired()
 
         return CacheClearResponse(
             success=True,
@@ -387,53 +389,6 @@ async def cleanup_expired_entries(
         raise CacheError("cache_operation", detail=f"Error during cache cleanup: {e!s}") from e
 
 
-@router.post("/warm", response_model=CacheWarmResponse)
-async def warm_cache(
-    request: CacheWarmRequest,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin),
-) -> CacheWarmResponse:
-    """
-    Warm up cache by preloading data from specified sources.
-
-    This endpoint can be used to preload frequently accessed data
-    to improve performance during peak usage.
-    """
-    try:
-        start_time = datetime.now(timezone.utc)
-
-        # TODO: Implement actual cache warming logic
-        # This would involve calling the respective data source clients
-        # to preload commonly accessed data
-
-        sources_warmed = []
-        entries_created = 0
-
-        for source in request.sources:
-            if source.lower() in ["hgnc", "pubtator", "gencc", "panelapp", "hpo", "clingen"]:
-                # Placeholder for warming logic
-                await logger.info(
-                    "Warming cache for source", source=source, force_refresh=request.force_refresh
-                )
-                sources_warmed.append(source)
-                # entries_created += await warm_source_cache(source, request.force_refresh)
-
-        end_time = datetime.now(timezone.utc)
-        time_taken = (end_time - start_time).total_seconds()
-
-        return CacheWarmResponse(
-            success=True,
-            sources_warmed=sources_warmed,
-            entries_created=entries_created,
-            time_taken_seconds=time_taken,
-            message=f"Cache warming completed for {len(sources_warmed)} sources",
-        )
-
-    except Exception as e:
-        await logger.error("Error during cache warming", error=e, sources=request.sources)
-        raise CacheError("cache_operation", detail=f"Error during cache warming: {e!s}") from e
-
-
 @router.get("/config")
 async def get_cache_config() -> dict[str, Any]:
     """
@@ -443,6 +398,7 @@ async def get_cache_config() -> dict[str, Any]:
         "enabled": settings.CACHE_ENABLED,
         "default_ttl": settings.CACHE_DEFAULT_TTL,
         "max_memory_size": settings.CACHE_MAX_MEMORY_SIZE,
+        "max_memory_mb": settings.CACHE_MAX_MEMORY_MB,
         "cleanup_interval": settings.CACHE_CLEANUP_INTERVAL,
         "namespace_ttls": {
             "hgnc": get_source_cache_ttl("HGNC"),
@@ -572,12 +528,12 @@ async def clear_all_caches(
     current_user: User = Depends(require_admin),
 ) -> dict[str, Any]:
     """
-    Clear all data source caches.
+    Clear every cache namespace.
 
-    This endpoint clears all cache entries across all data sources.
     Use with caution as this will impact performance until caches are rebuilt.
     """
     try:
+        network_service.clear_cache()
         monitoring_service = get_monitoring_service(db)
         results = await monitoring_service.clear_all_caches()
 
@@ -640,25 +596,26 @@ async def get_database_pool_health() -> dict[str, Any]:
         pool_status = get_pool_status()
 
         # Calculate health indicators
-        total_connections = pool_status["total"]
         checked_out = pool_status["checked_out"]
+        # "total" counts connections opened so far; the pool opens more up to its capacity
+        capacity = pool_status["size"] + max(getattr(engine.pool, "_max_overflow", 0), 0)
 
         # Determine health status
-        if checked_out > total_connections * 0.9:  # >90% connections in use
+        if checked_out > capacity * 0.9:  # >90% connections in use
             health_status = "critical"
             health_message = "Connection pool near exhaustion"
-        elif checked_out > total_connections * 0.7:  # >70% connections in use
+        elif checked_out > capacity * 0.7:  # >70% connections in use
             health_status = "warning"
             health_message = "High connection pool usage"
         else:
             health_status = "healthy"
             health_message = "Connection pool operating normally"
 
-        # Check for potential leaks
+        # Checked out but neither returned nor held by the pool. Busy connections are no leak.
         stats = pool_status["stats"]
-        potential_leak = False
-        if stats["connections_checked_out"] > stats["connections_checked_in"] + 10:
-            potential_leak = True
+        outstanding = stats["connections_checked_out"] - stats["connections_checked_in"]
+        potential_leak = outstanding > checked_out + 10
+        if potential_leak and health_status == "healthy":
             health_status = "warning"
             health_message = "Potential connection leak detected"
 
@@ -669,7 +626,8 @@ async def get_database_pool_health() -> dict[str, Any]:
                 "size": pool_status["size"],
                 "checked_out": checked_out,
                 "overflow": pool_status["overflow"],
-                "total": total_connections,
+                "total": pool_status["total"],
+                "capacity": capacity,
             },
             "statistics": stats,
             "potential_leak": potential_leak,

@@ -17,24 +17,23 @@ is surfaced rather than picking a fixed field set:
   updated_at).
 
 After projection the payload is trimmed to the response-mode character budget
-with :func:`~kidney_genetics_mcp.services.shaping.apply_budget`.
+with :func:`~kidney_genetics_mcp.services.shaping.apply_budget`, which also cuts
+inside a record that is too large on its own.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import get_settings
 from ..contract import ANNOTATION_SOURCE_VALUES
 from ..contract._generated_paths import (
     ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS,
     ANNOTATIONS_GENES_BY_GENE_ID_ANNOTATIONS_SUMMARY,
 )
 from .errors import McpToolError
-from .shaping import apply_budget
-
-_HARD_CAP = 80_000
+from .shaping import apply_budget, char_budget
 
 #: Scalar keys lifted out of a record's ``data`` blob to build the ``compact``
 #: per-record summary. These are the small, high-signal fields shared across many
@@ -108,6 +107,34 @@ def _project_record(record: dict[str, Any], mode: str) -> dict[str, Any]:
     return shaped
 
 
+def _retrieve_hint(gene_id: int, source: str | None, mode: str) -> str:
+    """Say how to get the annotation data a budget cut removed.
+
+    Args:
+        gene_id: The numeric gene id of the call.
+        source: The source filter of the call.
+        mode: The resolved response_mode of the call.
+
+    Returns:
+        One sentence naming calls that exist.
+    """
+    if source is None:
+        hint = "request one source at a time with source=<name>"
+    elif mode != "full":
+        hint = "repeat the call with a wider response_mode"
+    else:
+        hint = (
+            "the complete record is only in the public REST API: GET "
+            f"/api/annotations/genes/{gene_id}/annotations?source={source}"
+        )
+    if source in (None, "string_ppi"):
+        hint += (
+            f"; page through STRING partners with get_interaction_partners"
+            f"(gene_id={gene_id}, min_string_score=0, offset=...)"
+        )
+    return hint
+
+
 async def get_gene_annotations(
     client: ApiClient,
     gene_id: int,
@@ -169,13 +196,17 @@ async def get_gene_annotations(
         "uri": f"kidney-genetics://gene/{gene.get('symbol')}",
     }
 
-    settings = get_settings()
-    max_chars = min(settings.mode_char_budgets.get(response_mode, 12000), _HARD_CAP)
+    fixed_chars = len(json.dumps({**result, "annotations": {}}, default=str))
     # Each annotation source is its own list; flatten to per-source list keys so
     # apply_budget can trim the largest source list first while keeping at least
     # one record per source (the "never empty when a match exists" floor).
     trimmable = {key: val for key, val in annotations.items()}
-    shaped_lists, dropped = apply_budget(trimmable, max_chars, keep_min=1)
+    shaped_lists, dropped = apply_budget(
+        trimmable,
+        char_budget(response_mode) - fixed_chars,
+        keep_min=1,
+        retrieve=_retrieve_hint(gene_id, source, response_mode),
+    )
     result["annotations"] = shaped_lists
     if dropped is not None:
         result["_dropped"] = dropped

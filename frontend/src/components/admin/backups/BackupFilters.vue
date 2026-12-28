@@ -49,7 +49,8 @@
           <Input
             id="filter-search"
             :model-value="searchQuery"
-            placeholder="Search description..."
+            placeholder="Search filename or description..."
+            maxlength="200"
             @update:model-value="$emit('update:searchQuery', $event)"
             @keyup.enter="$emit('apply')"
           />
@@ -109,6 +110,7 @@ const emit = defineEmits(['update:filters', 'update:searchQuery', 'apply', 'clea
 const statusOptions = [
   { title: 'All Statuses', value: null },
   { title: 'Completed', value: 'completed' },
+  { title: 'Restored', value: 'restored' },
   { title: 'Running', value: 'running' },
   { title: 'Failed', value: 'failed' },
   { title: 'Pending', value: 'pending' }

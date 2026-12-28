@@ -148,13 +148,13 @@
         <p v-if="decideError" role="alert" class="text-sm text-destructive">{{ decideError }}</p>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            :class="decision === 'rejected' ? buttonVariants({ variant: 'destructive' }) : ''"
-            :disabled="deciding"
-            @click.prevent="confirm"
+          <PendingButton
+            :variant="decision === 'rejected' ? 'destructive' : 'default'"
+            :pending="deciding"
+            @click="confirm"
           >
             {{ decision === 'approved' ? 'Approve' : 'Reject' }}
-          </AlertDialogAction>
+          </PendingButton>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -163,7 +163,9 @@
 
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { RouterLink } from 'vue-router'
+import { toast } from 'vue-sonner'
 import {
   volunteerApplicationsApi,
   type Application,
@@ -173,7 +175,6 @@ import AdminHeader from '@/components/admin/AdminHeader.vue'
 import { DataState, PAGE_CONTAINER } from '@/components/shared'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -181,7 +182,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import PendingButton from '@/components/admin/PendingButton.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -241,8 +243,8 @@ async function load() {
     const res = await volunteerApplicationsApi.list({ status: filter.value })
     applications.value = res.data
     pendingCount.value = res.meta.pending_count
-  } catch {
-    error.value = 'Could not load the applications.'
+  } catch (err) {
+    error.value = getApiErrorMessage(err)
   } finally {
     loading.value = false
   }
@@ -258,24 +260,27 @@ function ask(application: Application, value: 'approved' | 'rejected') {
 }
 
 async function confirm() {
-  if (!target.value) return
+  const application = target.value
+  if (!application) return
   deciding.value = true
   decideError.value = ''
   try {
-    const result = await volunteerApplicationsApi.decide(target.value.id, {
+    const result = await volunteerApplicationsApi.decide(application.id, {
       decision: decision.value,
       note: note.value.trim() || undefined,
       role: decision.value === 'approved' ? role.value : undefined
     })
-    showDialog.value = false
+    if (target.value === application) showDialog.value = false
     if (result.invite_url) {
       inviteUrl.value = result.invite_url
       copied.value = false
       showInvite.value = true
     }
     await load()
-  } catch {
-    decideError.value = 'Could not save the decision (it may already be decided).'
+  } catch (err) {
+    const reason = getApiErrorMessage(err, 'Could not save the decision.')
+    if (showDialog.value && target.value === application) decideError.value = reason
+    else toast.error(`${application.name}: ${reason}`, { duration: Infinity })
   } finally {
     deciding.value = false
   }

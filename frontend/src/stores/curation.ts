@@ -11,17 +11,7 @@ import {
   type SortKey,
   type WorkflowAction
 } from '@/api/curation'
-
-type ApiError = {
-  response?: { data?: { detail?: unknown; error?: { message?: string; detail?: string } } }
-}
-
-/** Readable message from the app's error envelopes ({error: {message|detail}}) or FastAPI {detail} */
-export function errorMessage(err: unknown): string {
-  const data = (err as ApiError).response?.data
-  const detail = typeof data?.detail === 'string' ? data.detail : undefined
-  return data?.error?.message ?? data?.error?.detail ?? detail ?? 'Request failed'
-}
+import { getApiErrorMessage } from '@/utils/apiError'
 
 /** Rows per page of the curation lists */
 export const PAGE_SIZES = [25, 50, 100]
@@ -51,6 +41,8 @@ export const useCurationStore = defineStore('curation', () => {
   const published = ref<Association[]>([])
   const workflow = ref<Association[]>([])
   const publishedTotal = ref(0)
+  /** The latest published request failed, so an empty list says nothing about the data */
+  const publishedFailed = ref(false)
   const workflowTotal = ref(0)
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -61,7 +53,7 @@ export const useCurationStore = defineStore('curation', () => {
     try {
       return await fn()
     } catch (err: unknown) {
-      error.value = errorMessage(err)
+      error.value = getApiErrorMessage(err, 'Request failed')
       return null
     } finally {
       loading.value = false
@@ -91,7 +83,9 @@ export const useCurationStore = defineStore('curation', () => {
     publishedQuery.value = { ...publishedQuery.value, ...query }
     const seq = ++publishedSeq
     const res = await run(() => curationApi.listPublished(pageParams(publishedQuery.value)))
-    if (!res || seq !== publishedSeq) return
+    if (seq !== publishedSeq) return
+    publishedFailed.value = !res
+    if (!res) return
     ;[published.value, publishedTotal.value] = [res.data, res.meta.total]
     // A write emptied the last page: show the new last page instead
     const last = Math.max(0, Math.ceil(res.meta.total / publishedQuery.value.size) - 1)
@@ -164,6 +158,7 @@ export const useCurationStore = defineStore('curation', () => {
     published,
     workflow,
     publishedTotal,
+    publishedFailed,
     workflowTotal,
     publishedQuery,
     workflowQuery,

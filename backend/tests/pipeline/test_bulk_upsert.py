@@ -8,6 +8,14 @@ from app.models.gene import Gene
 from app.models.gene_annotation import GeneAnnotation
 
 
+def _seed_genes(db_session: Session, count: int) -> list[Gene]:
+    """Own genes, so the tests also run on an empty database (db_session rolls them back)."""
+    genes = [Gene(approved_symbol=f"_TBU{i}", hgnc_id=f"HGNC:_TBU{i}") for i in range(count)]
+    db_session.add_all(genes)
+    db_session.commit()
+    return genes
+
+
 @pytest.mark.unit
 class TestBulkUpsertAnnotations:
     """Test the bulk upsert path in the annotation pipeline."""
@@ -20,9 +28,7 @@ class TestBulkUpsertAnnotations:
 
     def test_bulk_upsert_inserts_new_annotations(self, db_session: Session):
         """New gene annotations are inserted via bulk upsert."""
-        gene = db_session.query(Gene).first()
-        if not gene:
-            pytest.skip("No genes in database")
+        gene = _seed_genes(db_session, 1)[0]
 
         db_session.execute(
             text("DELETE FROM gene_annotations WHERE gene_id = :gid AND source = :src"),
@@ -50,9 +56,7 @@ class TestBulkUpsertAnnotations:
 
     def test_bulk_upsert_updates_existing_annotations(self, db_session: Session):
         """Existing annotations are updated (not duplicated) by bulk upsert."""
-        gene = db_session.query(Gene).first()
-        if not gene:
-            pytest.skip("No genes in database")
+        gene = _seed_genes(db_session, 1)[0]
 
         pipeline = self._make_pipeline(db_session)
         pipeline._bulk_upsert_annotations_with_session(
@@ -76,9 +80,7 @@ class TestBulkUpsertAnnotations:
 
     def test_bulk_upsert_handles_multiple_genes(self, db_session: Session):
         """Multiple genes are upserted in a single call."""
-        genes = db_session.query(Gene).limit(5).all()
-        if len(genes) < 2:
-            pytest.skip("Need at least 2 genes")
+        genes = _seed_genes(db_session, 5)
 
         pipeline = self._make_pipeline(db_session)
         batch_data = {g.id: {"symbol": g.approved_symbol} for g in genes}
@@ -107,10 +109,8 @@ class TestBulkUpsertAnnotations:
         assert count == 0
 
     def test_bulk_upsert_handles_large_batch(self, db_session: Session):
-        """Batches exceeding chunk_size (500) are split correctly."""
-        genes = db_session.query(Gene).limit(600).all()
-        if len(genes) < 600:
-            pytest.skip("Need at least 600 genes for large batch test")
+        """Batches exceeding chunk_size (1500) are split without losing rows."""
+        genes = _seed_genes(db_session, 1501)
 
         pipeline = self._make_pipeline(db_session)
         batch_data = {g.id: {"idx": i} for i, g in enumerate(genes)}
@@ -119,15 +119,14 @@ class TestBulkUpsertAnnotations:
             "_test_bulk", "1.0", batch_data, db_session
         )
         assert count == len(genes)
+        assert db_session.query(GeneAnnotation).filter_by(source="_test_bulk").count() == 1501
 
         db_session.execute(text("DELETE FROM gene_annotations WHERE source = '_test_bulk'"))
         db_session.commit()
 
     def test_bulk_upsert_overwrites_on_version_change(self, db_session: Session):
         """Version bump overwrites existing row instead of creating a duplicate."""
-        gene = db_session.query(Gene).first()
-        if not gene:
-            pytest.skip("No genes in database")
+        gene = _seed_genes(db_session, 1)[0]
 
         # Insert with version 1.0
         pipeline = self._make_pipeline(db_session)
@@ -153,9 +152,7 @@ class TestBulkUpsertAnnotations:
 
     def test_bulk_upsert_updates_version_column(self, db_session: Session):
         """The version column is updated when a new version overwrites an old one."""
-        gene = db_session.query(Gene).first()
-        if not gene:
-            pytest.skip("No genes in database")
+        gene = _seed_genes(db_session, 1)[0]
 
         pipeline = self._make_pipeline(db_session)
         pipeline._bulk_upsert_annotations_with_session(

@@ -3,6 +3,7 @@ Main HPO data processing pipeline for kidney phenotypes.
 """
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from app.core.cache_service import CacheService
@@ -42,7 +43,9 @@ class HPOPipeline:
         self.batch_size = getattr(settings, "HPO_BATCH_SIZE", 10)
 
     async def process_kidney_phenotypes(
-        self, tracker: ProgressTracker | None = None
+        self,
+        tracker: ProgressTracker | None = None,
+        check_paused: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """
         Main pipeline for processing kidney/urinary phenotypes.
@@ -54,6 +57,7 @@ class HPOPipeline:
 
         Args:
             tracker: Progress tracker for status updates
+            check_paused: Called before each annotation batch; raises to stop a paused run
 
         Returns:
             Dictionary of gene evidence with structure:
@@ -92,6 +96,7 @@ class HPOPipeline:
             list(descendants),
             batch_size=self.batch_size,
             delay=get_source_parameter("HPO", "request_delay", 0.2),
+            check_paused=check_paused,
         )
 
         logger.sync_info("Fetched annotations for terms", annotation_count=len(annotations_map))
@@ -161,30 +166,3 @@ class HPOPipeline:
             )
 
         return gene_evidence
-
-    async def get_statistics(self) -> dict[str, Any]:
-        """
-        Get statistics about the HPO data processing.
-
-        Returns:
-            Dictionary with statistics
-        """
-        # Get basic stats about the root term
-        descendants = await self.terms.get_descendants(self.root_term, max_depth=self.max_depth)
-
-        # Sample annotations for statistics
-        sample_annotations = await self.annotations.get_term_annotations(self.root_term)
-
-        stats = {
-            "root_term": self.root_term,
-            "total_descendant_terms": len(descendants),
-            "max_depth": self.max_depth,
-            "sample_genes": 0,
-            "sample_diseases": 0,
-        }
-
-        if sample_annotations:
-            stats["sample_genes"] = len(sample_annotations.genes)
-            stats["sample_diseases"] = len(sample_annotations.diseases)
-
-        return stats

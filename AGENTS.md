@@ -23,7 +23,9 @@ This is the durable, shared instruction source for every coding agent in this re
 - `docker-compose.yml` runs the full development stack;
   `docker-compose.services.yml` runs PostgreSQL and Redis for hybrid work.
 - `docker-compose.prod.yml` and `docker-compose.prod.test.yml` describe
-  production and production-test environments.
+  production and production-test environments. The development, production-test, and
+  production stacks are separate Compose projects; never give the production file a `name:`,
+  because its project name is part of the existing volume names.
 - `.planning/specs/` and `.planning/plans/` hold durable design and execution records. Treat `.planning/archive/` as historical evidence, not live code.
 - `.github/workflows/` defines CI, security, release, and deployment checks.
 
@@ -69,10 +71,11 @@ cd backend && uv run ruff check --no-fix app/    # backend lint, no rewrite
 cd backend && uv run ruff format --check app/    # backend formatting
 cd backend && uv run pytest tests/ -v            # backend test suite
 cd backend && uv run ruff check --fix app/       # explicit backend lint fixes
-cd frontend && npm run lint:check && npm run format:check
+cd frontend && npm run lint:check && npm run format:check && npm run typecheck
 cd frontend && npm run test:run && npm run build
 make -C mcp check                                # ruff, strict mypy, pytest
 make -C mcp contract-verify                      # detect contract drift, no writes
+make contract-check-live                         # MCP contract vs. this backend's OpenAPI
 make -C mcp contract                             # intentionally regenerate artifacts
 docker compose -f docker-compose.yml config      # Compose validation
 git diff --check                                 # whitespace/conflict check

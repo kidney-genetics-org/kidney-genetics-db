@@ -12,9 +12,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.api.deps import get_db, release_connection
 from app.core.dependencies import require_admin
-from app.models.backup_job import BackupJob, BackupStatus
+from app.models.backup_job import BackupJob, BackupStatus, BackupTrigger
 from app.models.user import User
 from app.services.backup_service import BackupService
 
@@ -26,10 +26,16 @@ class CreateBackupRequest(BaseModel):
     """Request model for creating a backup"""
 
     description: str = Field(default="", description="Optional description for the backup")
-    include_logs: bool = Field(default=False, description="Include system log tables")
-    include_cache: bool = Field(default=False, description="Include cache tables")
+    include_logs: bool = Field(default=False, description="Include system log rows")
+    include_cache: bool = Field(default=False, description="Include cached rows")
     compression_level: int = Field(default=6, ge=0, le=9, description="Compression level (0-9)")
-    parallel_jobs: int = Field(default=2, ge=1, le=8, description="Number of parallel jobs")
+    parallel_jobs: int = Field(
+        default=1,
+        ge=1,
+        le=8,
+        deprecated=True,
+        description="Ignored: backup and all-or-nothing restore each use one connection",
+    )
 
 
 class RestoreBackupRequest(BaseModel):
@@ -38,7 +44,9 @@ class RestoreBackupRequest(BaseModel):
     create_safety_backup: bool = Field(
         default=True, description="Create safety backup before restore"
     )
-    drop_existing: bool = Field(default=True, description="Drop existing database")
+    drop_existing: bool = Field(
+        default=True, description="Must be true: a restore replaces the whole database"
+    )
     run_analyze: bool = Field(default=True, description="Run ANALYZE after restore")
 
 
@@ -52,10 +60,9 @@ async def create_backup(
     Create a database backup (admin only).
 
     Options:
-    - include_logs: Include system log tables
-    - include_cache: Include cache tables
+    - include_logs: Include system log rows
+    - include_cache: Include cached rows
     - compression_level: 0-9 (higher = better compression, slower)
-    - parallel_jobs: Number of parallel dump jobs (faster on multi-core)
     """
     service = BackupService(db)
 
@@ -66,7 +73,6 @@ async def create_backup(
             include_logs=request.include_logs,
             include_cache=request.include_cache,
             compression_level=request.compression_level,
-            parallel_jobs=request.parallel_jobs,
         )
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
@@ -92,9 +98,13 @@ async def restore_backup(
 
     ⚠️ WARNING: This will replace the current database!
 
+    All or nothing: a failed restore leaves the database unchanged. The list of backups
+    survives, and so do the system logs unless the backup contains log rows. If the result
+    says migration_required, restart the backend to upgrade the restored schema. If it says
+    newer_schema, the backup is of a newer version: deploy that one or restore another backup.
+
     Options:
     - create_safety_backup: Create backup before restore (RECOMMENDED)
-    - drop_existing: Drop current database (required for clean restore)
     - run_analyze: Run ANALYZE after restore (RECOMMENDED for performance)
     """
     service = BackupService(db)
@@ -107,6 +117,11 @@ async def restore_backup(
             drop_existing=request.drop_existing,
             run_analyze=request.run_analyze,
         )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        status_code = 404 if "not found" in str(e) else 400
+        raise HTTPException(status_code=status_code, detail=str(e)) from e
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
@@ -136,13 +151,20 @@ async def cleanup_old_backups(
 @router.get("")
 async def list_backups(
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
+    offset: int = Query(0, ge=0, le=1_000_000, description="Result offset"),
     status: BackupStatus | None = Query(None, description="Filter by status"),
+    trigger_source: BackupTrigger | None = Query(None, description="Filter by trigger"),
+    search: str | None = Query(
+        None, max_length=200, description="Text in the filename or description"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ) -> dict[str, Any]:
-    """List all backups with optional status filter"""
+    """List backups, newest first; total counts all that match the filters"""
     service = BackupService(db)
-    backups = await service.list_backups(limit=limit, status=status)
+    backups, total = await service.list_backups(
+        limit=limit, offset=offset, status=status, trigger_source=trigger_source, search=search
+    )
 
     return {
         "backups": [
@@ -156,16 +178,19 @@ async def list_backups(
                 "duration_seconds": b.duration_seconds,
                 "description": b.description,
                 "trigger_source": b.trigger_source.value,
+                "compression_level": b.compression_level,
+                "include_logs": b.include_logs,
+                "include_cache": b.include_cache,
                 "checksum_sha256": b.checksum_sha256,
             }
             for b in backups
         ],
-        "total": len(backups),
+        "total": total,
     }
 
 
 @router.get("/{backup_id}/download")
-async def download_backup(
+def download_backup(
     backup_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_admin)
 ) -> FileResponse:
     """Download backup file"""
@@ -177,19 +202,21 @@ async def download_backup(
     if not file_path.exists():
         raise HTTPException(404, "Backup file not found")
 
+    release_connection(db)
     return FileResponse(
         path=file_path, filename=backup_job.filename, media_type="application/octet-stream"
     )
 
 
 @router.get("/{backup_id}")
-async def get_backup(
+def get_backup(
     backup_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_admin)
 ) -> dict[str, Any]:
     """Get details of a specific backup"""
     backup_job = db.query(BackupJob).get(backup_id)
     if not backup_job:
         raise HTTPException(404, "Backup not found")
+    release_connection(db)
 
     return {
         "id": backup_job.id,

@@ -24,7 +24,7 @@
    }
   ],
   "ppi_degree": 3,
-  "ppi_percentile": 0.9,
+  "ppi_percentile": null,
   "ppi_score": 94.64,
   "summary": {
    "avg_string_score": 883.0,
@@ -52,7 +52,7 @@
    }
   ],
   "ppi_degree": 2,
-  "ppi_percentile": 0.5,
+  "ppi_percentile": null,
   "ppi_score": 74.1,
   "summary": {
    "avg_string_score": 860.0,
@@ -80,7 +80,7 @@
    }
   ],
   "ppi_degree": 2,
-  "ppi_percentile": 0.1,
+  "ppi_percentile": null,
   "ppi_score": 77.22,
   "summary": {
    "avg_string_score": 785.0,

@@ -98,7 +98,13 @@
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="font-medium text-sm break-all">{{ item.key }}</span>
                       <StatusBadge
-                        v-if="item.requires_restart"
+                        v-if="isUnused(item)"
+                        status="disabled"
+                        label="Not used"
+                        tooltip="The application does not read this setting"
+                      />
+                      <StatusBadge
+                        v-else-if="item.requires_restart && !item.is_readonly"
                         status="warning"
                         label="Restart required"
                         tooltip="A change takes effect after the server restarts"
@@ -110,8 +116,11 @@
                       >***MASKED***</code
                     >
                     <code v-else class="rounded bg-muted px-1.5 py-0.5 text-xs break-all">{{
-                      formatValue(item.value)
+                      formatValue(item.effective_value ?? item.value)
                     }}</code>
+                    <p v-if="isSetOnServer(item)" class="mt-1 text-xs text-muted-foreground">
+                      Set on the server with <code class="break-all">{{ item.env_var }}</code>
+                    </p>
                   </TableCell>
                   <TableCell class="text-xs text-muted-foreground whitespace-normal">{{
                     item.description
@@ -131,7 +140,7 @@
                           </Button>
                         </TooltipTrigger>
                         <TooltipContent>{{
-                          item.is_readonly ? 'Read-only setting' : 'Edit setting'
+                          readonlyReason(item) ?? 'Edit setting'
                         }}</TooltipContent>
                       </Tooltip>
 
@@ -162,7 +171,7 @@
     <SettingEditDialog
       v-model="dialogs.edit"
       :setting="selectedSetting"
-      :loading="apiLoading"
+      :loading="saving"
       @save="handleSaveSetting"
     />
 
@@ -179,6 +188,8 @@ import AdminStatsCard from '@/components/admin/AdminStatsCard.vue'
 import SettingEditDialog from '@/components/admin/settings/SettingEditDialog.vue'
 import SettingHistoryDialog from '@/components/admin/settings/SettingHistoryDialog.vue'
 import { useSettingsApi } from '@/composables/useSettingsApi'
+import { getApiErrorMessage } from '@/utils/apiError'
+import { toast } from 'vue-sonner'
 import {
   Cog,
   DatabaseBackup,
@@ -212,7 +223,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 
 // Composables
 const {
-  loading: apiLoading,
   loadSettings: apiLoadSettings,
   loadStats: apiLoadStats,
   updateSetting: apiUpdateSetting
@@ -294,7 +304,7 @@ const loadSettings = async () => {
     settings.value = data.settings || []
   } catch (error) {
     window.logService.error('Failed to load settings:', error)
-    loadError.value = error.message || 'Request failed'
+    loadError.value = getApiErrorMessage(error)
   } finally {
     loading.value = false
   }
@@ -310,20 +320,29 @@ const showHistoryDialog = setting => {
   dialogs.value.history = true
 }
 
+const saving = ref(false)
 const handleSaveSetting = async ({ value, reason }) => {
+  const setting = selectedSetting.value // another one may be open when the answer arrives
+  saving.value = true
   try {
-    const result = await apiUpdateSetting(selectedSetting.value.id, value, reason)
-
-    window.logService.info('Setting updated successfully', result)
-
-    if (result.setting.requires_restart) {
-      window.logService.warn('Server restart required for this change to take effect')
+    const result = await apiUpdateSetting(setting.id, value, reason)
+    if (result.setting?.requires_restart) {
+      toast.warning(`${setting.key} saved. Restart the server to apply it.`, {
+        duration: Infinity
+      })
+    } else {
+      toast.success(`${setting.key} saved`, { duration: 5000 })
     }
 
-    dialogs.value.edit = false
+    if (selectedSetting.value === setting) dialogs.value.edit = false
     await Promise.all([loadSettings(), loadStats()])
   } catch (error) {
     window.logService.error('Failed to update setting:', error)
+    toast.error(`Failed to save ${setting.key}: ${getApiErrorMessage(error)}`, {
+      duration: Infinity
+    })
+  } finally {
+    saving.value = false
   }
 }
 
@@ -341,6 +360,15 @@ const getCategoryIcon = category => {
 
 const formatCategoryName = category => {
   return category.charAt(0).toUpperCase() + category.slice(1)
+}
+
+// is_applied is absent on a backend that does not tell which settings it reads
+const isSetOnServer = item => item.is_applied === false && !!item.env_var
+const isUnused = item => item.is_applied === false && !item.env_var
+const readonlyReason = item => {
+  if (!item.is_readonly) return null
+  if (isSetOnServer(item)) return `Read-only: set on the server with ${item.env_var}`
+  return isUnused(item) ? 'Read-only: the application does not use it' : 'Read-only setting'
 }
 
 const formatValue = value => {

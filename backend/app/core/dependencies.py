@@ -6,8 +6,8 @@ from collections.abc import Callable
 
 from fastapi import Depends, HTTPException, status
 
-from app.api.endpoints.auth import get_current_user, get_current_user_optional
-from app.models.user import User
+from app.api.endpoints.auth import get_current_user
+from app.models.user import REVIEWER_ROLES, User
 
 # Role-based dependencies
 
@@ -31,8 +31,8 @@ def require_curator(current_user: User = Depends(get_current_user)) -> User:
 
 
 def require_reviewer(current_user: User = Depends(get_current_user)) -> User:
-    """Require expert reviewer or admin role for review queue and submission endpoints."""
-    if current_user.role not in ("reviewer", "admin"):
+    """Require a role that can be assigned reviews: reviewer, curator or admin."""
+    if current_user.role not in REVIEWER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Reviewer access required"
         )
@@ -74,36 +74,6 @@ def require_permission(permission: str) -> Callable[..., User]:
     return check_permission
 
 
-def require_any_permission(*permissions: str) -> Callable[..., User]:
-    """
-    Factory function to require any of the specified permissions.
-    """
-
-    def check_permissions(current_user: User = Depends(get_current_user)) -> User:
-        user_permissions = current_user.get_permissions()
-        if not any(perm in user_permissions for perm in permissions):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"One of these permissions required: {', '.join(permissions)}",
-            )
-        return current_user
-
-    return check_permissions
-
-
-# Optional authentication dependency (for public endpoints that may benefit from auth)
-
-
-def get_optional_user(
-    current_user: User | None = Depends(get_current_user_optional),
-) -> User | None:
-    """
-    Get current user if authenticated, None otherwise.
-    Useful for endpoints that are public but can provide additional features for authenticated users.
-    """
-    return current_user
-
-
 # Export commonly used dependencies for convenience
 __all__ = [
     "require_admin",
@@ -111,8 +81,5 @@ __all__ = [
     "require_reviewer",
     "require_any_role",
     "require_permission",
-    "require_any_permission",
-    "get_optional_user",
     "get_current_user",
-    "get_current_user_optional",
 ]

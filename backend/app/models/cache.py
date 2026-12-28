@@ -18,7 +18,7 @@ class CacheEntry(Base):
     __tablename__ = "cache_entries"
 
     # Fix: Database has INTEGER id, not UUID
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     # Fix: Database has VARCHAR(255), but we can safely use Text in model
     cache_key: Mapped[str] = mapped_column(Text, nullable=False)
     namespace: Mapped[str] = mapped_column(Text, nullable=False)
@@ -36,7 +36,6 @@ class CacheEntry(Base):
 
     __table_args__ = (
         UniqueConstraint("cache_key", name="uq_cache_entries_cache_key"),
-        Index("idx_cache_entries_namespace", "namespace"),
         Index(
             "idx_cache_entries_expires_at", "expires_at", postgresql_where="expires_at IS NOT NULL"
         ),

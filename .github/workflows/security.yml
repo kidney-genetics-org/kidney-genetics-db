@@ -44,7 +44,8 @@ jobs:
         working-directory: backend
         run: |
           uv sync --locked --group dev
-          uv run pip-audit --vulnerability-service pypi --progress-spinner off
+          # The exception is explained in ci.yml
+          uv run pip-audit --vulnerability-service pypi --progress-spinner off --ignore-vuln CVE-2026-137940
 
       - name: Backend Bandit
         if: always()

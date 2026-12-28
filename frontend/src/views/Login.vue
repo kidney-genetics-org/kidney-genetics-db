@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { z } from 'zod/v3'
 import { toTypedSchema } from '@vee-validate/zod'
 import { useForm } from 'vee-validate'
@@ -89,6 +89,17 @@ const onSubmit = handleSubmit(
     }
   },
   () => focusFirstInvalid(formRef.value)
+)
+
+// A page-load refresh that was retried in the background can restore the session while this
+// page is open. The sign-in flows on this page navigate on their own (isLoading).
+watch(
+  () => authStore.isAuthenticated,
+  signedIn => {
+    if (signedIn && !authStore.isLoading) {
+      router.replace(resolvePostLoginTarget(route.query.redirect))
+    }
+  }
 )
 
 // Handle OAuth callbacks/errors, fetch enabled providers, or redirect if already signed in

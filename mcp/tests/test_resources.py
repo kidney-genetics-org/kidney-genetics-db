@@ -68,7 +68,7 @@ def test_overview_covers_sources_and_score() -> None:
     # 7 evidence sources.
     for source in ("PanelApp", "HPO", "ClinGen", "GenCC", "PubTator", "Literature"):
         assert source in body
-    # 10 annotation sources.
+    # Annotation sources.
     for source in ("hgnc", "gnomad", "clinvar", "ensembl", "uniprot", "string_ppi"):
         assert source in body
     assert "percentage_score" in body

@@ -88,6 +88,8 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        # Compiling the scoring views takes far longer than running them
+        connect_args={"options": "-c jit=off"},
     )
 
     with connectable.connect() as connection:

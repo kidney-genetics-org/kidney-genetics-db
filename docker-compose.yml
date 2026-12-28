@@ -1,3 +1,7 @@
+# Own project name: volumes, networks and containers must never be shared with
+# docker-compose.prod.yml, whose project name is the checkout directory (docs/development.md).
+name: kidney-genetics-db-dev
+
 services:
   # PostgreSQL Database
   postgres:
@@ -43,6 +47,8 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-key-at-least-32-chars}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-dev-admin-change-me}
       REDIS_URL: redis://redis:6379/0
+      # Optional: gives the MCP server its own rate-limit bucket (see mcp below)
+      MCP_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:-}
     ports:
       - "8000:8000"
     volumes:
@@ -81,6 +87,7 @@ services:
       KGDB_MCP_API_BASE_URL: http://backend:8000
       KGDB_MCP_HOST: 0.0.0.0
       KGDB_MCP_PORT: 8789
+      KGDB_MCP_BACKEND_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:-}
     ports:
       - "8789:8789"
     # Dev backend has no healthcheck; use short-form like the frontend service.

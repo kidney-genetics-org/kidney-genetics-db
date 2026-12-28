@@ -129,15 +129,16 @@
                 Link your Gene Curator account to sign in with a single federated identity.
               </p>
               <Button
-                v-if="linkGeneCuratorUrl"
-                as="a"
-                :href="linkGeneCuratorUrl"
+                v-if="authStore.isAuthenticated"
+                type="button"
                 variant="outline"
                 size="sm"
                 class="w-full"
+                :disabled="linkingGeneCurator"
+                @click="onLinkGeneCurator"
               >
                 <Link2 class="size-4" aria-hidden="true" />
-                Link Gene Curator account
+                {{ linkingGeneCurator ? 'Opening Gene Curator…' : 'Link Gene Curator account' }}
               </Button>
             </div>
 
@@ -332,6 +333,7 @@ import { Link2, ShieldCheck, Unlink, Users } from 'lucide-vue-next'
 import * as authApi from '@/api/auth'
 import type { LinkedIdentity, OAuthProviderInfo } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { Chip, PageHeader, PAGE_CONTAINER, StatusBadge } from '@/components/shared'
 import NotificationPrefsCard from '@/components/auth/NotificationPrefsCard.vue'
 import FormAlert from '@/components/auth/FormAlert.vue'
@@ -361,6 +363,7 @@ const identities = ref<LinkedIdentity[]>([])
 const oauthProviders = ref<OAuthProviderInfo[]>([])
 const loadingIdentities = ref(false)
 const unlinkingProvider = ref<string | null>(null)
+const linkingGeneCurator = ref(false)
 const oauthNotice = ref<string | null>(null)
 const oauthError = ref<string | null>(null)
 
@@ -370,10 +373,6 @@ const geneCuratorIdentity = computed(
 const geneCuratorProvider = computed(
   () => oauthProviders.value.find(item => item.id === 'gene_curator') ?? null
 )
-const linkGeneCuratorUrl = computed(() => {
-  if (!authStore.accessToken) return null
-  return `/api/auth/oauth/gene-curator/start?mode=link&next=/profile&link_token=${encodeURIComponent(authStore.accessToken)}`
-})
 
 async function safeCall<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   try {
@@ -397,6 +396,20 @@ async function loadConnectedAccounts() {
   }
 }
 
+async function onLinkGeneCurator() {
+  oauthError.value = null
+  oauthNotice.value = null
+  linkingGeneCurator.value = true
+  try {
+    window.location.assign(await authApi.startGeneCuratorLink('/profile'))
+  } catch (err: unknown) {
+    oauthError.value = getApiErrorMessage(err, 'Could not start linking. Please try again.')
+  } finally {
+    // Also after success: the browser may restore this page when the user goes back
+    linkingGeneCurator.value = false
+  }
+}
+
 async function onUnlink(provider: string) {
   oauthError.value = null
   oauthNotice.value = null
@@ -405,8 +418,11 @@ async function onUnlink(provider: string) {
     await authApi.unlinkIdentity(provider)
     await loadConnectedAccounts()
     toast.success('Gene Curator account unlinked.')
-  } catch {
-    oauthError.value = 'Could not unlink the connected account. Please try again.'
+  } catch (err: unknown) {
+    oauthError.value = getApiErrorMessage(
+      err,
+      'Could not unlink the connected account. Please try again.'
+    )
   } finally {
     unlinkingProvider.value = null
   }
@@ -455,36 +471,20 @@ const affiliationInput = ref(authStore.user?.affiliation ?? '')
 const savingProfile = ref(false)
 const profileError = ref('')
 
+// The store replaces the user on every profile change (the credit switch, the refresh after
+// page load): follow the saved values, but keep what the user has typed and not saved yet.
 watch(
   () => authStore.user,
-  nextUser => {
-    orcidInput.value = nextUser?.orcid ?? ''
-    affiliationInput.value = nextUser?.affiliation ?? ''
-  },
-  { immediate: true }
-)
-
-function extractProfileError(err: unknown, fallback: string): string {
-  const data = (
-    err as {
-      response?: {
-        data?: {
-          detail?: string | Array<{ msg?: string }>
-          error?: { message?: string; detail?: string }
-        }
-      }
+  (next, previous) => {
+    const sameUser = next?.id === previous?.id
+    if (!sameUser || orcidInput.value === (previous?.orcid ?? '')) {
+      orcidInput.value = next?.orcid ?? ''
     }
-  )?.response?.data
-  const raw =
-    (typeof data?.error?.message === 'string' && data.error.message.trim()) ||
-    (typeof data?.error?.detail === 'string' && data.error.detail.trim()) ||
-    (typeof data?.detail === 'string' && data.detail.trim()) ||
-    (Array.isArray(data?.detail) && typeof data.detail[0]?.msg === 'string'
-      ? data.detail[0].msg.trim()
-      : '')
-  if (!raw) return fallback
-  return raw.replace(/^Value error,\s*/i, '')
-}
+    if (!sameUser || affiliationInput.value === (previous?.affiliation ?? '')) {
+      affiliationInput.value = next?.affiliation ?? ''
+    }
+  }
+)
 
 async function onSaveProfile() {
   profileError.value = ''
@@ -500,7 +500,10 @@ async function onSaveProfile() {
     affiliationInput.value = updated.affiliation ?? ''
     toast.success('Reviewer profile saved.')
   } catch (err: unknown) {
-    profileError.value = extractProfileError(err, 'Could not save your reviewer profile.')
+    profileError.value = getApiErrorMessage(err, 'Could not save your reviewer profile.').replace(
+      /^(Validation failed for '[^']*':\s*)?Value error,\s*/i,
+      ''
+    )
   } finally {
     savingProfile.value = false
   }
@@ -519,8 +522,8 @@ async function onConsentChange(next: boolean) {
         ? 'Your name, ORCID and affiliation will be shown on released records.'
         : 'Public reviewer credit turned off.'
     )
-  } catch {
-    consentError.value = 'Could not update your public credit preference.'
+  } catch (err: unknown) {
+    consentError.value = getApiErrorMessage(err, 'Could not update your public credit preference.')
   } finally {
     savingConsent.value = false
   }

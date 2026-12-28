@@ -1,3 +1,12 @@
+# No `name:` on purpose. The project name is the checkout directory, and it is part of the
+# names of the existing production volumes (<directory>_postgres_data, ...). Setting or
+# changing it would start production on empty volumes. The development and test stacks set
+# their own names instead.
+#
+# Run this file through the Makefile (make prod-up, ...), or pass
+# `--env-file .env.production`: `env_file:` below fills only the backend container, not the
+# ${...} values in this file.
+
 networks:
   npm_proxy_network:
     external: true
@@ -25,7 +34,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-kidney_genetics}
       POSTGRES_USER: ${POSTGRES_USER:-kidney_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env.production and pass --env-file .env.production}
     # NO PORTS EXPOSED - Internal access only
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kidney_user} -d ${POSTGRES_DB:-kidney_genetics}"]
@@ -141,6 +150,9 @@ services:
     environment:
       # Never fall back to the dev default: it drops Secure from the refresh cookie (#434)
       ENVIRONMENT: production
+      # On the backend_data volume: uid 1000 cannot write to /app itself, which is also lost with the container
+      EXPORT_DIR: /app/data/exports
+      BACKUP_DIR: /app/data/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -261,6 +273,9 @@ services:
       KGDB_MCP_HOST: 0.0.0.0
       KGDB_MCP_PORT: 8789
       KGDB_MCP_ALLOWED_ORIGINS: ${KGDB_MCP_ALLOWED_ORIGINS:-https://claude.ai,https://claude.com}
+      # Optional: with the backend's MCP_SERVICE_TOKEN set in .env.production, MCP users get
+      # their own rate-limit bucket instead of sharing one client IP
+      KGDB_MCP_BACKEND_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:-}
     depends_on:
       backend:
         condition: service_healthy
@@ -325,17 +340,48 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${POSTGRES_DB:-kidney_genetics}
       POSTGRES_USER: ${POSTGRES_USER:-kidney_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env.production and pass --env-file .env.production}
       SCHEDULE: "0 2 * * *"
       BACKUP_KEEP_DAYS: 7
       BACKUP_KEEP_WEEKS: 4
       BACKUP_KEEP_MONTHS: 6
-      POSTGRES_EXTRA_OPTS: "--clean --if-exists --no-owner"
+      # -Z1 is the image's default; without it the .sql.gz files are not compressed
+      POSTGRES_EXTRA_OPTS: "-Z1 --clean --if-exists --no-owner"
+      # A dump at container start shows a broken setup at once, not after the next 02:00 run
+      BACKUP_ON_START: "TRUE"
       HEALTHCHECK_PORT: 8081
     networks:
       - kidney_genetics_internal_net
     volumes:
       - db-backups:/backups
+    # Unhealthy when the last run failed (port 8081) or no dump succeeded within 26 hours
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://localhost:8081/ >/dev/null && find -L /backups/last -name '*-latest.sql.gz' -size +0 -mmin -1560 | grep -q .
+      interval: 5m
+      timeout: 10s
+      retries: 2
+      start_period: 15m
     restart: unless-stopped
+
+    # SECURITY: Capability dropping
+    security_opt:
+      - no-new-privileges:true
     cap_drop:
       - ALL
+
+    # SECURITY: Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+          pids: 100
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+        compress: "true"

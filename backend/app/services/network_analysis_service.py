@@ -12,7 +12,6 @@ CRITICAL DESIGN PATTERNS:
 """
 
 import asyncio
-import random
 import threading
 from typing import Any
 
@@ -24,12 +23,9 @@ from app.core.database import get_db_context, get_thread_pool_executor
 from app.core.logging import get_logger
 from app.models.gene import Gene
 from app.models.gene_annotation import GeneAnnotation
+from app.services import community_detection
 
 logger = get_logger(__name__)
-
-# igraph draws from one process-wide RNG; serialize seeded runs so concurrent
-# requests cannot interleave draws and break reproducibility (#331)
-_RNG_LOCK = threading.Lock()
 
 
 class NetworkAnalysisService:
@@ -212,77 +208,60 @@ class NetworkAnalysisService:
         self, graph: ig.Graph, algorithm: str, seed: int = 0
     ) -> tuple[dict[int, int], float, dict[str, Any]]:
         """
-        Synchronous community detection (runs in thread pool).
+        Synchronous community detection (runs in thread pool, waits for the worker process).
 
         Returns:
             Tuple of ({gene_id: cluster_id} mapping, modularity_score, parameters used)
         """
         params: dict[str, Any]
-        # igraph raises on weights="weight" when the graph has no edges (no attribute)
-        weights = "weight" if graph.ecount() else None
-        with _RNG_LOCK:
-            ig.set_random_number_generator(random.Random(seed))
-            try:
-                if algorithm == "leiden":
-                    # Leiden algorithm (superior to Louvain); objective/resolution per #331 sweep
-                    params = {
-                        "objective": self.config.get("leiden_objective", "modularity"),
-                        "resolution": self.config.get("leiden_resolution", 1.0),
-                        "iterations": self.config.get("leiden_iterations", 2),
-                        "seed": seed,
-                    }
-                    partition = graph.community_leiden(
-                        objective_function=params["objective"],
-                        weights=weights,
-                        resolution=params["resolution"],
-                        n_iterations=params["iterations"],
-                    )
-                elif algorithm == "louvain":
-                    # Louvain algorithm (multilevel optimization)
-                    params = {
-                        "resolution": self.config.get("louvain_resolution", 1.0),
-                        "seed": seed,
-                    }
-                    partition = graph.community_multilevel(
-                        weights=weights, resolution=params["resolution"]
-                    )
-                elif algorithm == "walktrap":
-                    # Walktrap algorithm (random walk-based, deterministic)
-                    params = {"steps": self.config.get("walktrap_steps", 4)}
-                    partition = graph.community_walktrap(
-                        weights=weights, steps=params["steps"]
-                    ).as_clustering()
-                else:
-                    raise ValueError(
-                        f"Unknown algorithm: {algorithm}. Use 'leiden', 'louvain', or 'walktrap'"
-                    )
-            finally:
-                ig.set_random_number_generator(random)
+        if algorithm == "leiden":
+            # Leiden algorithm (superior to Louvain); objective/resolution per #331 sweep
+            params = {
+                "objective": self.config.get("leiden_objective", "modularity"),
+                "resolution": self.config.get("leiden_resolution", 1.0),
+                "iterations": self.config.get("leiden_iterations", 2),
+                "seed": seed,
+            }
+        elif algorithm == "louvain":
+            # Louvain algorithm (multilevel optimization)
+            params = {"resolution": self.config.get("louvain_resolution", 1.0), "seed": seed}
+        elif algorithm == "walktrap":
+            # Walktrap algorithm (random walk-based, deterministic)
+            params = {"steps": self.config.get("walktrap_steps", 4)}
+        else:
+            raise ValueError(
+                f"Unknown algorithm: {algorithm}. Use 'leiden', 'louvain', or 'walktrap'"
+            )
 
-        # Convert to {gene_id: cluster_id} mapping
-        gene_to_cluster = {}
-        for cluster_id, members in enumerate(partition):
-            for vertex_idx in members:
-                gene_id = graph.vs[vertex_idx]["gene_id"]
-                gene_to_cluster[gene_id] = cluster_id
-
-        # Report modularity at the resolution optimised (CPM resolution is not a modularity
-        # gamma); igraph returns NaN without edges, so an edgeless graph scores 0
+        # Report modularity at the resolution optimised (CPM resolution is not a modularity gamma)
         resolution = (
             params.get("resolution", 1.0)
             if params.get("objective", "modularity") == "modularity"
             else 1.0
         )
-        params["modularity_resolution"] = resolution
-        modularity = (
-            graph.modularity(partition, weights=weights, resolution=resolution)
-            if graph.ecount()
-            else 0.0
+
+        membership, modularity = community_detection.detect_communities(
+            graph.vcount(),
+            graph.get_edgelist(),
+            # no weight attribute exists on a graph without edges
+            graph.es["weight"] if graph.ecount() else None,
+            algorithm,
+            params,
+            resolution,
         )
+        params["modularity_resolution"] = resolution
+
+        # Convert to {gene_id: cluster_id} mapping, ordered by cluster
+        gene_ids = graph.vs["gene_id"] if graph.vcount() else []
+        gene_to_cluster = {
+            gene_ids[vertex_idx]: cluster_id
+            for cluster_id, vertex_idx in sorted(zip(membership, range(len(gene_ids)), strict=True))
+        }
+        num_clusters = len(set(membership))
 
         logger.sync_info(
             f"Detected communities using {algorithm}",
-            num_clusters=len(partition),
+            num_clusters=num_clusters,
             algorithm=algorithm,
             modularity=round(modularity, 3),
             nodes=graph.vcount(),
