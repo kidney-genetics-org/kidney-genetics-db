@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.core.orcid import validate_orcid
 from app.schemas.auth import ClinicalGroupKey
-from app.schemas.gene_disease_association import RelationshipType
 
 ReviewDecisionType = Literal[
     "release",
@@ -262,7 +261,7 @@ class QueueAssociationItem(BaseModel):
     association_id: int
     disease_id: str
     disease_name: str
-    relationship_type: RelationshipType
+    relationship_type: Literal["mendelian", "susceptibility"]
     risk_allele: str | None = None
     evidence_strength: str
     approval_kind: Literal["human", "ai"] | None = None
