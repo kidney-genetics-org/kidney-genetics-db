@@ -159,6 +159,19 @@ export const updateUser = async (userId: number, updates: Partial<User>): Promis
 }
 
 /**
+ * Email an account a new set-password link (admin only); without email the link comes back
+ */
+export const resendInvite = async (
+  userId: number
+): Promise<{ email: string; invite_url: string | null }> => {
+  const response = await apiClient.post<{ email: string; invite_url: string | null }>(
+    `/api/auth/users/${userId}/invite`
+  )
+
+  return response.data
+}
+
+/**
  * Delete user (admin only)
  */
 export const deleteUser = async (userId: number): Promise<{ detail: string }> => {

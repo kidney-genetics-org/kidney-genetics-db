@@ -1,10 +1,12 @@
 """Admin reviewer invitation flow and Gene Curator Phase 1 seam."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core.config import settings
+from app.core.exceptions import ResourceConflictError
 from app.core.security import create_access_token
 from app.models.user import User
 from app.services import user_invites
@@ -131,3 +133,57 @@ async def test_inviting_a_deactivated_user_says_so(async_client, db_session, mon
     assert "deactivated account" in resp.text
     db_session.refresh(left)
     assert (left.role, left.is_active) == ("viewer", False)
+
+
+@pytest.mark.integration
+async def test_resend_invite_replaces_the_link(async_client, db_session, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.org")
+    sender = AsyncMock()
+    monkeypatch.setattr("app.services.notifications.send_email", sender)
+    admin = get_or_create_user(db_session, "re_adm", "re_adm@example.org", "Pw-1!", "admin")
+    user = get_or_create_user(db_session, "re_rev", "re_rev@example.org", "Pw-1!", "reviewer")
+    old_token = user_invites.renew_invite_token(user)
+    db_session.commit()
+
+    resp = await async_client.post(f"/api/auth/users/{user.id}/invite", headers=_bearer(admin))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"email": user.email, "invite_url": None}  # the link is only mailed
+    assert sender.await_args.args[0] == user.email
+    token = sender.await_args.args[2].split("token=")[1].split()[0]
+    db_session.refresh(user)
+    days_left = (user.password_reset_expires - datetime.now(UTC)).total_seconds() / 86400
+    assert 6.9 < days_left <= user_invites.INVITE_VALID_DAYS
+
+    async def _reset(value: str) -> int:
+        body = {"token": value, "new_password": "New-Passw0rd!"}
+        return (await async_client.post("/api/auth/reset-password", json=body)).status_code
+
+    assert await _reset(old_token) == 400
+    assert await _reset(token) == 200
+
+
+@pytest.mark.integration
+async def test_resend_invite_refusals_and_link_without_email(
+    async_client, db_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    admin = get_or_create_user(db_session, "re_adm2", "re_adm2@example.org", "Pw-1!", "admin")
+    user = get_or_create_user(db_session, "re_rev2", "re_rev2@example.org", "Pw-1!", "reviewer")
+
+    async def _invite(user_id: int, by: User):
+        return await async_client.post(f"/api/auth/users/{user_id}/invite", headers=_bearer(by))
+
+    assert (await _invite(user.id, user)).status_code == 403
+    assert (await _invite(999_999_999, admin)).status_code == 404
+    assert (await _invite(admin.id, admin)).status_code == 409
+    assert "/reset-password?token=" in (await _invite(user.id, admin)).json()["invite_url"]
+
+    def _refuse(_db, _user) -> None:
+        raise ResourceConflictError("User", "unproven")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.api.endpoints.auth.refuse_unproven_account", _refuse)
+        assert (await _invite(user.id, admin)).status_code == 409
+    user.is_active = False
+    db_session.commit()
+    assert (await _invite(user.id, admin)).status_code == 409

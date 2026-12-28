@@ -32,6 +32,8 @@ vi.mock('@/api/reviews', async original => ({
   ...(await original<object>()),
   reviewsApi: { provisionGeneCurator }
 }))
+const resendInvite = vi.hoisted(() => vi.fn())
+vi.mock('@/api/auth', async original => ({ ...(await original<object>()), resendInvite }))
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 vi.stubGlobal('logService', { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 vi.stubGlobal(
@@ -227,6 +229,26 @@ describe('AdminUserManagement answers that arrive late', () => {
     expect(confirm().hasAttribute('aria-disabled')).toBe(false)
     await click('Delete')
     expect(dialog()).toBeNull()
+  })
+
+  it('resends an invite after a confirmation and shows the link only without email', async () => {
+    const invite = () =>
+      [...actions('curator1')].find(b => b.getAttribute('aria-label')?.startsWith('Resend'))!
+    resendInvite.mockResolvedValueOnce({ email: user.email, invite_url: null })
+    invite().click()
+    await flushPromises()
+    expect(resendInvite).not.toHaveBeenCalled()
+    await click('Send link')
+    expect(resendInvite).toHaveBeenCalledExactlyOnceWith(user.id)
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+
+    resendInvite.mockResolvedValueOnce({ email: user.email, invite_url: 'https://x.test/t' })
+    invite().click()
+    await flushPromises()
+    await click('Send link')
+    expect(document.querySelector('[role="alertdialog"]')!.textContent).toContain(
+      'https://x.test/t'
+    )
   })
 
   it('offers no Gene Curator account for an inactive user', async () => {
