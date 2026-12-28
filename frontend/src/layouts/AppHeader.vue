@@ -36,7 +36,14 @@ import {
   ClipboardCheck
 } from 'lucide-vue-next'
 // Lazy: keeps the form/validation libraries (vee-validate, zod) off every public page
-const LoginModal = defineAsyncComponent(() => import('@/components/auth/LoginModal.vue'))
+const LoginModal = defineAsyncComponent({
+  loader: () => import('@/components/auth/LoginModal.vue'),
+  onError: (_error, _retry, fail) => {
+    // The sign-in page works without the dialog; a full load also gets the current build
+    window.location.assign('/login')
+    fail()
+  }
+})
 
 const route = useRoute()
 const router = useRouter()

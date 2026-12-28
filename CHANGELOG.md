@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.39.1] - 2026-12-28
+
+Backend and frontend 0.39.1; MCP server 1.0.1.
+
+### Changed
+
+- **Log cleanup**: Debug entries are kept for 7 days, all others for the configured time (30 days by default). When most of the log table is empty space, the daily cleanup gives it back to the disk; before, the table grew to 1.9 GB for 32 MB of logs. The warning about a large log table comes at most once a day. Migration 0039 changes vacuum settings only.
+
+### Fixed
+
+- **Login button**: If the login dialog cannot be loaded, the sign-in page opens; before, nothing happened.
+
 ## [0.39.0] - 2026-12-28
 
 Backend and frontend 0.39.0; MCP server 1.0.1.
