@@ -93,7 +93,7 @@ def submit_review(
     db: Session = Depends(get_db),
     reviewer: User = Depends(require_reviewer),
 ) -> SubmittedReviewResponse:
-    """Submit an expert review decision on an assigned AI-curated association."""
+    """Submit a review of an assigned AI-curated association, or change your submitted one."""
     return expert_review_service.submit_review(db, association_id, body, reviewer)
 
 

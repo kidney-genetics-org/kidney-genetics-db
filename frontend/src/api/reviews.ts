@@ -8,7 +8,7 @@ import type { EvidenceStrength } from './curation'
 export type ReviewState = 'in_review' | 'changes_requested' | 'under_discussion'
 export type ReviewDecision =
   'release' | 'release_minor_edits' | 'do_not_release' | 'outside_expertise'
-/** 'withdrawn' is set by the page: the API leaves out a gene that was taken back */
+/** 'withdrawn': taken back. The API sends it only if the reviewer had already reviewed a record */
 export type AssignmentState = 'assigned' | 'completed' | 'declined' | 'withdrawn'
 
 export interface ReviewChecks {
@@ -134,6 +134,8 @@ export interface MyQueueResponse {
   can_pull_next: boolean
   available_groups: string[]
   rows: QueueGeneRow[]
+  /** Genes reviewed in other batches, newest first */
+  earlier_rows: QueueGeneRow[]
 }
 
 export interface BatchAssignResponse {
@@ -154,6 +156,8 @@ export interface ExistingReviewSummary {
   decision: ReviewDecision
   comment: string | null
   created_at: string
+  /** Why the review can no longer be changed; empty if it can */
+  revision_blocked?: string | null
 }
 
 export interface GeneReviewContext {
