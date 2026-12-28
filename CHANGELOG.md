@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.38.0] - 2026-12-28
+
+Backend and frontend 0.38.0; MCP server 1.0.1.
+
+### Added
+
+- **Change a submitted review (#657, #658)**: Reviewers can change their own submitted review until a curator confirms the record, its content changes, or the gene goes to another reviewer. Every version stays on file. My reviews lists genes from other batches under "Earlier reviews".
+
 ## [0.37.0] - 2026-12-28
 
 Backend and frontend 0.37.0; MCP server 1.0.1.
