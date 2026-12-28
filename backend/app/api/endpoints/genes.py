@@ -2,9 +2,12 @@
 Gene API endpoints - JSON:API compliant using reusable components
 """
 
+import csv
 import hashlib
+import io
+import json
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, text
@@ -183,6 +186,212 @@ def transform_gene_to_jsonapi(results: Any) -> list[dict[str, Any]]:
     return data
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value: Any) -> Any:
+    """Guard string cells against spreadsheet formula injection (OWASP CSV injection)."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
+
+def _build_gene_list_clauses(
+    *,
+    search: str | None,
+    score_range: tuple[float | None, float | None],
+    count_range: tuple[int | None, int | None],
+    filter_source: str | None,
+    hide_zero_scores: bool,
+    filter_tier: str | None,
+    filter_group: str | None,
+    filter_renal_neoplasia: bool | None,
+    filter_ids: str | None,
+    sort: str | None,
+) -> tuple[str, str, dict[str, Any], str]:
+    """Build parameterized WHERE and ORDER BY clauses shared by list and export endpoints."""
+    base_where_clauses: list[str] = ["1=1"]
+    query_params: dict[str, Any] = {}
+
+    if search:
+        base_where_clauses.append(
+            "(g.approved_symbol ILIKE :search ESCAPE '\\' OR g.hgnc_id ILIKE :search ESCAPE '\\')"
+        )
+        escaped = search.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
+        query_params["search"] = f"%{escaped}%"
+
+    min_score, max_score = score_range
+    if min_score is not None:
+        base_where_clauses.append("gs.percentage_score >= :min_score")
+        query_params["min_score"] = min_score
+
+    if max_score is not None:
+        base_where_clauses.append("gs.percentage_score <= :max_score")
+        query_params["max_score"] = max_score
+
+    min_count, max_count = count_range
+    if min_count is not None:
+        base_where_clauses.append("gs.evidence_count >= :min_count")
+        query_params["min_count"] = min_count
+
+    if max_count is not None:
+        base_where_clauses.append("gs.evidence_count <= :max_count")
+        query_params["max_count"] = max_count
+
+    if filter_source:
+        base_where_clauses.append(
+            "EXISTS (SELECT 1 FROM gene_evidence ge2 WHERE ge2.gene_id = g.id AND ge2.source_name = :source)"
+        )
+        query_params["source"] = filter_source
+
+    if filter_tier:
+        valid_tiers = [
+            "comprehensive_support",
+            "multi_source_support",
+            "established_support",
+            "preliminary_evidence",
+            "minimal_evidence",
+        ]
+        requested_tiers = [t.strip() for t in filter_tier.split(",") if t.strip()]
+        invalid_tiers = [t for t in requested_tiers if t not in valid_tiers]
+        if invalid_tiers:
+            raise ValidationError(
+                field="filter[tier]",
+                reason=f"Invalid tier(s): {', '.join(invalid_tiers)}. Must be one of: {', '.join(valid_tiers)}",
+            )
+        if requested_tiers:
+            base_where_clauses.append("gs.evidence_tier = ANY(:filter_tiers)")
+            query_params["filter_tiers"] = requested_tiers
+
+    if filter_group:
+        valid_groups = ["well_supported", "emerging_evidence"]
+        if filter_group not in valid_groups:
+            raise ValidationError(
+                field="filter[group]",
+                reason=f"Invalid group. Must be one of: {', '.join(valid_groups)}",
+            )
+        base_where_clauses.append("gs.evidence_group = :group")
+        query_params["group"] = filter_group
+
+    if filter_renal_neoplasia is not None:
+        base_where_clauses.append(
+            RENAL_NEOPLASIA_SQL if filter_renal_neoplasia else f"NOT {RENAL_NEOPLASIA_SQL}"
+        )
+
+    if filter_ids:
+        requested_ids = []
+        for id_str in filter_ids.split(","):
+            id_str = id_str.strip()
+            if id_str.isdecimal():  # isdigit() also accepts "²", which int() rejects
+                requested_ids.append(int(id_str))
+
+        if not requested_ids:
+            raise ValidationError(field="filter[ids]", reason="No valid gene IDs provided")
+
+        max_gene_ids = API_DEFAULTS_CONFIG.get("max_gene_ids", 5000)
+        if len(requested_ids) > max_gene_ids:
+            raise ValidationError(
+                field="filter[ids]", reason=f"Maximum {max_gene_ids} gene IDs allowed per request"
+            )
+
+        base_where_clauses.append("g.id = ANY(:gene_ids)")
+        query_params["gene_ids"] = requested_ids
+
+        logger.sync_debug(
+            "Filtering by gene IDs", count=len(requested_ids), first_five=requested_ids[:5]
+        )
+
+    base_where_clause = " AND ".join(base_where_clauses)
+    where_clauses = (
+        [*base_where_clauses, "gs.percentage_score > 0"] if hide_zero_scores else base_where_clauses
+    )
+    where_clause = " AND ".join(where_clauses)
+
+    sort_fields: list[str] = []
+    if sort:
+        field_mapping = {
+            "id": "g.id",
+            "symbol": "g.approved_symbol",
+            "approved_symbol": "g.approved_symbol",
+            "hgnc_id": "g.hgnc_id",
+            "score": "evidence_score",
+            "evidence_score": "evidence_score",
+            "count": "evidence_count",
+            "evidence_count": "evidence_count",
+            "created_at": "g.created_at",
+            "updated_at": "g.updated_at",
+            "evidence_tier": "tier_sort_order",
+            "evidence_group": "group_sort_order",
+        }
+        for field in sort.split(","):
+            field = field.strip()
+            if field:
+                if field.startswith("-"):
+                    column = field[1:]
+                    direction = "DESC NULLS LAST"
+                else:
+                    column = field.lstrip("+")
+                    direction = "ASC NULLS FIRST"
+                if column in field_mapping:
+                    sort_fields.append(f"{field_mapping[column]} {direction}")
+    else:
+        sort_fields = ["evidence_score DESC NULLS LAST", "g.approved_symbol ASC"]
+    # Unique final key: without it, LIMIT/OFFSET over ties repeats or skips genes.
+    sort_clause = f" ORDER BY {', '.join([*sort_fields, 'g.id ASC'])}"
+
+    return base_where_clause, where_clause, query_params, sort_clause
+
+
+def _gene_select_sql(where_clause: str, sort_clause: str, *, paginated: bool) -> str:
+    limit_sql = "LIMIT :limit OFFSET :offset" if paginated else ""
+    return f"""
+        WITH evidence_agg AS (
+            SELECT gene_id,
+                   COUNT(*) as evidence_count,
+                   array_agg(DISTINCT source_name ORDER BY source_name) as sources
+            FROM gene_evidence
+            GROUP BY gene_id
+        ), page AS MATERIALIZED (
+        SELECT
+            g.id,
+            g.hgnc_id,
+            g.approved_symbol,
+            g.aliases,
+            g.created_at,
+            g.updated_at,
+            COALESCE(ea.evidence_count, 0) as evidence_count,
+            gs.percentage_score as evidence_score,
+            gs.evidence_tier,
+            gs.evidence_group,
+            CASE gs.evidence_tier
+                WHEN 'comprehensive_support' THEN 1
+                WHEN 'multi_source_support' THEN 2
+                WHEN 'established_support' THEN 3
+                WHEN 'preliminary_evidence' THEN 4
+                WHEN 'minimal_evidence' THEN 5
+                ELSE 999
+            END as tier_sort_order,
+            CASE gs.evidence_group
+                WHEN 'well_supported' THEN 1
+                WHEN 'emerging_evidence' THEN 2
+                ELSE 999
+            END as group_sort_order,
+            COALESCE(ea.sources, ARRAY[]::text[]) as sources
+        FROM genes g
+        LEFT JOIN gene_scores gs ON gs.gene_id = g.id
+        LEFT JOIN evidence_agg ea ON ea.gene_id = g.id
+        WHERE {where_clause}
+        {sort_clause}
+        {limit_sql}
+        )
+        SELECT g.*, {RENAL_NEOPLASIA_SQL} as renal_neoplasia
+        FROM page g
+        {sort_clause}
+    """
+
+
 @router.get("/", response_model=dict)
 @limiter.limit(LIMIT_GENE_LIST)
 @jsonapi_endpoint(
@@ -255,113 +464,18 @@ async def get_genes(
     # If caching is needed in future, cache key MUST include page number:
     # cache_key = f"genes_ids_{filter_ids}_page{page_number}"
 
-    # Build WHERE clauses without hide_zero_scores first so we can count filtered totals & hidden zeros in one query
-    base_where_clauses: list[str] = ["1=1"]
-    query_params: dict[str, Any] = {}
-
-    # Apply filters
-    if search:
-        base_where_clauses.append(
-            "(g.approved_symbol ILIKE :search ESCAPE '\\' OR g.hgnc_id ILIKE :search ESCAPE '\\')"
-        )
-        escaped = search.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
-        query_params["search"] = f"%{escaped}%"
-
-    min_score, max_score = score_range
-    if min_score is not None:
-        base_where_clauses.append("gs.percentage_score >= :min_score")
-        query_params["min_score"] = min_score
-
-    if max_score is not None:
-        base_where_clauses.append("gs.percentage_score <= :max_score")
-        query_params["max_score"] = max_score
-
-    min_count, max_count = count_range
-    if min_count is not None:
-        base_where_clauses.append("gs.evidence_count >= :min_count")
-        query_params["min_count"] = min_count
-
-    if max_count is not None:
-        base_where_clauses.append("gs.evidence_count <= :max_count")
-        query_params["max_count"] = max_count
-
-    if filter_source:
-        base_where_clauses.append(
-            "EXISTS (SELECT 1 FROM gene_evidence ge2 WHERE ge2.gene_id = g.id AND ge2.source_name = :source)"
-        )
-        query_params["source"] = filter_source
-
-    # Filter by evidence tier (supports multiple tiers with OR logic)
-    if filter_tier:
-        valid_tiers = [
-            "comprehensive_support",
-            "multi_source_support",
-            "established_support",
-            "preliminary_evidence",
-            "minimal_evidence",
-        ]
-        # Parse comma-separated tiers
-        requested_tiers = [t.strip() for t in filter_tier.split(",") if t.strip()]
-
-        # Validate all requested tiers
-        invalid_tiers = [t for t in requested_tiers if t not in valid_tiers]
-        if invalid_tiers:
-            raise ValidationError(
-                field="filter[tier]",
-                reason=f"Invalid tier(s): {', '.join(invalid_tiers)}. Must be one of: {', '.join(valid_tiers)}",
-            )
-
-        if requested_tiers:
-            base_where_clauses.append("gs.evidence_tier = ANY(:filter_tiers)")
-            query_params["filter_tiers"] = requested_tiers
-
-    # Filter by evidence group
-    if filter_group:
-        valid_groups = ["well_supported", "emerging_evidence"]
-        if filter_group not in valid_groups:
-            raise ValidationError(
-                field="filter[group]",
-                reason=f"Invalid group. Must be one of: {', '.join(valid_groups)}",
-            )
-        base_where_clauses.append("gs.evidence_group = :group")
-        query_params["group"] = filter_group
-
-    if filter_renal_neoplasia is not None:
-        base_where_clauses.append(
-            RENAL_NEOPLASIA_SQL if filter_renal_neoplasia else f"NOT {RENAL_NEOPLASIA_SQL}"
-        )
-
-    # NEW: Filter by gene IDs (for URL state restoration)
-    if filter_ids:
-        # Parse and validate gene IDs
-        requested_ids = []
-        for id_str in filter_ids.split(","):
-            id_str = id_str.strip()
-            if id_str.isdecimal():  # isdigit() also accepts "²", which int() rejects
-                requested_ids.append(int(id_str))
-
-        if not requested_ids:
-            raise ValidationError(field="filter[ids]", reason="No valid gene IDs provided")
-
-        # Limit to prevent abuse (uses configuration, not hardcoded)
-        max_gene_ids = API_DEFAULTS_CONFIG.get("max_gene_ids", 5000)
-        if len(requested_ids) > max_gene_ids:
-            raise ValidationError(
-                field="filter[ids]", reason=f"Maximum {max_gene_ids} gene IDs allowed per request"
-            )
-
-        base_where_clauses.append("g.id = ANY(:gene_ids)")
-        query_params["gene_ids"] = requested_ids
-
-        logger.sync_debug(
-            "Filtering by gene IDs", count=len(requested_ids), first_five=requested_ids[:5]
-        )
-
-    base_where_clause = " AND ".join(base_where_clauses)
-    where_clauses = (
-        [*base_where_clauses, "gs.percentage_score > 0"] if hide_zero_scores else base_where_clauses
+    base_where_clause, where_clause, query_params, sort_clause = _build_gene_list_clauses(
+        search=search,
+        score_range=score_range,
+        count_range=count_range,
+        filter_source=filter_source,
+        hide_zero_scores=hide_zero_scores,
+        filter_tier=filter_tier,
+        filter_group=filter_group,
+        filter_renal_neoplasia=filter_renal_neoplasia,
+        filter_ids=filter_ids,
+        sort=sort,
     )
-    where_clause = " AND ".join(where_clauses)
 
     # Compute filtered total and zero-score count in one query under active filters
     count_query = f"""
@@ -373,90 +487,8 @@ async def get_genes(
         WHERE {base_where_clause}
     """
 
-    # Build sort clause
-    sort_fields: list[str] = []
-    if sort:
-        field_mapping = {
-            "id": "g.id",
-            "symbol": "g.approved_symbol",
-            "approved_symbol": "g.approved_symbol",
-            "hgnc_id": "g.hgnc_id",
-            "score": "evidence_score",
-            "evidence_score": "evidence_score",
-            "count": "evidence_count",
-            "evidence_count": "evidence_count",
-            "created_at": "g.created_at",
-            "updated_at": "g.updated_at",
-            "evidence_tier": "tier_sort_order",
-            "evidence_group": "group_sort_order",
-        }
-
-        for field in sort.split(","):
-            field = field.strip()
-            if field:
-                if field.startswith("-"):
-                    column = field[1:]
-                    direction = "DESC NULLS LAST"
-                else:
-                    column = field.lstrip("+")
-                    direction = "ASC NULLS FIRST"
-
-                if column in field_mapping:
-                    sort_fields.append(f"{field_mapping[column]} {direction}")
-    else:
-        sort_fields = ["evidence_score DESC NULLS LAST", "g.approved_symbol ASC"]
-    # Unique final key: without it, LIMIT/OFFSET over ties repeats or skips genes.
-    sort_clause = f" ORDER BY {', '.join([*sort_fields, 'g.id ASC'])}"
-
     # Data query - sources and evidence_count fetched via CTE for efficiency
-    # Note: Uses a CTE to pre-aggregate evidence data instead of correlated subqueries.
-    # renal_neoplasia is read only for the page's genes: inside the paged query the planner
-    # detoasts every HPO annotation. The outer query aliases the page as ``g``, so the sort
-    # clause (output columns and g.*) holds in both.
-    data_query = f"""
-        WITH evidence_agg AS (
-            SELECT gene_id,
-                   COUNT(*) as evidence_count,
-                   array_agg(DISTINCT source_name ORDER BY source_name) as sources
-            FROM gene_evidence
-            GROUP BY gene_id
-        ), page AS MATERIALIZED (
-        SELECT
-            g.id,
-            g.hgnc_id,
-            g.approved_symbol,
-            g.aliases,
-            g.created_at,
-            g.updated_at,
-            COALESCE(ea.evidence_count, 0) as evidence_count,
-            gs.percentage_score as evidence_score,
-            gs.evidence_tier,
-            gs.evidence_group,
-            CASE gs.evidence_tier
-                WHEN 'comprehensive_support' THEN 1
-                WHEN 'multi_source_support' THEN 2
-                WHEN 'established_support' THEN 3
-                WHEN 'preliminary_evidence' THEN 4
-                WHEN 'minimal_evidence' THEN 5
-                ELSE 999
-            END as tier_sort_order,
-            CASE gs.evidence_group
-                WHEN 'well_supported' THEN 1
-                WHEN 'emerging_evidence' THEN 2
-                ELSE 999
-            END as group_sort_order,
-            COALESCE(ea.sources, ARRAY[]::text[]) as sources
-        FROM genes g
-        LEFT JOIN gene_scores gs ON gs.gene_id = g.id
-        LEFT JOIN evidence_agg ea ON ea.gene_id = g.id
-        WHERE {where_clause}
-        {sort_clause}
-        LIMIT :limit OFFSET :offset
-        )
-        SELECT g.*, {RENAL_NEOPLASIA_SQL} as renal_neoplasia
-        FROM page g
-        {sort_clause}
-    """
+    data_query = _gene_select_sql(where_clause, sort_clause, paginated=True)
 
     # Apply pagination
     page_number = params["page_number"]
@@ -538,6 +570,109 @@ async def get_genes(
     # This prevents the pagination bug where all pages return the same cached result
 
     return response
+
+
+@router.get("/export")
+@limiter.limit(LIMIT_GENE_LIST)
+async def export_genes(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    format: Literal["csv", "json"] = Query("csv", description="Export format: csv or json"),
+    search: str | None = Depends(get_search_filter),
+    score_range: tuple[float | None, float | None] = Depends(
+        get_range_filters("score", min_ge=0, max_le=100)
+    ),
+    count_range: tuple[int | None, int | None] = Depends(get_range_filters("count", min_ge=0)),
+    filter_source: str | None = Query(None, alias="filter[source]"),
+    hide_zero_scores: bool = Query(
+        default=API_DEFAULTS_CONFIG.get("hide_zero_scores", True),
+        alias="filter[hide_zero_scores]",
+    ),
+    filter_tier: str | None = Query(None, alias="filter[tier]"),
+    filter_group: str | None = Query(None, alias="filter[group]"),
+    filter_renal_neoplasia: bool | None = Query(None, alias="filter[renal_neoplasia]"),
+    filter_ids: str | None = Query(None, alias="filter[ids]"),
+    sort: str | None = Depends(get_sort_param("-evidence_score,approved_symbol")),
+) -> Response:
+    """Export all genes matching the active filters as CSV or JSON in a single request (#559)."""
+    _, where_clause, query_params, sort_clause = _build_gene_list_clauses(
+        search=search,
+        score_range=score_range,
+        count_range=count_range,
+        filter_source=filter_source,
+        hide_zero_scores=hide_zero_scores,
+        filter_tier=filter_tier,
+        filter_group=filter_group,
+        filter_renal_neoplasia=filter_renal_neoplasia,
+        filter_ids=filter_ids,
+        sort=sort,
+    )
+    data_query = _gene_select_sql(where_clause, sort_clause, paginated=False)
+
+    def _run_export() -> list[Any]:
+        rows = db.execute(text(data_query), query_params).fetchall()
+        release_connection(db)
+        return list(rows)
+
+    rows = await run_in_threadpool(_run_export)
+    records = [
+        {
+            "id": row[0],
+            "hgnc_id": row[1],
+            "approved_symbol": row[2],
+            "aliases": list(row[3]) if row[3] else [],
+            "evidence_count": row[6],
+            "evidence_score": float(row[7]) if row[7] is not None else None,
+            "evidence_tier": row[8],
+            "evidence_group": row[9],
+            "sources": list(row[12]) if row[12] else [],
+            "renal_neoplasia": bool(row[13]),
+        }
+        for row in rows
+    ]
+
+    if format == "json":
+        return Response(
+            content=json.dumps(records, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="kidney-genetics-genes.json"'},
+        )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(
+        [
+            "approved_symbol",
+            "hgnc_id",
+            "aliases",
+            "evidence_score",
+            "evidence_tier",
+            "evidence_group",
+            "evidence_count",
+            "sources",
+            "renal_neoplasia",
+        ]
+    )
+    for rec in records:
+        writer.writerow(
+            [
+                _csv_safe_cell(rec["approved_symbol"]),
+                _csv_safe_cell(rec["hgnc_id"]),
+                _csv_safe_cell(";".join(rec["aliases"])),
+                "" if rec["evidence_score"] is None else rec["evidence_score"],
+                _csv_safe_cell(rec["evidence_tier"]),
+                _csv_safe_cell(rec["evidence_group"]),
+                rec["evidence_count"],
+                _csv_safe_cell(";".join(rec["sources"])),
+                rec["renal_neoplasia"],
+            ]
+        )
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="kidney-genetics-genes.csv"'},
+    )
 
 
 @router.get("/resolve", response_model=dict)

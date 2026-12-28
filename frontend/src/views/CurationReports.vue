@@ -15,6 +15,17 @@
       >
         {{ f.label }}<template v-if="f.value === 'open' && openCount"> ({{ openCount }})</template>
       </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        class="ml-auto"
+        :disabled="!reports.length || loading"
+        aria-label="Export reports as CSV"
+        @click="exportCsv"
+      >
+        <Download class="size-4" aria-hidden="true" />
+        Export CSV
+      </Button>
     </div>
 
     <DataState
@@ -75,9 +86,11 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import { Download } from 'lucide-vue-next'
 import { curationReportsApi, type Report, type ReportStatus } from '@/api/curationReports'
 import { DataState, PageHeader, PAGE_CONTAINER } from '@/components/shared'
 import { Button } from '@/components/ui/button'
+import { downloadFile, isoDate, toCsv } from '@/utils/csv'
 import {
   Table,
   TableBody,
@@ -127,6 +140,24 @@ async function setStatus(report: Report, status: ReportStatus) {
   } catch {
     error.value = 'Could not update the report.'
   }
+}
+
+function exportCsv() {
+  const headers = ['Gene', 'Type', 'Message', 'Reporter', 'Email', 'Date', 'Status']
+  const rows = reports.value.map(r => [
+    r.gene_symbol,
+    r.kind,
+    r.message,
+    r.reporter_name || 'Anonymous',
+    r.reporter_email || '',
+    r.created_at.slice(0, 10),
+    r.status
+  ])
+  downloadFile(
+    toCsv(headers, rows),
+    `curation-reports-${filter.value ?? 'all'}-${isoDate()}.csv`,
+    'text/csv;charset=utf-8'
+  )
 }
 
 onMounted(load)
