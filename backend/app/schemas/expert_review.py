@@ -275,7 +275,7 @@ class QueueGeneRow(BaseModel):
     assignment_id: int
     gene_id: int
     gene_symbol: str
-    state: Literal["assigned", "completed", "declined"]
+    state: Literal["assigned", "completed", "declined", "withdrawn"]  # withdrawn: earlier_rows only
     assigned_at: datetime
     due_at: datetime
     completed_at: datetime | None = None
@@ -291,6 +291,7 @@ class MyQueueResponse(BaseModel):
     can_pull_next: bool = False
     available_groups: list[str] = []
     rows: list[QueueGeneRow] = []
+    earlier_rows: list[QueueGeneRow] = []  # reviewed in other batches, newest first
 
 
 class OpenCountResponse(BaseModel):
@@ -305,6 +306,7 @@ class ExistingReviewSummary(BaseModel):
     decision: ReviewDecisionType
     comment: str | None
     created_at: datetime
+    revision_blocked: str | None = None  # why the review can no longer be changed; null: it can
 
 
 class GeneReviewContextResponse(BaseModel):

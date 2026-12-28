@@ -2,9 +2,10 @@
 
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import column, func, or_, table, text
+from sqlalchemy import DateTime, column, exists, func, or_, table, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -15,6 +16,7 @@ from app.models.expert_review import GdaReview, ReviewAssignment
 from app.models.gene import Gene
 from app.models.gene_disease_association import CLINICAL_GROUPS
 from app.models.gene_disease_association import GeneDiseaseAssociation as GDA
+from app.models.gene_disease_association import GeneDiseaseAssociationEvent as Event
 from app.models.user import REVIEWER_ROLES, User
 from app.schemas.expert_review import (
     AdminGroupRow,
@@ -37,11 +39,24 @@ from app.schemas.expert_review import (
 )
 from app.schemas.gene_disease_association import ReviewDecision
 from app.services import gene_disease_association_service as gda_service
+from app.services.gene_curator_import import METADATA
 
 logger = get_logger(__name__)
 
 BATCH_SIZE = 10
 BATCH_DUE_DAYS = 21
+
+# Decision on a record -> its new review_state and the event logged for a first review
+REVIEW_OUTCOMES: dict[str, tuple[str | None, str]] = {
+    "release": (None, "review_release"),
+    "release_minor_edits": ("changes_requested", "review_minor_edits"),
+    "do_not_release": ("under_discussion", "review_discuss"),
+}
+REVISE = "review_revise"
+# Timestamps are not content, and to_jsonb writes them in the session's time zone
+_UNREVIEWED_FIELDS = gda_service.BOOKKEEPING_FIELDS | {
+    c.name for c in GDA.__table__.columns if isinstance(c.type, DateTime)
+}
 
 _gene_scores = table("gene_scores", column("gene_id"), column("percentage_score"))
 
@@ -553,22 +568,83 @@ def admin_release_assignment(
     return response
 
 
+def _revision_blocked(db: Session, record: GDA, review: GdaReview) -> str | None:
+    """Why `review`, its reviewer's latest one of `record`, can no longer be changed.
+
+    None if it can: it still is the latest decision, on the content the record has now.
+    """
+    if record.status != "published" or record.approval_kind != "ai":
+        return "the record is no longer a published AI-approved record"
+    other_assignment = exists().where(
+        ReviewAssignment.gene_id == record.gene_id,
+        ReviewAssignment.state == "assigned",
+        ReviewAssignment.reviewer_id != review.reviewer_id,
+    )
+    newer_review = exists().where(GdaReview.association_id == record.id, GdaReview.id > review.id)
+    if db.query(or_(other_assignment, newer_review)).scalar():
+        return "another reviewer has reviewed this gene since or is reviewing it now"
+
+    # A review and its event share a transaction, and so now()
+    decided = (
+        db.query(Event)
+        .filter(
+            Event.association_id == record.id,
+            Event.user_id == review.reviewer_id,
+            Event.at == review.created_at,
+            Event.action.in_((REVIEW_OUTCOMES[review.decision][1], REVISE)),
+        )
+        .order_by(Event.id.desc())
+        .first()
+    )
+    if decided is None or review.assignment is None:
+        return "it cannot be verified that the content is still the one you reviewed"
+    later = {
+        action
+        for (action,) in db.query(Event.action).filter(
+            Event.association_id == record.id, Event.id > decided.id, Event.action != METADATA
+        )
+    }
+    if later & {"human_review", "publish"}:
+        return "a curator has confirmed this record since your review"
+    current = db.execute(
+        text("SELECT to_jsonb(g) FROM gene_disease_associations g WHERE id = :id"),
+        {"id": record.id},
+    ).scalar_one()
+    if later or any(
+        gda_service._content(value) != gda_service._content(decided.snapshot.get(field))
+        for field, value in current.items()
+        if field not in _UNREVIEWED_FIELDS
+    ):
+        return "the reviewed content has changed since your review"
+    return None
+
+
 def submit_review(
     db: Session,
     association_id: int,
     payload: SubmitReviewRequest,
     reviewer: User,
 ) -> SubmittedReviewResponse:
-    """Validate and record an expert review decision with stale-edit protection and event log."""
+    """Validate and record an expert review decision with stale-edit protection and event log.
+
+    On a record the reviewer already decided this revises their review: a new row and event, the
+    earlier ones stay, and the assignment is left as it is.
+    """
     gene_id = db.query(GDA.gene_id).filter(GDA.id == association_id).scalar()
     gene_records = _lock_gene_records(db, gene_id) if gene_id is not None else []
     record = gda_service._locked(db, association_id)
     gda_service._require_status(record, "published")
-    if (
-        record.approval_kind != "ai"
-        or record.human_reviewed_at is not None
-        or record.review_state != "in_review"
-    ):
+    prior = None
+    if record.human_reviewed_at is not None or record.review_state != "in_review":
+        prior = (
+            db.query(GdaReview)
+            .filter(GdaReview.association_id == record.id, GdaReview.reviewer_id == reviewer.id)
+            .order_by(GdaReview.id.desc())
+            .first()
+        )
+        if prior and prior.decision == "outside_expertise":  # gave the record back: no decision
+            prior = None
+    if record.approval_kind != "ai" or (prior is None and record.review_state != "in_review"):
         raise ResourceConflictError(
             "Association", "association is not an AI-approved record awaiting expert review"
         )
@@ -576,16 +652,28 @@ def submit_review(
         raise PermissionDeniedError("a domain expert reviewer", "submitting a review")
     gda_service._require_reviewer(record, reviewer)
 
-    assignment = (
-        db.query(ReviewAssignment)
-        .filter(
-            ReviewAssignment.gene_id == record.gene_id,
-            ReviewAssignment.reviewer_id == reviewer.id,
-            ReviewAssignment.state == "assigned",
+    if prior is not None:
+        blocked = _revision_blocked(db, record, prior)
+        if blocked:
+            raise ResourceConflictError(
+                "Association", f"your review can no longer be changed: {blocked}"
+            )
+        if payload.decision == "outside_expertise":
+            raise DomainValidationError(
+                "decision", "a submitted review cannot be changed to 'outside my expertise'"
+            )
+        assignment = prior.assignment
+    else:
+        assignment = (
+            db.query(ReviewAssignment)
+            .filter(
+                ReviewAssignment.gene_id == record.gene_id,
+                ReviewAssignment.reviewer_id == reviewer.id,
+                ReviewAssignment.state == "assigned",
+            )
+            .with_for_update()
+            .first()
         )
-        .with_for_update()
-        .first()
-    )
     if assignment is None:
         raise PermissionDeniedError("the assigned reviewer for this gene", "reviewing this record")
 
@@ -622,17 +710,12 @@ def submit_review(
     )
     db.add(review)
 
-    if payload.decision == "release":
-        record.human_reviewed_at = now
-        record.human_reviewer_id = reviewer.id
-        record.review_state = None
-        gda_service._log(db, record, "review_release", reviewer)
-    elif payload.decision == "release_minor_edits":
-        record.review_state = "changes_requested"
-        gda_service._log(db, record, "review_minor_edits", reviewer)
-    elif payload.decision == "do_not_release":
-        record.review_state = "under_discussion"
-        gda_service._log(db, record, "review_discuss", reviewer)
+    if payload.decision in REVIEW_OUTCOMES:
+        released = payload.decision == "release"
+        record.human_reviewed_at = now if released else None
+        record.human_reviewer_id = reviewer.id if released else None
+        record.review_state, action = REVIEW_OUTCOMES[payload.decision]
+        gda_service._log(db, record, REVISE if prior else action, reviewer)
     else:  # outside_expertise: return still-in-review associations of this gene to the pool
         assignment.state = "declined"
         assignment.completed_at = now
@@ -672,36 +755,18 @@ def get_open_count(db: Session, reviewer: User) -> int:
     )
 
 
-def get_my_queue(db: Session, reviewer: User) -> MyQueueResponse:
-    """Return the reviewer's current open batch (or latest batch if all done)."""
-    open_batch_num = (
-        db.query(func.min(ReviewAssignment.batch_number))
-        .filter(ReviewAssignment.reviewer_id == reviewer.id, ReviewAssignment.state == "assigned")
-        .scalar()
+def _reviewed_in(reviewer: User) -> Any:
+    """The reviewer decided on a record of this gene under this assignment."""
+    return exists().where(
+        GdaReview.assignment_id == ReviewAssignment.id,
+        GdaReview.reviewer_id == reviewer.id,
+        GdaReview.decision != "outside_expertise",
     )
-    batch_num = open_batch_num or (
-        db.query(func.max(ReviewAssignment.batch_number))
-        .filter(ReviewAssignment.reviewer_id == reviewer.id, ReviewAssignment.state != "withdrawn")
-        .scalar()
-    )
-    groups = list(reviewer.clinical_groups or [])
-    if batch_num is None:
-        return MyQueueResponse(
-            can_pull_next=bool(groups),
-            available_groups=groups,
-        )
 
-    assignments = (
-        db.query(ReviewAssignment)
-        .options(selectinload(ReviewAssignment.gene))
-        .filter(
-            ReviewAssignment.reviewer_id == reviewer.id,
-            ReviewAssignment.batch_number == batch_num,
-            ReviewAssignment.state != "withdrawn",
-        )
-        .order_by(ReviewAssignment.id.asc())
-        .all()
-    )
+
+def _queue_rows(
+    db: Session, reviewer: User, assignments: list[ReviewAssignment]
+) -> list[QueueGeneRow]:
     gene_ids = [a.gene_id for a in assignments]
     records = (
         db.query(GDA)
@@ -764,6 +829,46 @@ def get_my_queue(db: Session, reviewer: User) -> MyQueueResponse:
                 associations=items,
             )
         )
+    return rows
+
+
+def get_my_queue(db: Session, reviewer: User) -> MyQueueResponse:
+    """Return the reviewer's current open batch (or latest batch if all done), and the genes
+    they reviewed in other batches."""
+    open_batch_num = (
+        db.query(func.min(ReviewAssignment.batch_number))
+        .filter(ReviewAssignment.reviewer_id == reviewer.id, ReviewAssignment.state == "assigned")
+        .scalar()
+    )
+    batch_num = open_batch_num or (
+        db.query(func.max(ReviewAssignment.batch_number))
+        .filter(ReviewAssignment.reviewer_id == reviewer.id, ReviewAssignment.state != "withdrawn")
+        .scalar()
+    )
+    groups = list(reviewer.clinical_groups or [])
+    mine = (
+        db.query(ReviewAssignment)
+        .options(selectinload(ReviewAssignment.gene))
+        .filter(ReviewAssignment.reviewer_id == reviewer.id)
+    )
+    assignments = (
+        mine.filter(
+            ReviewAssignment.batch_number == batch_num,
+            ReviewAssignment.state != "withdrawn",
+        )
+        .order_by(ReviewAssignment.id.asc())
+        .all()
+    )
+    earlier: dict[int, ReviewAssignment] = {}  # by gene: one assigned twice is listed once
+    for asgn in (
+        mine.filter(
+            _reviewed_in(reviewer),
+            ReviewAssignment.gene_id.not_in([a.gene_id for a in assignments]),
+        )
+        .order_by(ReviewAssignment.id.desc())
+        .all()
+    ):
+        earlier.setdefault(asgn.gene_id, asgn)
 
     open_genes = sum(1 for a in assignments if a.state == "assigned")
     done_genes = len(assignments) - open_genes
@@ -775,7 +880,8 @@ def get_my_queue(db: Session, reviewer: User) -> MyQueueResponse:
         open_genes=open_genes,
         can_pull_next=(open_genes == 0 and bool(groups)),
         available_groups=groups,
-        rows=rows,
+        rows=_queue_rows(db, reviewer, assignments),
+        earlier_rows=_queue_rows(db, reviewer, list(earlier.values())),
     )
 
 
@@ -790,7 +896,8 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
         .filter(
             ReviewAssignment.gene_id == gene.id,
             ReviewAssignment.reviewer_id == reviewer.id,
-            ReviewAssignment.state != "withdrawn",
+            # A gene taken back after a partial review: the submitted review is still theirs
+            or_(ReviewAssignment.state != "withdrawn", _reviewed_in(reviewer)),
         )
         .order_by(
             (ReviewAssignment.state == "assigned").desc(),
@@ -829,6 +936,7 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
         .order_by(GdaReview.created_at.asc(), GdaReview.id.asc())
         .all()
     )
+    latest = {r.association_id: r for r in rev_rows}
     by_assoc = {
         r.association_id: ExistingReviewSummary(
             id=r.id,
@@ -838,8 +946,13 @@ def get_gene_context(db: Session, symbol: str, reviewer: User) -> GeneReviewCont
             decision=r.decision,
             comment=r.comment,
             created_at=r.created_at,
+            revision_blocked=(
+                "you returned this gene to the pool"
+                if r.decision == "outside_expertise"
+                else _revision_blocked(db, r.association, r)
+            ),
         )
-        for r in rev_rows
+        for r in latest.values()
     }
 
     return GeneReviewContextResponse(
