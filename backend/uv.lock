@@ -1705,7 +1705,7 @@ wheels = [
 
 [[package]]
 name = "kidney-genetics-db"
-version = "0.39.0"
+version = "0.39.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiolimiter" },
