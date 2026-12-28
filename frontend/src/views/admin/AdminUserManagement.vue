@@ -368,7 +368,7 @@ const sendInvite = async () => {
       showInviteDialog.value = true
       return
     }
-    toast.success(`New sign-in link sent to ${email}`, { duration: 5000 })
+    toast.success(`New sign-in link sent to ${email}, valid for 7 days`, { duration: 5000 })
     if (invitingUser.value === user) showInviteDialog.value = false
   } catch (error) {
     window.logService.error('Failed to resend invite:', error)
@@ -794,14 +794,20 @@ onMounted(() => {
     <AlertDialog v-model:open="showInviteDialog">
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Resend invite?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {{ inviteUrl ? 'New sign-in link for' : 'Send a new sign-in link to' }}
+            {{ invitingUser?.full_name || invitingUser?.username }}{{ inviteUrl ? '' : '?' }}
+          </AlertDialogTitle>
           <AlertDialogDescription v-if="inviteUrl">
             Email is off. Pass this link on to {{ invitingUser?.email }}; it is valid for 7 days:
             <span class="mt-2 block break-all select-all font-mono">{{ inviteUrl }}</span>
           </AlertDialogDescription>
           <AlertDialogDescription v-else>
-            {{ invitingUser?.email }} gets a new link to set a password, valid for 7 days. Earlier
-            links stop working; the current password works until the new link is used.
+            It goes to <strong class="break-all">{{ invitingUser?.email }}</strong> and is valid for
+            7 days. Earlier links stop working.
+            <template v-if="invitingUser?.last_login">
+              The current password works until the new link is used.
+            </template>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -59,7 +59,7 @@ const onSubmit = handleSubmit(
           </div>
           <h1 class="mb-2 text-2xl font-semibold tracking-tight">Choose a new password</h1>
           <p v-if="token" class="text-sm text-muted-foreground">
-            The link from your email is valid for one hour.
+            The link from your email works once.
           </p>
         </CardContent>
 

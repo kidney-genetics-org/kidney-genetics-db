@@ -71,7 +71,7 @@ describe('ResetPassword', () => {
 
     expect(wrapper!.find('form').exists()).toBe(false)
     expect(wrapper!.find('[role="alert"]').text()).toContain('no reset token')
-    expect(wrapper!.text()).not.toContain('valid for one hour')
+    expect(wrapper!.text()).not.toContain('works once')
   })
 
   it('shows an expired or used token error from the API', async () => {
