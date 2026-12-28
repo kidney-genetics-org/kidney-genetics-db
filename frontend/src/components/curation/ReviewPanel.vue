@@ -11,7 +11,7 @@ import {
   Pencil
 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
-import { isPublicUrl, type Association } from '@/api/curation'
+import { associationKind, isPublicUrl, type Association } from '@/api/curation'
 import {
   QUICK_COMMENT_TEMPLATES,
   REVIEW_CHECK_ITEMS,
@@ -24,7 +24,17 @@ import {
   type SubmittedReviewResponse
 } from '@/api/reviews'
 import ReviewChip from '@/components/curation/ReviewChip.vue'
-import { Button } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAuthStore } from '@/stores/auth'
 import { emptyChecks, useReviewDraftsStore, type ReviewDraft } from '@/stores/reviewDrafts'
@@ -127,6 +137,7 @@ type Focusable = { focus: () => void }
 const commentRef = ref<Focusable | null>(null)
 const noticeRef = ref<Focusable | null>(null)
 const closedRef = ref<Focusable | null>(null)
+const revisionRef = ref<Focusable | null>(null)
 const checkAllRef = ref<Focusable | null>(null)
 const scoreButtons = ref<Array<Focusable | null>>([])
 
@@ -161,6 +172,18 @@ const canRevise = computed(
 /** Association whose submitted review is open for changes */
 const revisingId = ref<number | null>(null)
 const isRevising = computed(() => canRevise.value && revisingId.value === props.association.id)
+/** A stored draft would change the submitted review */
+const hasUnsentChange = computed(() => {
+  const review = props.existingReview
+  const stored = draftsStore.reviewDraft(props.association.id)
+  if (!review || !stored) return false
+  return (
+    stored.score !== review.score ||
+    stored.comment.trim() !== (review.comment ?? '').trim() ||
+    REVIEW_CHECK_ITEMS.some(({ key }) => stored.checks[key] !== review.checks[key])
+  )
+})
+const confirmingDiscard = ref(false)
 
 function startRevision(): void {
   const { id, updated_at: recordVersion } = props.association
@@ -176,10 +199,17 @@ function startRevision(): void {
     })
   }
   revisingId.value = id
-  void nextTick(() => checkAllRef.value?.focus())
+  // Not a control: a second Enter must not change the review
+  void nextTick(() => revisionRef.value?.focus())
 }
 
 function cancelRevision(): void {
+  if (hasUnsentChange.value) confirmingDiscard.value = true
+  else discardRevision()
+}
+
+function discardRevision(): void {
+  confirmingDiscard.value = false
   draftsStore.saveReviewDraft(props.association.id, null)
   delete failures.value[props.association.id]
   revisingId.value = null
@@ -202,6 +232,7 @@ watch(
     if (id !== previousId) {
       openedAt = Date.now()
       reloading = false
+      confirmingDiscard.value = false
     }
     if (!reloading) return
     void nextTick(() => (isClosed.value ? closedRef : noticeRef).value?.focus())
@@ -408,7 +439,12 @@ async function submit(decision: ReviewDecision): Promise<void> {
           ]"
           @click="emit('select-association', item.id)"
         >
-          <span class="font-medium [overflow-wrap:anywhere]">{{ item.disease_name }}</span>
+          <span class="[overflow-wrap:anywhere]">
+            <span class="block font-medium">{{ item.disease_name }}</span>
+            <span class="block text-muted-foreground">
+              {{ associationKind(item) }} · {{ item.evidence_strength }}
+            </span>
+          </span>
           <ReviewChip :record="item" />
         </button>
       </div>
@@ -432,6 +468,9 @@ async function submit(decision: ReviewDecision): Promise<void> {
       <p class="text-xs text-muted-foreground tabular-nums">
         Submitted {{ existingReview.created_at.slice(0, 10) }}
       </p>
+      <p v-if="canRevise && hasUnsentChange" class="font-medium text-foreground">
+        You have an unsent change.
+      </p>
       <Button
         v-if="canRevise"
         type="button"
@@ -441,7 +480,7 @@ async function submit(decision: ReviewDecision): Promise<void> {
         @click="startRevision"
       >
         <Pencil class="size-4" aria-hidden="true" />
-        Change my review
+        {{ hasUnsentChange ? 'Continue my change' : 'Change my review' }}
       </Button>
       <template v-else-if="existingReview.revision_blocked">
         <p data-testid="revision-blocked" class="text-xs text-muted-foreground">
@@ -488,11 +527,17 @@ async function submit(decision: ReviewDecision): Promise<void> {
 
     <template v-else>
       <div
-        v-if="isRevising"
+        v-if="isRevising && existingReview"
+        ref="revisionRef"
+        tabindex="-1"
         data-testid="revision-notice"
-        class="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs"
+        class="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <p>You are changing your submitted review. It stays in force until you submit again.</p>
+        <p>
+          You are changing your submitted review ({{ DECISION_LABELS[existingReview.decision]
+          }}{{ existingReview.score === null ? '' : `, ${existingReview.score}/10` }}). It stays in
+          force until you submit again.
+        </p>
         <Button
           type="button"
           variant="outline"
@@ -502,6 +547,25 @@ async function submit(decision: ReviewDecision): Promise<void> {
         >
           Cancel
         </Button>
+        <AlertDialog v-model:open="confirmingDiscard">
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Discard your changes?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Your submitted review stays as it is.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep editing</AlertDialogCancel>
+              <AlertDialogAction
+                :class="buttonVariants({ variant: 'destructive' })"
+                @click="discardRevision"
+              >
+                Discard changes
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
       <fieldset class="m-0 space-y-1.5 border-0 p-0">
         <legend class="sr-only">Checks</legend>

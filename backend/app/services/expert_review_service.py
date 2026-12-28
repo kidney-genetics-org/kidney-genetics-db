@@ -807,6 +807,8 @@ def _queue_rows(
                     association_id=rec.id,
                     disease_id=rec.disease_id,
                     disease_name=rec.disease_name,
+                    relationship_type=rec.relationship_type,
+                    risk_allele=rec.risk_allele,
                     evidence_strength=rec.evidence_strength,
                     approval_kind=rec.approval_kind,
                     approval_model=rec.approval_model,

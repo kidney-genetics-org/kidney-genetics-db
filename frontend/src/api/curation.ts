@@ -30,6 +30,14 @@ export const RELATIONSHIP_LABELS: Record<RelationshipType, string> = {
   mendelian: 'Mendelian gene–disease validity',
   susceptibility: 'Susceptibility (risk) association'
 }
+/** Tells apart two associations of one gene with the same disease (CFH and aHUS) */
+export const associationKind = (r: {
+  relationship_type?: RelationshipType | null
+  risk_allele?: string | null
+}): string =>
+  r.relationship_type === 'susceptibility'
+    ? ['Susceptibility', r.risk_allele].filter(Boolean).join(' · ')
+    : 'Mendelian'
 export const strengthsFor = (type: RelationshipType): readonly EvidenceStrength[] =>
   type === 'susceptibility' ? SUSCEPTIBILITY_STRENGTHS : MENDELIAN_STRENGTHS
 

@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.34.0 are described
 in the GitHub release notes.
 
+## [0.38.1] - 2026-12-28
+
+Backend and frontend 0.38.1; MCP server 1.0.1.
+
+### Fixed
+
+- **Reviews of genes with several associations**: Associations with the same disease name are now told apart by type, risk allele and class in the review panel and on My reviews. After a review the page scrolls to the association that the panel shows next, and a changed review stays in view.
+- **Changing a submitted review**: A second Enter no longer clears the checks, an unsent change is announced after a reload, Cancel asks before it discards edits, and the form names the verdict in force.
+- **My reviews**: Each score is on the line of its association, and earlier reviews have an "Open" link.
+
 ## [0.38.0] - 2026-12-28
 
 Backend and frontend 0.38.0; MCP server 1.0.1.

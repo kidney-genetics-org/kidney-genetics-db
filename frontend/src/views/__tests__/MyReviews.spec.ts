@@ -95,6 +95,7 @@ const SAMPLE_QUEUE: MyQueueResponse = {
           association_id: 201,
           disease_id: 'MONDO:0004691',
           disease_name: 'autosomal dominant polycystic kidney disease',
+          relationship_type: 'mendelian',
           evidence_strength: 'Definitive',
           approval_kind: 'ai',
           approval_model: 'gpt-5',
@@ -108,6 +109,7 @@ const SAMPLE_QUEUE: MyQueueResponse = {
           association_id: 202,
           disease_id: 'MONDO:0005308',
           disease_name: 'ciliopathy',
+          relationship_type: 'mendelian',
           evidence_strength: 'Limited',
           approval_kind: 'ai',
           approval_model: 'gpt-5',
@@ -132,6 +134,7 @@ const SAMPLE_QUEUE: MyQueueResponse = {
           association_id: 203,
           disease_id: 'MONDO:0010916',
           disease_name: 'polycystic kidney disease 3 with or without polycystic liver disease',
+          relationship_type: 'mendelian',
           evidence_strength: 'Definitive',
           approval_kind: 'ai',
           approval_model: 'gpt-5',
@@ -156,6 +159,7 @@ const SAMPLE_QUEUE: MyQueueResponse = {
           association_id: 204,
           disease_id: 'MONDO:0004691',
           disease_name: 'autosomal dominant polycystic kidney disease',
+          relationship_type: 'mendelian',
           evidence_strength: 'Definitive',
           approval_kind: 'ai',
           approval_model: 'gpt-5',
@@ -237,6 +241,66 @@ describe('MyReviews view', () => {
     const earlier = w.get('[data-testid="earlier-reviews"]')
     expect(earlier.find('a[href="/curation/associations/DNAJB11"]').exists()).toBe(true)
     expect(earlier.text()).toContain('Your score: 9')
+    const open = earlier.findAll('a').filter(a => a.text() === 'Open')
+    expect(open.map(a => a.attributes('href'))).toEqual(['/curation/associations/DNAJB11'])
+  })
+
+  it('tells same-named associations apart, each with its own score', async () => {
+    const base = SAMPLE_QUEUE.rows[0]!
+    const cfh = {
+      ...base,
+      gene_symbol: 'CFH',
+      associations: [
+        { ...base.associations[0]!, disease_name: 'aHUS', your_score: 9 },
+        {
+          ...base.associations[1]!,
+          disease_name: 'aHUS',
+          relationship_type: 'susceptibility' as const,
+          risk_allele: 'CFH-H3 haplotype',
+          your_score: 0
+        }
+      ]
+    }
+    mockedReviewsApi.getMyQueue.mockResolvedValue({
+      ...SAMPLE_QUEUE,
+      rows: [cfh],
+      earlier_rows: [{ ...cfh, assignment_id: 99 }]
+    })
+    const { wrapper: w } = await mountView(MyReviews)
+
+    const lines = w.findAll('tbody tr')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]!.text()).toContain('Mendelian')
+    expect(lines[0]!.find('td.tabular-nums').text()).toBe('9')
+    expect(lines[1]!.text()).toContain('Susceptibility · CFH-H3 haplotype')
+    expect(lines[1]!.find('td.tabular-nums').text()).toBe('0')
+
+    const card = w.get('[data-testid="queue-mobile-card"]').text()
+    expect(card).toMatch(/Mendelian.*Score: 9.*Susceptibility · CFH-H3 haplotype.*Score: 0/s)
+
+    const earlier = w.get('[data-testid="earlier-reviews"]').text()
+    expect(earlier).toMatch(/Mendelian.*score: 9.*Susceptibility · CFH-H3 haplotype.*score: 0/s)
+  })
+
+  it('keeps the row of a gene without a published association', async () => {
+    mockedReviewsApi.getMyQueue.mockResolvedValue({
+      ...SAMPLE_QUEUE,
+      rows: [{ ...SAMPLE_QUEUE.rows[1]!, associations: [] }]
+    })
+    const { wrapper: w } = await mountView(MyReviews)
+    expect(w.get('tbody tr').text()).toContain('GANAB')
+  })
+
+  it('uses the singular for a batch of one gene', async () => {
+    mockedReviewsApi.getMyQueue.mockResolvedValue({
+      ...SAMPLE_QUEUE,
+      total_genes: 1,
+      done_genes: 0
+    })
+    const { wrapper: w } = await mountView(MyReviews)
+    expect(w.text()).toContain('Cystic and ciliopathy · 1 gene')
+    expect(w.text()).toMatch(/0 of 1\s+gene\s/)
+    expect(w.text()).not.toContain('1 genes')
   })
 
   it('has no earlier reviews section without any', async () => {
@@ -271,7 +335,7 @@ describe('MyReviews view', () => {
     // Double review is dropped everywhere
     expect(w.text()).not.toContain('Second reviewer')
 
-    const rows = w.findAll('tbody tr')
+    const rows = w.findAll('tbody')
     expect(rows).toHaveLength(3)
 
     // Mobile cards render one card per gene with clickable gene symbol and action button
@@ -280,11 +344,11 @@ describe('MyReviews view', () => {
     expect(mobileCards[0]!.find('a[href="/curation/associations/DNAJB11"]').text()).toBe('DNAJB11')
     expect(mobileCards[1]!.find('a[href="/curation/associations/GANAB"]').text()).toBe('GANAB')
 
-    // Row 1 (DNAJB11): completed, clickable gene symbol, score "9 · 3", Open link
+    // Row 1 (DNAJB11): completed, clickable gene symbol, one score per association, Open link
     expect(rows[0]!.find('td:first-child a[href="/curation/associations/DNAJB11"]').text()).toBe(
       'DNAJB11'
     )
-    expect(rows[0]!.text()).toContain('9 · 3')
+    expect(rows[0]!.findAll('td.tabular-nums').map(td => td.text())).toEqual(['9', '3'])
     const openLink = rows[0]!.find('td:last-child a[href="/curation/associations/DNAJB11"]')
     expect(openLink.text()).toBe('Open')
 
